@@ -74,13 +74,10 @@ nodes:
     #   ssh_key_env: WORKER1_SSH_KEY     # опционально: имя env-переменной с приватным ключом или путём (или ssh_key: ~/.ssh/id_ed25519)
     #   ssh_port: 22                     # опционально: по умолчанию наследует порт основного узла (22)
 
-    - ip: 151.247.25.123
-      name: nl-worker-1
-      pools: [ default, media ]
 
-    - ip: 144.31.159.147
-      name: free-worker-ai-1
-      pools: [ ai ]
+    - ip: 151.247.25.123
+      name: fwue-d-1
+      pools: [ default, media ]
 
     - ip: 162.35.51.217
       name: fwus-ai-1
@@ -90,16 +87,33 @@ nodes:
       name: fwus-ai-2
       pools: [ ai ]
 
-    - ip: 144.31.159.229
-      name: free-worker-ai-6
+
+    - ip: 45.91.138.24
+      name: fwus-ai-3
       pools: [ ai ]
 
-    - ip: 144.31.159.235
-      name: fweu-ai-7
+    - ip: 144.31.159.147
+      name: fweu-ai-1
       pools: [ ai ]
 
     - ip: 144.31.159.185
       name: fweu-ai-2
+      pools: [ ai ]
+
+    - ip: 151.247.25.223
+      name: fweu-ai-4
+      pools: [ ai ]
+
+    - ip: 144.31.159.214
+      name: fweu-ai-5
+      pools: [ ai ]
+
+    - ip: 144.31.159.229
+      name: fweu-ai-6
+      pools: [ ai ]
+
+    - ip: 144.31.159.235
+      name: fweu-ai-7
       pools: [ ai ]
 
 
