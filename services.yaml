@@ -89,7 +89,7 @@ nodes:
 
 
     - ip: 45.91.138.24
-      name: fwus-ai-3
+      name: fwus-ai-3-
       pools: [ ai ]
 
     - ip: 144.31.159.147
@@ -101,11 +101,11 @@ nodes:
       pools: [ ai ]
 
     - ip: 151.247.25.223
-      name: fweu-ai-4
+      name: fweu-ai-4-
       pools: [ ai ]
 
     - ip: 144.31.159.214
-      name: fweu-ai-5
+      name: fweu-ai-5-
       pools: [ ai ]
 
     - ip: 144.31.159.229
