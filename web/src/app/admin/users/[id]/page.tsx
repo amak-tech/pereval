@@ -58,9 +58,12 @@ export default async function AdminUserPage({ params }: { params: Promise<{ id: 
       </Card>
 
       <Card title="Подписки">
-        <Table head={["Статус", "Провайдер", "Контракт", "Валюта", "Начало", "Конец периода", "Отменена", "Обновлена"]} empty="Подписок нет.">
+        <Table head={["План", "Статус", "Провайдер", "Контракт", "Валюта", "Начало", "Конец периода", "Отменена", "Обновлена"]} empty="Подписок нет.">
           {d.subscriptions.map((s) => (
             <tr key={s.id}>
+              <td>
+                <Badge tone={s.plan === "extra_ip" ? "accent" : "ok"}>{s.plan}</Badge>
+              </td>
               <td>
                 <SubStatus status={s.status} />
               </td>
@@ -114,7 +117,9 @@ export default async function AdminUserPage({ params }: { params: Promise<{ id: 
           {d.tokens.filter((t) => t.revokedAt).length ? (
             <p className="m-0 mt-2 text-xs text-mute">Отозванных токенов: {d.tokens.filter((t) => t.revokedAt).length}, последний — {fmtDt(d.tokens.find((t) => t.revokedAt)?.revokedAt)}.</p>
           ) : null}
-          <h3 className="mb-2 mt-4 text-sm font-semibold">Привязанные IP ({d.boundIps.length})</h3>
+          <h3 className="mb-2 mt-4 text-sm font-semibold">
+            Привязанные IP ({d.boundIps.length} / {d.maxBoundIps})
+          </h3>
           <Table head={["IP", "Тип", "Метка", "Обновлён", ""]} empty="Привязанных IP нет.">
             {d.boundIps.map((b) => (
               <tr key={b.id}>

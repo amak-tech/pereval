@@ -63,7 +63,7 @@
     <path d="M 256 72 Q 256 142 326 142 Q 256 142 256 212 Q 256 142 186 142 Q 256 142 256 72 Z" fill="url(#spark)"/>
   </g>
 
-  <text x="404" y="120" fill="#7aa2ff" font-family="Helvetica,Arial,sans-serif" font-size="21" font-weight="600" letter-spacing="4">SMART DNS · КАЗАХСТАН · БЕЗ VPN</text>
+  <text x="404" y="120" fill="#7aa2ff" font-family="Helvetica,Arial,sans-serif" font-size="21" font-weight="600" letter-spacing="4">SMART DNS · БЕЗ VPN</text>
   <text x="400" y="232" fill="#eeeeec" font-family="Helvetica,Arial,sans-serif" font-size="104" font-weight="700">Перевал</text>
   <text x="404" y="302" fill="#a3a29e" font-family="Helvetica,Arial,sans-serif" font-size="31">Доступ к ChatGPT, Claude, Gemini, Cursor и JetBrains</text>
 </svg>

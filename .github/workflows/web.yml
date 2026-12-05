@@ -135,6 +135,12 @@ jobs:
           SYNC_LAVA_API_KEY: ${{ secrets.LAVA_API_KEY }}
           SYNC_LAVA_OFFER_ID_PRO: ${{ secrets.LAVA_OFFER_ID_PRO }}
           SYNC_LAVA_PRODUCT_ID_PRO: ${{ secrets.LAVA_PRODUCT_ID_PRO }}
+          SYNC_LAVA_OFFER_ID_EXTRA_IP: ${{ secrets.LAVA_OFFER_ID_EXTRA_IP }}
+          SYNC_LAVA_PRODUCT_ID_EXTRA_IP: ${{ secrets.LAVA_PRODUCT_ID_EXTRA_IP }}
+          SYNC_LAVA_OFFER_ID_PRO_TOPUP: ${{ secrets.LAVA_OFFER_ID_PRO_TOPUP }}
+          SYNC_LAVA_OFFER_ID_EXTRA_IP_TOPUP: ${{ secrets.LAVA_OFFER_ID_EXTRA_IP_TOPUP }}
+          SYNC_MAX_BOUND_IPS: ${{ secrets.MAX_BOUND_IPS }}
+          SYNC_EXTRA_IP_SLOTS: ${{ secrets.EXTRA_IP_SLOTS }}
           SYNC_LAVA_WEBHOOK_KEY: ${{ secrets.LAVA_WEBHOOK_KEY }}
           SYNC_AUTH_GOOGLE_ID: ${{ secrets.AUTH_GOOGLE_ID }}
           SYNC_AUTH_GOOGLE_SECRET: ${{ secrets.AUTH_GOOGLE_SECRET }}

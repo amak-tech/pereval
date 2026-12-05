@@ -105,7 +105,7 @@ export const subscriptions = pgTable(
   (t) => [index("subscriptions_user_idx").on(t.userId), index("subscriptions_status_idx").on(t.status)],
 );
 
-export type InvoiceKind = "first" | "renewal";
+export type InvoiceKind = "first" | "renewal" | "extra_ip" | "topup" | "extra_ip_topup";
 
 export const invoices = pgTable(
   "invoices",

@@ -50,7 +50,7 @@
   <rect width="1920" height="1080" fill="url(#glowRight)"/>
   <rect x="0" y="0" width="1920" height="10" fill="#7aa2ff"/>
 
-  <text x="120" y="210" fill="#7aa2ff" font-family="Helvetica,Arial,sans-serif" font-size="30" font-weight="600" letter-spacing="6">УМНЫЙ DNS-ПРОКСИ · КАЗАХСТАН</text>
+  <text x="120" y="210" fill="#7aa2ff" font-family="Helvetica,Arial,sans-serif" font-size="30" font-weight="600" letter-spacing="6">УМНЫЙ DNS-ПРОКСИ</text>
   <text x="120" y="380" fill="#eeeeec" font-family="Helvetica,Arial,sans-serif" font-size="148" font-weight="700">Перевал</text>
 
   <text x="120" y="485" fill="#eeeeec" font-family="Helvetica,Arial,sans-serif" font-size="41" font-weight="600">Доступ к ChatGPT, Claude, Gemini, Cursor и JetBrains</text>
@@ -59,7 +59,7 @@
   <!-- Feature Pills -->
   <g transform="translate(120, 635)">
     <rect x="0" y="0" width="320" height="68" rx="34" fill="#1e222d" stroke="#31384a" stroke-width="2"/>
-    <text x="160" y="43" text-anchor="middle" fill="#8cb4ff" font-family="Helvetica,Arial,sans-serif" font-size="25" font-weight="600">183 домена в списке</text>
+    <text x="160" y="43" text-anchor="middle" fill="#8cb4ff" font-family="Helvetica,Arial,sans-serif" font-size="25" font-weight="600">Выборочный прокси</text>
 
     <rect x="340" y="0" width="320" height="68" rx="34" fill="#1e222d" stroke="#31384a" stroke-width="2"/>
     <text x="500" y="43" text-anchor="middle" fill="#8cb4ff" font-family="Helvetica,Arial,sans-serif" font-size="25" font-weight="600">Сквозной HTTPS/TLS</text>
@@ -71,7 +71,7 @@
   <!-- DNS Box -->
   <rect x="120" y="785" width="940" height="114" rx="20" fill="#202228" stroke="#323644" stroke-width="2"/>
   <text x="160" y="832" fill="#8e929e" font-family="Helvetica,Arial,sans-serif" font-size="21" font-weight="600" letter-spacing="2">АДРЕС DNS И ИНСТРУКЦИЯ</text>
-  <text x="160" y="876" fill="#eeeeec" font-family="Menlo,monospace" font-size="34" font-weight="700">153.80.200.170 · pereval.portbuddy.tech</text>
+  <text x="160" y="876" fill="#eeeeec" font-family="Menlo,monospace" font-size="34" font-weight="700">153.80.200.170 · https://pereval.top</text>
 
   <!-- Right Emblem -->
   <g transform="translate(1260, 250) scale(1.09375)">

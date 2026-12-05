@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AlertTriangle, Apple, Globe, Monitor, RefreshCw, Router, Smartphone } from "lucide-react";
+import { AlertTriangle, Apple, Globe, Monitor, Pencil, RefreshCw, Router, Smartphone } from "lucide-react";
 import { CopyField } from "@/components/CopyButton";
 import { Badge } from "@/components/Section";
 import { CHECKOUT_TIMEOUT_MS, PaymentProgress, useResetOnPageRestore, type PaymentPhase } from "@/components/billing/PaymentProgress";
@@ -46,8 +46,8 @@ export function AccountDashboard() {
     setRenewPhase(null);
   }
 
-  // Продление: создаём счёт → переходим к оплате. Оверлей с прогрессом вместо «зависшей» кнопки.
-  async function renew(currency: "RUB" | "USD") {
+  // Продление / доп. IP / разовое продление: создаём счёт → переходим к оплате. Оверлей с прогрессом вместо «зависшей» кнопки.
+  async function renew(currency: "RUB" | "USD", kind: "pro" | "extra_ip" | "topup" | "extra_ip_topup" = "pro", subscriptionId?: string) {
     if (renewPhase) return;
     setNotice(null);
     setRenewPhase("creating");
@@ -55,7 +55,11 @@ export function AccountDashboard() {
     renewAbort.current = controller;
     const timeout = setTimeout(() => controller.abort("timeout"), CHECKOUT_TIMEOUT_MS);
     try {
-      const r = await api<{ paymentUrl: string }>("/api/account/subscription/renew", { method: "POST", body: JSON.stringify({ currency }), signal: controller.signal });
+      const r = await api<{ paymentUrl: string }>("/api/account/subscription/renew", {
+        method: "POST",
+        body: JSON.stringify({ currency, kind, ...(subscriptionId ? { subscriptionId } : {}) }),
+        signal: controller.signal,
+      });
       setRenewPhase("redirect");
       window.location.assign(r.paymentUrl);
     } catch (e) {
@@ -174,6 +178,16 @@ export function AccountDashboard() {
               </button>
             </>
           ) : null}
+          {data.canTopup ? (
+            <>
+              <button type="button" className="btn-secondary" disabled={renewPhase !== null} onClick={() => renew("RUB", "topup")}>
+                Продлить на 1 месяц заранее{data.prices.proTopup.RUB ? ` · ${data.prices.proTopup.RUB} ₽` : " (RUB)"}
+              </button>
+              <button type="button" className="btn-secondary" disabled={renewPhase !== null} onClick={() => renew("USD", "topup")}>
+                Продлить заранее (USD){data.prices.proTopup.USD ? ` · $${data.prices.proTopup.USD}` : ""}
+              </button>
+            </>
+          ) : null}
           <Link href="/pro" className="btn-secondary">
             Что входит в Pro
           </Link>
@@ -181,6 +195,91 @@ export function AccountDashboard() {
             Диагностика подключения
           </Link>
         </div>
+        {data.canTopup ? (
+          <p className="mt-3 text-xs text-mute">
+            Разовое продление добавит +1 месяц к текущему сроку ({fmt(st.periodEnd)}) без потери оплаченных дней.
+            {st.status === "active" ? " При активном автопродлении дата очередного автосписания не сдвигается, но периоды суммируются." : ""}
+          </p>
+        ) : null}
+        {data.extraIpSubscriptions.length > 0 || data.canBuyExtraIp ? (
+          <div className="mt-5 border-t border-line pt-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="m-0 text-sm font-semibold">Дополнительные слоты IP (+{data.extraIpSlotsPerSub} IP за подписку)</h3>
+              {data.canBuyExtraIp ? (
+                <div className="flex flex-wrap gap-2">
+                  <button type="button" className="btn-secondary !px-3 !py-1.5 !text-xs" disabled={renewPhase !== null} onClick={() => renew("RUB", "extra_ip")}>
+                    Докупить +{data.extraIpSlotsPerSub} IP{data.prices.extraIp.RUB ? ` · ${data.prices.extraIp.RUB} ₽/мес` : " (RUB)"}
+                  </button>
+                  <button type="button" className="btn-secondary !px-3 !py-1.5 !text-xs" disabled={renewPhase !== null} onClick={() => renew("USD", "extra_ip")}>
+                    +{data.extraIpSlotsPerSub} IP (USD){data.prices.extraIp.USD ? ` · $${data.prices.extraIp.USD}/мес` : ""}
+                  </button>
+                </div>
+              ) : null}
+            </div>
+            {data.extraIpSubscriptions.length > 0 ? (
+              <>
+                <ul className="mt-3 grid gap-2">
+                  {data.extraIpSubscriptions.map((ex) => {
+                    const exStatus = STATUS_LABEL[ex.status] ?? { text: ex.status, tone: "mute" as const };
+                    return (
+                      <li key={ex.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line bg-bg px-3 py-2 text-sm">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Badge tone={exStatus.tone}>{exStatus.text}</Badge>
+                          <span>+{data.extraIpSlotsPerSub} IP</span>
+                          <span className="text-xs text-mute">до {fmt(ex.accessUntil)}</span>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          {ex.canTopup ? (
+                            <>
+                              <button
+                                type="button"
+                                className="btn-secondary !px-2.5 !py-1 !text-xs"
+                                disabled={renewPhase !== null}
+                                onClick={() => renew("RUB", "extra_ip_topup", ex.id)}
+                              >
+                                Продлить на 1 мес.{data.prices.extraIpTopup.RUB ? ` · ${data.prices.extraIpTopup.RUB} ₽` : " (RUB)"}
+                              </button>
+                              <button
+                                type="button"
+                                className="btn-secondary !px-2.5 !py-1 !text-xs"
+                                disabled={renewPhase !== null}
+                                onClick={() => renew("USD", "extra_ip_topup", ex.id)}
+                              >
+                                USD{data.prices.extraIpTopup.USD ? ` · $${data.prices.extraIpTopup.USD}` : ""}
+                              </button>
+                            </>
+                          ) : null}
+                          {ex.canCancel ? (
+                            <button
+                              type="button"
+                              className="text-xs text-err underline"
+                              disabled={busy === `cancel-${ex.id}`}
+                              onClick={() =>
+                                window.confirm("Отключить автопродление этих дополнительных IP? Слоты сохранятся до конца оплаченного периода.") &&
+                                run(`cancel-${ex.id}`, () =>
+                                  api("/api/account/subscription/cancel", { method: "POST", body: JSON.stringify({ subscriptionId: ex.id }) }),
+                                )
+                              }
+                            >
+                              Отменить
+                            </button>
+                          ) : null}
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+                {data.extraIpSubscriptions.some((ex) => ex.canTopup) ? (
+                  <p className="mt-2 text-xs text-mute">
+                    Разовое продление добавит +1 месяц к текущему сроку выбранной подписки на дополнительные IP без потери оплаченных дней.
+                  </p>
+                ) : null}
+              </>
+            ) : (
+              <p className="mt-2 text-xs text-mute">Активных дополнительных подписок нет. Можно докупить нужное число слотов в любой момент.</p>
+            )}
+          </div>
+        ) : null}
       </section>
 
       {/* Настройка устройств */}
@@ -192,7 +291,7 @@ export function AccountDashboard() {
       )}
 
       {/* IP и DDNS */}
-      <BoundIpsCard data={data} busy={busy} run={run} />
+      <BoundIpsCard data={data} busy={busy} run={run} onBuyExtraIp={(currency) => renew(currency, "extra_ip")} renewBusy={renewPhase !== null} />
 
       {/* Регион проксирования */}
       {data.regions.length > 0 ? <RegionCard data={data} busy={busy} run={run} /> : null}
@@ -429,34 +528,108 @@ function DevicesCard({ data }: { data: Summary }) {
   );
 }
 
-function BoundIpsCard({ data, busy, run }: { data: Summary; busy: string | null; run: (k: string, fn: () => Promise<void>) => Promise<void> }) {
+function BoundIpsCard({
+  data,
+  busy,
+  run,
+  onBuyExtraIp,
+  renewBusy,
+}: {
+  data: Summary;
+  busy: string | null;
+  run: (k: string, fn: () => Promise<void>) => Promise<void>;
+  onBuyExtraIp: (currency: "RUB" | "USD") => void;
+  renewBusy: boolean;
+}) {
   const [host, setHost] = useState("");
+  const [staticLabel, setStaticLabel] = useState("");
+  const [ddnsLabel, setDdnsLabel] = useState("");
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editingLabel, setEditingLabel] = useState("");
   const [ddnsKey, setDdnsKey] = useState<string | null>(null);
   const [showDdns, setShowDdns] = useState(false);
   const full = data.boundIps.length >= data.maxBoundIps;
   return (
     <section className="card" aria-labelledby="ip-h">
-      <h2 id="ip-h" className="m-0 text-lg font-semibold">
-        IP-адреса и DDNS
-      </h2>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 id="ip-h" className="m-0 text-lg font-semibold">
+          IP-адреса и DDNS
+        </h2>
+        <span className="text-xs text-mute">
+          Использовано {data.boundIps.length} из {data.maxBoundIps}
+        </span>
+      </div>
       <p className="mt-1 text-sm text-mute">
         Для роутера, ПК или приставки с обычным DNS. Ваш текущий IP: <b className="font-mono">{data.detectedIp ?? "не определён"}</b>. Можно привязать до {data.maxBoundIps} записей.
       </p>
       {data.boundIps.length ? (
         <ul className="mt-4 grid gap-2">
           {data.boundIps.map((b) => (
-            <li key={b.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line bg-bg px-3 py-2 text-sm">
-              <div className="min-w-0">
-                <div className="font-mono">{b.ip ?? "ожидает первого обновления"}</div>
-                <div className="text-xs text-mute">
-                  {b.kind === "static" ? "Статический IP" : b.kind === "ddns_host" ? `DDNS: ${b.hostname}` : "Обновляется роутером (DynDNS2)"}
-                  {b.label ? ` · ${b.label}` : ""}
-                  {b.lastError ? <span className="text-warn"> · {b.lastError}</span> : null}
-                </div>
+            <li
+              key={b.id}
+              className={`flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-sm ${
+                b.blocked ? "border-warn/60 bg-warn-bg/30" : "border-line bg-bg"
+              }`}
+            >
+              <div className="min-w-0 flex-1">
+                {editingId === b.id ? (
+                  <form
+                    className="flex flex-wrap items-center gap-2"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      void run("ip", async () => {
+                        await api(`/api/account/ips/${b.id}`, { method: "PATCH", body: JSON.stringify({ label: editingLabel }) });
+                        setEditingId(null);
+                      });
+                    }}
+                  >
+                    <input
+                      value={editingLabel}
+                      onChange={(e) => setEditingLabel(e.target.value)}
+                      maxLength={60}
+                      placeholder="Например, Дом или Офис"
+                      className="min-w-0 flex-1 rounded-lg border border-line bg-bg px-2.5 py-1 text-sm"
+                      aria-label="Название IP"
+                    />
+                    <button type="submit" className="btn-primary !px-2.5 !py-1 !text-xs" disabled={busy === "ip"}>
+                      Сохранить
+                    </button>
+                    <button type="button" className="btn-secondary !px-2.5 !py-1 !text-xs" onClick={() => setEditingId(null)}>
+                      Отмена
+                    </button>
+                  </form>
+                ) : (
+                  <>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-semibold">{b.label || (b.kind === "static" ? "Без названия" : b.hostname || "Роутер")}</span>
+                      <span className="font-mono text-xs text-mute">{b.ip ?? "ожидает первого обновления"}</span>
+                      {b.blocked ? <Badge tone="warn">Заблокирован (истекла доп. подписка)</Badge> : null}
+                    </div>
+                    <div className="text-xs text-mute">
+                      {b.kind === "static" ? "Статический IP" : b.kind === "ddns_host" ? `DDNS: ${b.hostname}` : "Обновляется роутером (DynDNS2)"}
+                      {b.lastError ? <span className="text-warn"> · {b.lastError}</span> : null}
+                    </div>
+                  </>
+                )}
               </div>
-              <button type="button" className="text-xs text-err underline" disabled={busy === "ip"} onClick={() => run("ip", () => api(`/api/account/ips/${b.id}`, { method: "DELETE" }))}>
-                Удалить
-              </button>
+              {editingId !== b.id ? (
+                <div className="flex items-center gap-3">
+                  <button
+                    type="button"
+                    className="inline-flex items-center gap-1 text-xs text-mute underline hover:text-ink"
+                    disabled={busy === "ip"}
+                    onClick={() => {
+                      setEditingId(b.id);
+                      setEditingLabel(b.label);
+                    }}
+                  >
+                    <Pencil className="h-3 w-3" aria-hidden /> Переименовать
+                  </button>
+                  <button type="button" className="text-xs text-err underline" disabled={busy === "ip"} onClick={() => run("ip", () => api(`/api/account/ips/${b.id}`, { method: "DELETE" }))}>
+                    Удалить
+                  </button>
+                </div>
+              ) : null}
             </li>
           ))}
         </ul>
@@ -465,22 +638,38 @@ function BoundIpsCard({ data, busy, run }: { data: Summary; busy: string | null;
       )}
       {!full ? (
         <div className="mt-4 grid gap-3 sm:grid-cols-2">
-          <button
-            type="button"
-            className="btn-primary"
-            disabled={busy === "ip" || !data.detectedIp}
-            onClick={() => run("ip", () => api("/api/account/ips", { method: "POST", body: JSON.stringify({ kind: "static", label: "Мой IP" }) }))}
-          >
-            <Globe className="h-4 w-4" aria-hidden /> Привязать мой текущий IP
-          </button>
           <form
-            className="flex gap-2"
+            className="flex flex-wrap gap-2"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!data.detectedIp) return;
+              void run("ip", async () => {
+                await api("/api/account/ips", { method: "POST", body: JSON.stringify({ kind: "static", label: staticLabel.trim() }) });
+                setStaticLabel("");
+              });
+            }}
+          >
+            <input
+              value={staticLabel}
+              onChange={(e) => setStaticLabel(e.target.value)}
+              maxLength={60}
+              placeholder="Название (необяз., напр. Дом)"
+              className="min-w-0 flex-1 rounded-lg border border-line bg-bg px-3 py-2 text-base sm:text-sm"
+              aria-label="Название для текущего IP"
+            />
+            <button type="submit" className="btn-primary" disabled={busy === "ip" || !data.detectedIp}>
+              <Globe className="h-4 w-4" aria-hidden /> Привязать мой IP
+            </button>
+          </form>
+          <form
+            className="flex flex-wrap gap-2"
             onSubmit={(e) => {
               e.preventDefault();
               if (!host.trim()) return;
               void run("ip", async () => {
-                await api("/api/account/ips", { method: "POST", body: JSON.stringify({ kind: "ddns_host", hostname: host.trim() }) });
+                await api("/api/account/ips", { method: "POST", body: JSON.stringify({ kind: "ddns_host", hostname: host.trim(), label: ddnsLabel.trim() }) });
                 setHost("");
+                setDdnsLabel("");
               });
             }}
           >
@@ -491,10 +680,30 @@ function BoundIpsCard({ data, busy, run }: { data: Summary; busy: string | null;
               className="min-w-0 flex-1 rounded-lg border border-line bg-bg px-3 py-2 text-base sm:text-sm"
               aria-label="DDNS-имя"
             />
+            <input
+              value={ddnsLabel}
+              onChange={(e) => setDdnsLabel(e.target.value)}
+              maxLength={60}
+              placeholder="Название (необяз.)"
+              className="min-w-0 w-36 rounded-lg border border-line bg-bg px-3 py-2 text-base sm:text-sm"
+              aria-label="Название для DDNS"
+            />
             <button type="submit" className="btn-secondary !px-3" disabled={busy === "ip"}>
               Добавить DDNS
             </button>
           </form>
+        </div>
+      ) : data.canBuyExtraIp ? (
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-line bg-bg px-3 py-2.5 text-sm">
+          <span>Достигнут лимит в {data.maxBoundIps} IP-адресов.</span>
+          <div className="flex flex-wrap gap-2">
+            <button type="button" className="btn-primary !px-3 !py-1.5 !text-xs" disabled={renewBusy} onClick={() => onBuyExtraIp("RUB")}>
+              Докупить +{data.extraIpSlotsPerSub} IP{data.prices.extraIp.RUB ? ` · ${data.prices.extraIp.RUB} ₽/мес` : ""}
+            </button>
+            <button type="button" className="btn-secondary !px-3 !py-1.5 !text-xs" disabled={renewBusy} onClick={() => onBuyExtraIp("USD")}>
+              +{data.extraIpSlotsPerSub} IP (USD){data.prices.extraIp.USD ? ` · $${data.prices.extraIp.USD}/мес` : ""}
+            </button>
+          </div>
         </div>
       ) : null}
       <details className="mt-4" open={showDdns} onToggle={(e) => setShowDdns((e.target as HTMLDetailsElement).open)}>

@@ -9,7 +9,7 @@ import { adminAlertMail, magicLinkMail } from "@/lib/mail-templates";
 import { bumpPolicyVersion, policyVersion, userAccessStates } from "@/lib/policy";
 import { aclVersion, bumpAclVersion } from "@/lib/acl";
 import * as billing from "@/lib/billing";
-import { accessUntil, addPeriod, type DnsMode } from "@/lib/subscription";
+import { accessUntil, addPeriod, dnsMode, type DnsMode } from "@/lib/subscription";
 import { createNode } from "@/lib/nodes";
 import { removeBoundIp, rotateToken } from "@/lib/account";
 import { daysLeft, loadPublishedCert } from "@/lib/cert";
@@ -282,6 +282,7 @@ export type UserDetail = {
   mode: DnsMode;
   accessUntil: Date | null;
   subscriptions: Sub[];
+  maxBoundIps: number;
   invoices: (typeof schema.invoices.$inferSelect)[];
   tokens: (typeof schema.accessTokens.$inferSelect)[];
   boundIps: (typeof schema.boundIps.$inferSelect)[];
@@ -334,7 +335,10 @@ export async function userDetail(userId: string, now: Date = new Date()): Promis
   const webhooks = contracts.length
     ? await db().select().from(schema.webhookEvents).where(inArray(schema.webhookEvents.contractId, contracts)).orderBy(desc(schema.webhookEvents.receivedAt)).limit(50)
     : [];
-  const best = bestSubscription(subscriptions);
+  const proSubs = subscriptions.filter((s) => s.plan === "pro");
+  const best = bestSubscription(proSubs.length ? proSubs : subscriptions);
+  const activeExtra = subscriptions.filter((s) => s.plan === "extra_ip" && dnsMode(s.status, s.periodEnd, env().GRACE_DAYS, now) === "proxy").length;
+  const maxBoundIps = env().MAX_BOUND_IPS + activeExtra * env().EXTRA_IP_SLOTS;
   const states = await userAccessStates(now);
   return {
     user,
@@ -343,6 +347,7 @@ export async function userDetail(userId: string, now: Date = new Date()): Promis
     mode: states.get(userId)?.mode ?? "plain",
     accessUntil: best ? accessUntil(best.status, best.periodEnd, env().GRACE_DAYS) : null,
     subscriptions,
+    maxBoundIps,
     invoices,
     tokens,
     boundIps,
@@ -367,7 +372,8 @@ export async function grantAccess(admin: Admin, userId: string, days: number, no
   if (!Number.isFinite(days) || days < 1 || days > 3660) throw new HttpError(400, "Срок — от 1 до 3660 дней.", "bad_days");
   const user = await userById(userId);
   const subs = await db().select().from(schema.subscriptions).where(eq(schema.subscriptions.userId, userId));
-  const existing = bestSubscription(subs);
+  const proSubs = subs.filter((s) => s.plan === "pro");
+  const existing = bestSubscription(proSubs.length ? proSubs : subs);
   const periodEnd = grantPeriodEnd(existing?.periodEnd ?? null, now, days);
   if (existing) {
     await db().update(schema.subscriptions).set({ status: "active", periodEnd, cancelledAt: null, updatedAt: now }).where(eq(schema.subscriptions.id, existing.id));

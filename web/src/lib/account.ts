@@ -1,12 +1,12 @@
-import { and, desc, eq, gt, isNull, sql as dsql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, isNull, sql as dsql } from "drizzle-orm";
 import { db, schema } from "@/lib/db/client";
-import { env } from "@/lib/env";
+import { env, isMock } from "@/lib/env";
 import { HttpError } from "@/lib/http";
 import { catalog, allCategoryIds, availableProRegions, type ProRegionOption } from "@/lib/catalog";
 import { accessUntil, dnsMode } from "@/lib/subscription";
 import { bumpPolicyVersion } from "@/lib/policy";
 import { bumpAclVersion } from "@/lib/acl";
-import { ensureAccessToken } from "@/lib/billing";
+import { ensureAccessToken, getPlans } from "@/lib/billing";
 import { generateAccessToken, generateSecret, hashSecret } from "@/lib/crypto";
 import { isPublicIPv4 } from "@/lib/ip";
 import { resolveDdnsHostname } from "@/lib/ddns";
@@ -28,8 +28,17 @@ export type AccountSummary = {
   token: string | null;
   previousToken: { token: string; validUntil: string } | null;
   dns: { dohUrl: string | null; dotHost: string | null; dnsIp: string; proDomain: string };
-  boundIps: { id: string; kind: string; ip: string | null; hostname: string | null; label: string; lastResolvedAt: string | null; lastError: string | null }[];
+  boundIps: { id: string; kind: string; ip: string | null; hostname: string | null; label: string; lastResolvedAt: string | null; lastError: string | null; blocked: boolean }[];
   maxBoundIps: number;
+  extraIpSlotsPerSub: number;
+  extraIpSubscriptions: { id: string; status: string; accessUntil: string | null; periodEnd: string | null; currency: string | null; canCancel: boolean; canTopup: boolean }[];
+  canBuyExtraIp: boolean;
+  canTopup: boolean;
+  prices: {
+    extraIp: Partial<Record<"RUB" | "USD" | "EUR", number>>;
+    proTopup: Partial<Record<"RUB" | "USD" | "EUR", number>>;
+    extraIpTopup: Partial<Record<"RUB" | "USD" | "EUR", number>>;
+  };
   detectedIp: string | null;
   lastDnsIpHash: string | null;
   ddns: { login: string; hasKey: boolean; updateUrl: string };
@@ -44,16 +53,20 @@ export async function accountSummary(userId: string, email: string, detectedIp: 
   const now = new Date();
   const subs = await db().select().from(schema.subscriptions).where(eq(schema.subscriptions.userId, userId)).orderBy(desc(schema.subscriptions.updatedAt));
   const rank: Record<string, number> = { active: 5, past_due: 4, cancelled: 3, pending: 2, expired: 1 };
-  const sub = subs.sort((a, b) => (rank[b.status] ?? 0) - (rank[a.status] ?? 0))[0] ?? null;
+  const proSubs = subs.filter((s) => s.plan === "pro");
+  const sub = proSubs.sort((a, b) => (rank[b.status] ?? 0) - (rank[a.status] ?? 0))[0] ?? null;
   const mode = dnsMode(sub?.status ?? null, sub?.periodEnd ?? null, e.GRACE_DAYS, now);
   const until = sub ? accessUntil(sub.status, sub.periodEnd, e.GRACE_DAYS) : null;
+  const extraSubs = subs.filter((s) => s.plan === "extra_ip");
+  const activeExtraCount = extraSubs.filter((s) => dnsMode(s.status, s.periodEnd, e.GRACE_DAYS, now) === "proxy").length;
+  const maxBoundIps = e.MAX_BOUND_IPS + activeExtraCount * e.EXTRA_IP_SLOTS;
 
   const tokens = await db().select().from(schema.accessTokens).where(eq(schema.accessTokens.userId, userId)).orderBy(desc(schema.accessTokens.createdAt));
   const active = tokens.find((t) => !t.revokedAt) ?? null;
   const graceCut = new Date(now.getTime() - e.TOKEN_ROTATION_GRACE_HOURS * 3_600_000);
   const prev = tokens.find((t) => t.revokedAt && t.revokedAt.getTime() > graceCut.getTime()) ?? null;
 
-  const ips = await db().select().from(schema.boundIps).where(eq(schema.boundIps.userId, userId)).orderBy(schema.boundIps.createdAt);
+  const ips = await db().select().from(schema.boundIps).where(eq(schema.boundIps.userId, userId)).orderBy(asc(schema.boundIps.createdAt), asc(schema.boundIps.id));
   const [policy] = await db().select().from(schema.userPolicy).where(eq(schema.userPolicy.userId, userId)).limit(1);
   const disabled = new Set(policy?.disabledCategories ?? []);
   const [ddnsKey] = await db().select().from(schema.ddnsKeys).where(eq(schema.ddnsKeys.userId, userId)).limit(1);
@@ -73,6 +86,7 @@ export async function accountSummary(userId: string, email: string, detectedIp: 
   const regions = availableProRegions();
   const validRegions = new Set(regions.map((r) => r.code));
   const preferredRegion = policy?.preferredRegion && validRegions.has(policy.preferredRegion) ? policy.preferredRegion : null;
+  const plans = await getPlans().catch(() => null);
   return {
     email,
     subscription: {
@@ -93,7 +107,7 @@ export async function accountSummary(userId: string, email: string, detectedIp: 
       dnsIp,
       proDomain,
     },
-    boundIps: ips.map((b) => ({
+    boundIps: ips.map((b, idx) => ({
       id: b.id,
       kind: b.kind,
       ip: b.ip ? String(b.ip) : null,
@@ -101,8 +115,28 @@ export async function accountSummary(userId: string, email: string, detectedIp: 
       label: b.label,
       lastResolvedAt: b.lastResolvedAt?.toISOString() ?? null,
       lastError: b.lastError,
+      blocked: idx >= maxBoundIps,
     })),
-    maxBoundIps: e.MAX_BOUND_IPS,
+    maxBoundIps,
+    extraIpSlotsPerSub: e.EXTRA_IP_SLOTS,
+    extraIpSubscriptions: extraSubs
+      .filter((s) => s.status !== "expired" && s.status !== "pending")
+      .map((s) => ({
+        id: s.id,
+        status: s.status,
+        accessUntil: accessUntil(s.status, s.periodEnd, e.GRACE_DAYS)?.toISOString() ?? null,
+        periodEnd: s.periodEnd?.toISOString() ?? null,
+        currency: s.currency ?? null,
+        canCancel: s.status === "active" || s.status === "past_due",
+        canTopup: Boolean((s.status === "active" || s.status === "past_due" || s.status === "cancelled") && (e.LAVA_OFFER_ID_EXTRA_IP_TOPUP || isMock())),
+      })),
+    canBuyExtraIp: mode === "proxy" && Boolean(e.LAVA_OFFER_ID_EXTRA_IP || isMock()),
+    canTopup: Boolean(sub && (sub.status === "active" || sub.status === "past_due" || sub.status === "cancelled") && (e.LAVA_OFFER_ID_PRO_TOPUP || isMock())),
+    prices: {
+      extraIp: plans?.extraIp ?? {},
+      proTopup: plans?.proTopup ?? {},
+      extraIpTopup: plans?.extraIpTopup ?? {},
+    },
     detectedIp,
     lastDnsIpHash: null,
     ddns: { login: email, hasKey: !!ddnsKey, updateUrl: `${e.PUBLIC_ORIGIN}/nic/update` },
@@ -142,10 +176,15 @@ export type AddBoundIpInput = { kind: "static" | "ddns_host" | "ddns_push"; ip?:
 
 export async function addBoundIp(userId: string, input: AddBoundIpInput, detectedIp: string | null): Promise<void> {
   const e = env();
-  const existing = await db().select().from(schema.boundIps).where(eq(schema.boundIps.userId, userId));
-  if (existing.length >= e.MAX_BOUND_IPS) throw new HttpError(409, `Можно привязать не больше ${e.MAX_BOUND_IPS} адресов.`, "limit");
-  const label = (input.label ?? "").trim().slice(0, 60);
+  const [existing, subs] = await Promise.all([
+    db().select().from(schema.boundIps).where(eq(schema.boundIps.userId, userId)),
+    db().select().from(schema.subscriptions).where(eq(schema.subscriptions.userId, userId)),
+  ]);
   const now = new Date();
+  const activeExtra = subs.filter((s) => s.plan === "extra_ip" && dnsMode(s.status, s.periodEnd, e.GRACE_DAYS, now) === "proxy").length;
+  const maxBoundIps = e.MAX_BOUND_IPS + activeExtra * e.EXTRA_IP_SLOTS;
+  if (existing.length >= maxBoundIps) throw new HttpError(409, `Можно привязать не больше ${maxBoundIps} адресов.`, "limit");
+  const label = (input.label ?? "").trim().slice(0, 60);
   if (input.kind === "static") {
     const ip = (input.ip ?? detectedIp ?? "").trim();
     if (!isPublicIPv4(ip)) throw new HttpError(400, "Нужен публичный IPv4-адрес.", "bad_ip");
@@ -182,6 +221,17 @@ export async function removeBoundIp(userId: string, id: string): Promise<void> {
   if (!deleted.length) throw new HttpError(404, "Запись не найдена.", "not_found");
   await bumpPolicyVersion("ip.remove");
   await bumpAclVersion("ip.remove");
+}
+
+export async function updateBoundIpLabel(userId: string, id: string, label: string): Promise<string> {
+  const clean = label.trim().slice(0, 60);
+  const updated = await db()
+    .update(schema.boundIps)
+    .set({ label: clean, updatedAt: new Date() })
+    .where(and(eq(schema.boundIps.id, id), eq(schema.boundIps.userId, userId)))
+    .returning({ id: schema.boundIps.id, label: schema.boundIps.label });
+  if (!updated[0]) throw new HttpError(404, "Запись не найдена.", "not_found");
+  return updated[0].label;
 }
 
 export async function setDisabledCategories(userId: string, disabled: string[]): Promise<string[]> {

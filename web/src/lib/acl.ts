@@ -1,9 +1,9 @@
-import { gt, isNotNull, lte, sql as dsql } from "drizzle-orm";
+import { asc, gt, lte, sql as dsql } from "drizzle-orm";
 import { db, schema } from "@/lib/db/client";
 import { env } from "@/lib/env";
 import { CHANNEL_ACL, notify } from "@/lib/bus";
 import { getIntSetting, incrementSetting } from "@/lib/settings";
-import { userAccessStates } from "@/lib/policy";
+import { filterAllowedBoundIps, userAccessStates, userIpLimits } from "@/lib/policy";
 
 /**
  * ACL для Pro-воркеров: какие IP могут подключаться к портам 80/443.
@@ -31,7 +31,12 @@ export async function bumpAclVersion(reason: string): Promise<number> {
 export async function buildAclSnapshot(now: Date = new Date()): Promise<AclSnapshot> {
   const version = await aclVersion();
   const states = await userAccessStates(now);
-  const bound = await db().select().from(schema.boundIps).where(isNotNull(schema.boundIps.ip));
+  const { limits, defaultLimit } = await userIpLimits(now);
+  const allBound = await db()
+    .select()
+    .from(schema.boundIps)
+    .orderBy(asc(schema.boundIps.createdAt), asc(schema.boundIps.id));
+  const bound = filterAllowedBoundIps(allBound, limits, defaultLimit);
   const staticIps = new Set<string>();
   for (const b of bound) {
     if (!b.ip) continue;

@@ -1,4 +1,4 @@
-import { and, gt, inArray, isNotNull, isNull, or } from "drizzle-orm";
+import { asc, gt, inArray, isNull, or } from "drizzle-orm";
 import { adminEmails } from "@/lib/admin-emails";
 import { db, schema } from "@/lib/db/client";
 import { env } from "@/lib/env";
@@ -50,11 +50,12 @@ export type UserAccessState = {
   preferredRegion: string | null;
 };
 
-/** Лучшая (определяющая доступ) подписка для каждого пользователя. */
+/** Лучшая (определяющая доступ) подписка Pro для каждого пользователя. */
 export async function userAccessStates(now: Date = new Date()): Promise<Map<string, UserAccessState>> {
   const subs = await db().select().from(schema.subscriptions);
   const best = new Map<string, (typeof subs)[number]>();
   for (const s of subs) {
+    if (s.plan !== "pro") continue;
     const prev = best.get(s.userId);
     if (!prev) {
       best.set(s.userId, s);
@@ -82,6 +83,57 @@ export async function userAccessStates(now: Date = new Date()): Promise<Map<stri
   return out;
 }
 
+/** Вычисляет лимиты привязанных IP по активным подпискам extra_ip. */
+export function computeUserIpLimits(
+  subs: ReadonlyArray<{ userId: string; plan: string; status: SubscriptionStatus; periodEnd: Date | null }>,
+  baseLimit: number,
+  extraSlots: number,
+  graceDays: number,
+  now: Date = new Date(),
+): Map<string, number> {
+  const extraCount = new Map<string, number>();
+  for (const s of subs) {
+    if (s.plan !== "extra_ip") continue;
+    if (dnsMode(s.status, s.periodEnd, graceDays, now) === "proxy") {
+      extraCount.set(s.userId, (extraCount.get(s.userId) ?? 0) + 1);
+    }
+  }
+  const limits = new Map<string, number>();
+  for (const [userId, count] of extraCount) {
+    limits.set(userId, baseLimit + count * extraSlots);
+  }
+  return limits;
+}
+
+/**
+ * Оставляет только первые `limit` записей bound_ips на пользователя (по порядку createdAt ASC, id ASC).
+ * Записи сверх лимита (например, после истечения extra_ip) блокируются.
+ */
+export function filterAllowedBoundIps<T extends { userId: string }>(
+  boundIps: ReadonlyArray<T>,
+  limits: ReadonlyMap<string, number>,
+  defaultLimit: number,
+): T[] {
+  const counts = new Map<string, number>();
+  const out: T[] = [];
+  for (const b of boundIps) {
+    const used = counts.get(b.userId) ?? 0;
+    const limit = limits.get(b.userId) ?? defaultLimit;
+    counts.set(b.userId, used + 1);
+    if (used < limit) out.push(b);
+  }
+  return out;
+}
+
+export async function userIpLimits(now: Date = new Date()): Promise<{ limits: Map<string, number>; defaultLimit: number }> {
+  const e = env();
+  const subs = await db().select().from(schema.subscriptions);
+  return {
+    limits: computeUserIpLimits(subs, e.MAX_BOUND_IPS, e.EXTRA_IP_SLOTS, e.GRACE_DAYS, now),
+    defaultLimit: e.MAX_BOUND_IPS,
+  };
+}
+
 export function buildPolicyEntry(
   userId: string,
   states: ReadonlyMap<string, Pick<UserAccessState, "mode" | "disabled"> & { preferredRegion?: string | null }>,
@@ -102,15 +154,17 @@ export function buildPolicyEntry(
 export async function buildPolicySnapshot(now: Date = new Date()): Promise<PolicySnapshot> {
   const version = await policyVersion();
   const states = await userAccessStates(now);
+  const { limits, defaultLimit } = await userIpLimits(now);
   const graceCut = new Date(now.getTime() - env().TOKEN_ROTATION_GRACE_HOURS * 3_600_000);
   const tokens = await db()
     .select()
     .from(schema.accessTokens)
     .where(or(isNull(schema.accessTokens.revokedAt), gt(schema.accessTokens.revokedAt, graceCut)));
-  const ips = await db()
+  const allIps = await db()
     .select()
     .from(schema.boundIps)
-    .where(and(isNotNull(schema.boundIps.ip)));
+    .orderBy(asc(schema.boundIps.createdAt), asc(schema.boundIps.id));
+  const ips = filterAllowedBoundIps(allIps, limits, defaultLimit).filter((b) => b.ip !== null);
 
   const adminUserIds = new Set<string>();
   const admins = adminEmails();

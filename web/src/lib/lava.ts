@@ -157,12 +157,20 @@ export function mockGetInvoice(id: string): InvoiceDetails | undefined {
 export function mockMarkPaid(id: string, when: Date = new Date()): InvoiceDetails | undefined {
   const inv = mockInvoices.get(id);
   if (!inv) return undefined;
-  const upd: InvoiceDetails = {
-    ...inv,
-    status: "subscription-active",
-    subscriptionStatus: "ACTIVE",
-    subscriptionDetails: { expiredAt: new Date(when.getTime() + 31 * 86_400_000).toISOString(), terminatedAt: null, cancelledAt: null },
-  };
+  const upd: InvoiceDetails =
+    inv.type === "ONE_TIME"
+      ? {
+          ...inv,
+          status: "completed",
+          subscriptionStatus: null,
+          subscriptionDetails: null,
+        }
+      : {
+          ...inv,
+          status: "subscription-active",
+          subscriptionStatus: "ACTIVE",
+          subscriptionDetails: { expiredAt: new Date(when.getTime() + 31 * 86_400_000).toISOString(), terminatedAt: null, cancelledAt: null },
+        };
   mockInvoices.set(id, upd);
   return upd;
 }
@@ -172,15 +180,22 @@ export function mockMarkPaid(id: string, when: Date = new Date()): InvoiceDetail
 export async function createInvoice(input: CreateInvoiceInput): Promise<InvoiceCreateResponse> {
   if (isMock()) {
     const id = `mock-${crypto.randomUUID()}`;
-    const amount = input.currency === "RUB" ? 299 : 3.99;
+    const e = env();
+    const isExtra = Boolean(e.LAVA_OFFER_ID_EXTRA_IP && input.offerId === e.LAVA_OFFER_ID_EXTRA_IP);
+    const isExtraTopup = Boolean(e.LAVA_OFFER_ID_EXTRA_IP_TOPUP && input.offerId === e.LAVA_OFFER_ID_EXTRA_IP_TOPUP);
+    const isTopup = input.periodicity === "ONE_TIME";
+    const amount = input.currency === "RUB" ? (isExtra || isExtraTopup ? 199 : 299) : isExtra || isExtraTopup ? 2.49 : 3.99;
     mockInvoices.set(id, {
       id,
-      type: "RECURRING",
+      type: isTopup ? "ONE_TIME" : "RECURRING",
       datetime: new Date().toISOString(),
       status: "new",
       receipt: { amount, currency: input.currency, fee: 0 },
       buyer: { email: input.email },
-      product: { name: "Перевал Pro", offer: input.offerId },
+      product: {
+        name: isExtra ? "Перевал Pro — доп. IP" : isExtraTopup ? "Перевал Pro — продление доп. IP" : isTopup ? "Перевал Pro — продление" : "Перевал Pro",
+        offer: input.offerId,
+      },
       parentInvoice: null,
       subscriptionStatus: null,
       subscriptionDetails: null,
@@ -235,26 +250,76 @@ export async function cancelSubscription(contractId: string, email: string): Pro
 
 export async function getProducts(): Promise<z.infer<typeof ProductsResponse>> {
   if (isMock()) {
-    return {
-      items: [
-        {
-          id: env().LAVA_PRODUCT_ID_PRO || "mock-product",
-          title: "Перевал Pro",
-          type: "SUBSCRIPTION",
-          offers: [
-            {
-              id: env().LAVA_OFFER_ID_PRO || "mock-offer",
-              name: "Месяц",
-              prices: [
-                { amount: 299, currency: "RUB", periodicity: "MONTHLY" },
-                { amount: 3.99, currency: "USD", periodicity: "MONTHLY" },
-              ],
-            },
-          ],
-        },
-      ],
-      nextPage: null,
-    };
+    const e = env();
+    const items: z.infer<typeof ProductsResponse>["items"] = [
+      {
+        id: e.LAVA_PRODUCT_ID_PRO || "mock-product",
+        title: "Перевал Pro",
+        type: "SUBSCRIPTION",
+        offers: [
+          {
+            id: e.LAVA_OFFER_ID_PRO || "mock-offer",
+            name: "Месяц",
+            prices: [
+              { amount: 299, currency: "RUB", periodicity: "MONTHLY" },
+              { amount: 3.99, currency: "USD", periodicity: "MONTHLY" },
+            ],
+          },
+        ],
+      },
+    ];
+    if (e.LAVA_OFFER_ID_EXTRA_IP) {
+      items.push({
+        id: e.LAVA_PRODUCT_ID_EXTRA_IP || "mock-product-extra-ip",
+        title: "Дополнительные IP",
+        type: "SUBSCRIPTION",
+        offers: [
+          {
+            id: e.LAVA_OFFER_ID_EXTRA_IP,
+            name: "Месяц",
+            prices: [
+              { amount: 199, currency: "RUB", periodicity: "MONTHLY" },
+              { amount: 2.49, currency: "USD", periodicity: "MONTHLY" },
+            ],
+          },
+        ],
+      });
+    }
+    if (e.LAVA_OFFER_ID_PRO_TOPUP) {
+      items.push({
+        id: "mock-product-topup",
+        title: "Продление Перевал Pro на 1 месяц",
+        type: "DIGITAL_PRODUCT",
+        offers: [
+          {
+            id: e.LAVA_OFFER_ID_PRO_TOPUP,
+            name: "1 месяц",
+            prices: [
+              { amount: 299, currency: "RUB", periodicity: "ONE_TIME" },
+              { amount: 3.99, currency: "USD", periodicity: "ONE_TIME" },
+            ],
+          },
+        ],
+      });
+    }
+    if (e.LAVA_OFFER_ID_EXTRA_IP_TOPUP) {
+      items.push({
+        id: "mock-product-extra-ip-topup",
+        title: "Продление доп. IP на 1 месяц",
+        type: "DIGITAL_PRODUCT",
+        offers: [
+          {
+            id: e.LAVA_OFFER_ID_EXTRA_IP_TOPUP,
+            name: "1 месяц",
+            prices: [
+              { amount: 199, currency: "RUB", periodicity: "ONE_TIME" },
+              { amount: 2.49, currency: "USD", periodicity: "ONE_TIME" },
+            ],
+          },
+        ],
+      });
+    }
+    return { items, nextPage: null };
   }
   return request("GET", "/api/v2/products", ProductsResponse, undefined, {
     feedVisibility: "ALL",
