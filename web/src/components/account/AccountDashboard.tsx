@@ -198,7 +198,6 @@ export function AccountDashboard() {
         {data.canTopup ? (
           <p className="mt-3 text-xs text-mute">
             Разовое продление добавит +1 месяц к текущему сроку ({fmt(st.periodEnd)}) без потери оплаченных дней.
-            {st.status === "active" ? " При активном автопродлении дата очередного автосписания не сдвигается, но периоды суммируются." : ""}
           </p>
         ) : null}
         {data.extraIpSubscriptions.length > 0 || data.canBuyExtraIp ? (

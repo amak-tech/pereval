@@ -128,10 +128,10 @@ export async function accountSummary(userId: string, email: string, detectedIp: 
         periodEnd: s.periodEnd?.toISOString() ?? null,
         currency: s.currency ?? null,
         canCancel: s.status === "active" || s.status === "past_due",
-        canTopup: Boolean((s.status === "active" || s.status === "past_due" || s.status === "cancelled") && (e.LAVA_OFFER_ID_EXTRA_IP_TOPUP || isMock())),
+        canTopup: Boolean(s.status === "cancelled" && (e.LAVA_OFFER_ID_EXTRA_IP_TOPUP || isMock())),
       })),
     canBuyExtraIp: mode === "proxy" && Boolean(e.LAVA_OFFER_ID_EXTRA_IP || isMock()),
-    canTopup: Boolean(sub && (sub.status === "active" || sub.status === "past_due" || sub.status === "cancelled") && (e.LAVA_OFFER_ID_PRO_TOPUP || isMock())),
+    canTopup: Boolean(sub && sub.status === "cancelled" && (e.LAVA_OFFER_ID_PRO_TOPUP || isMock())),
     prices: {
       extraIp: plans?.extraIp ?? {},
       proTopup: plans?.proTopup ?? {},
