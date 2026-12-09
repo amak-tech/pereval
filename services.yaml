@@ -540,6 +540,8 @@ categories:
           - plugins.jetbrains.com
           - download.jetbrains.com
           - cloudfront.api.jetbrains.ai
+          - grazie.ai
+          - auth.grazie.ai
       - name: HashiCorp
         note: "Реестр провайдеров Terraform (registry.terraform.io) и загрузки HashiCorp возвращают ошибку 403/451 для IP-адресов из РФ и РБ."
         domains:
