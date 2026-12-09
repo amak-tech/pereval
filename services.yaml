@@ -291,6 +291,12 @@ categories:
           - opal.withgoogle.com
           - notebook-pa.googleapis.com
           - playground.google
+          - lh3.google.com
+          - lh3.googleusercontent.com
+          - lh4.googleusercontent.com
+          - lh5.googleusercontent.com
+          - lh6.googleusercontent.com
+          - usercontent.google.com
       - name: Google Flow
         slug: google-flow
         note: "ИИ-студия Google Flow (flow.google) для генерации видео и сцен на моделях Veo и Imagen перенаправляет запросы с IP-адресов РФ и РБ на страницу неподдерживаемых регионов."
@@ -302,6 +308,10 @@ categories:
           - aisandbox-pa-webchannel.clients6.google.com
           - feedback-pa.clients6.google.com
           - ogads-pa.clients6.google.com
+          - flow-content.google
+          - flow-content.google.com
+          - flowmusic.google
+          - flowmusic.google.com
       - name: Google Antigravity
         slug: google-antigravity
         note: "Агентная среда разработки Google Antigravity (IDE, десктопный менеджер агентов и CLI) ограничивает авторизацию, обращения к моделям и автообновление с IP-адресов РФ и РБ."
@@ -965,9 +975,24 @@ pro:
             - spotify.com
             - spotify.dev
             - scdn.co
+            - pscdn.co
             - spotifycdn.com
             - spotifycdn.net
             - spoti.fi
+            - spotify.link
+            - audio-ak-spotify-com.akamaized.net
+            - audio4-ak-spotify-com.akamaized.net
+            - heads-ak-spotify-com.akamaized.net
+            - heads4-ak-spotify-com.akamaized.net
+          exclude_domains:
+            # Точки доступа Spotify (Access Point) используют бинарный протокол без TLS SNI/HTTP (порты 4070/443/80),
+            # поэтому не могут проходить через SNI/HTTP-прокси nginx и должны резолвиться напрямую.
+            - ap.spotify.com
+            - ap-gew1.spotify.com
+            - ap-gew4.spotify.com
+            - ap-guc3.spotify.com
+            - ap-gue1.spotify.com
+            - ap-gae2.spotify.com
         - name: ElevenLabs                   # geo-restriction для РФ и РБ
           slug: elevenlabs
           pool: ai
