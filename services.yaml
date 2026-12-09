@@ -539,6 +539,11 @@ categories:
         note: "Единый API-шлюз к ведущим ИИ-моделям Token Harbor (tokenharbor.ai) и подключённые провайдеры ограничивают прямые подключения с IP-адресов РФ и РБ."
         domains:
           - tokenharbor.ai
+      - name: UltraPic
+        slug: ultrapic
+        note: "Онлайн-фоторедактор на базе ИИ UltraPic (ultrapic.com) для удаления фона, апскейла и ретуши ограничивает доступ и обработку изображений с IP-адресов РФ и РБ."
+        domains:
+          - ultrapic.com
   - id: dev
     name: Инструменты разработки, SaaS и облака
     pool: default

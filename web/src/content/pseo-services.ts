@@ -319,6 +319,16 @@ const OVERRIDES: Record<string, ServiceOverride> = {
     recommendedDevices: ["macos", "linux", "windows-11", "corporate-vpn", "browsers"],
     priority: 0.76,
   },
+  ultrapic: {
+    shortName: "UltraPic",
+    title: `UltraPic (ultrapic.com) без VPN в РФ и РБ — Smart DNS ${SITE.name}`,
+    description: `Как открыть ИИ-фоторедактор UltraPic (ultrapic.com) для удаления фона и улучшения фото из России и Беларуси без системного VPN через бесплатный Smart DNS ${SITE.name}.`,
+    h1: "Как пользоваться UltraPic (ultrapic.com) без VPN в России и Беларуси",
+    errorBadge: "Геоблок ИИ-инструментов",
+    lead: "Онлайн-фоторедактор на базе ИИ UltraPic (ultrapic.com) ограничивает доступ к инструментам удаления фона, апскейла и генеративной ретуши с IP-адресов РФ и РБ. Бесплатный Smart DNS маршрутизирует трафик ultrapic.com через постоянный ИИ-пул, оставляя остальные сайты и российские сервисы на прямом канале провайдера.",
+    recommendedDevices: ["browsers", "windows-11", "macos", "iphone", "android"],
+    priority: 0.76,
+  },
   broadcom: {
     shortName: "Broadcom и VMware",
     title: `Портал Broadcom и загрузки VMware без VPN (ошибка 403) — ${SITE.name}`,
