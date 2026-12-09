@@ -524,6 +524,11 @@ categories:
           - diabrowser.com
           - diabrowser.engineering
           - thebrowser.company
+      - name: Command Code
+        slug: command-code
+        note: "Терминальный ИИ-агент для разработки Command Code (commandcode.ai) и облачные модели/API ограничивают прямые подключения с IP-адресов РФ и РБ."
+        domains:
+          - commandcode.ai
   - id: dev
     name: Инструменты разработки, SaaS и облака
     pool: default

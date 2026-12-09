@@ -289,6 +289,16 @@ const OVERRIDES: Record<string, ServiceOverride> = {
     recommendedDevices: ["macos", "windows-11", "browsers", "corporate-vpn"],
     priority: 0.78,
   },
+  "command-code": {
+    shortName: "Command Code",
+    title: `Command Code (commandcode.ai) без VPN в РФ и РБ — Smart DNS ${SITE.name}`,
+    description: `Как настроить стабильную работу ИИ-агента Command Code (commandcode.ai) из России и Беларуси без системного VPN через бесплатный Smart DNS ${SITE.name}.`,
+    h1: "Как работать с Command Code (commandcode.ai) без VPN в России и Беларуси",
+    errorBadge: "Геоблок облачных моделей / API",
+    lead: "Терминальный ИИ-агент для разработки Command Code (commandcode.ai) и подключённые облачные модели ограничивают прямые подключения с IP-адресов РФ и РБ. Бесплатный Smart DNS маршрутизирует трафик commandcode.ai через постоянный ИИ-пул, не затрагивая локальные инструменты разработки и корпоративную сеть.",
+    recommendedDevices: ["macos", "linux", "windows-11", "corporate-vpn"],
+    priority: 0.76,
+  },
   broadcom: {
     shortName: "Broadcom и VMware",
     title: `Портал Broadcom и загрузки VMware без VPN (ошибка 403) — ${SITE.name}`,
