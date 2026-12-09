@@ -436,7 +436,7 @@ class WorkerHealth:
 class ActivityTracker:
     """Копит ACL-события и активность по (token, user_id, ip_hash) для POST в CP."""
 
-    def __init__(self, salt_seed: str, max_ips_per_day: int = 60,
+    def __init__(self, salt_seed: str, max_ips_per_day: int = 100,
                  acl_interval: float = ACL_REPORT_INTERVAL, max_entries: int = 50000,
                  acl_fresh_ttl: float = ACL_FRESH_TTL):
         self.salt_seed = salt_seed
@@ -1872,8 +1872,8 @@ def parse_args(argv=None):
                    help="дефолтный порог активных клиентов на ноду (переопределяется из policy-map)")
     g.add_argument("--quota-ttl", type=float, default=300.0,
                    help="окно жизни привязки клиента к слоту ноды в секундах (по умолчанию 300)")
-    g.add_argument("--max-ips-per-day", type=int, default=60,
-                   help="порог разных IP у токена за сутки UTC для алерта too_many_ips (по умолчанию 60)")
+    g.add_argument("--max-ips-per-day", type=int, default=100,
+                   help="порог разных IP у токена за сутки UTC для алерта too_many_ips (по умолчанию 100)")
 
     g = p.add_argument_group("лимиты соединений")
     g.add_argument("--tcp-idle-timeout", type=float, default=20.0, help="таймаут простоя TCP/DoT соединения (по умолчанию 20 с)")
