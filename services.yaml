@@ -529,6 +529,11 @@ categories:
         note: "Терминальный ИИ-агент для разработки Command Code (commandcode.ai) и облачные модели/API ограничивают прямые подключения с IP-адресов РФ и РБ."
         domains:
           - commandcode.ai
+      - name: DeepAI Code
+        slug: deepai-code
+        note: "Десктопный ИИ-агент для разработки DeepAI Code и облачная платформа DeepAI (deepai.org) ограничивают прямые подключения к моделям и API с IP-адресов РФ и РБ."
+        domains:
+          - deepai.org
   - id: dev
     name: Инструменты разработки, SaaS и облака
     pool: default

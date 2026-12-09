@@ -299,6 +299,16 @@ const OVERRIDES: Record<string, ServiceOverride> = {
     recommendedDevices: ["macos", "linux", "windows-11", "corporate-vpn"],
     priority: 0.76,
   },
+  "deepai-code": {
+    shortName: "DeepAI Code",
+    title: `DeepAI Code (deepai.org) без VPN в РФ и РБ — Smart DNS ${SITE.name}`,
+    description: `Как настроить стабильную работу ИИ-агента DeepAI Code и платформы deepai.org из России и Беларуси без системного VPN через бесплатный Smart DNS ${SITE.name}.`,
+    h1: "Как работать с DeepAI Code (deepai.org) без VPN в России и Беларуси",
+    errorBadge: "Геоблок облачных моделей / API",
+    lead: "Десктопный ИИ-агент для разработки DeepAI Code (deepai.org) и подключённые облачные модели ограничивают прямые подключения с IP-адресов РФ и РБ. Бесплатный Smart DNS маршрутизирует трафик deepai.org через постоянный ИИ-пул, не затрагивая локальные инструменты разработки и корпоративную сеть.",
+    recommendedDevices: ["macos", "windows-11", "linux", "corporate-vpn", "browsers"],
+    priority: 0.76,
+  },
   broadcom: {
     shortName: "Broadcom и VMware",
     title: `Портал Broadcom и загрузки VMware без VPN (ошибка 403) — ${SITE.name}`,
