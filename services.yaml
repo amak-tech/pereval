@@ -534,6 +534,11 @@ categories:
         note: "Десктопный ИИ-агент для разработки DeepAI Code и облачная платформа DeepAI (deepai.org) ограничивают прямые подключения к моделям и API с IP-адресов РФ и РБ."
         domains:
           - deepai.org
+      - name: Token Harbor
+        slug: token-harbor
+        note: "Единый API-шлюз к ведущим ИИ-моделям Token Harbor (tokenharbor.ai) и подключённые провайдеры ограничивают прямые подключения с IP-адресов РФ и РБ."
+        domains:
+          - tokenharbor.ai
   - id: dev
     name: Инструменты разработки, SaaS и облака
     pool: default

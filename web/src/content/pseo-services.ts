@@ -309,6 +309,16 @@ const OVERRIDES: Record<string, ServiceOverride> = {
     recommendedDevices: ["macos", "windows-11", "linux", "corporate-vpn", "browsers"],
     priority: 0.76,
   },
+  "token-harbor": {
+    shortName: "Token Harbor",
+    title: `Token Harbor (tokenharbor.ai) без VPN в РФ и РБ — Smart DNS ${SITE.name}`,
+    description: `Как настроить стабильную работу с единым ИИ-API Token Harbor (tokenharbor.ai) из России и Беларуси без системного VPN через бесплатный Smart DNS ${SITE.name}.`,
+    h1: "Как работать с Token Harbor (tokenharbor.ai) без VPN в России и Беларуси",
+    errorBadge: "Геоблок облачных моделей / API",
+    lead: "Единый API-шлюз к ведущим ИИ-моделям Token Harbor (tokenharbor.ai) и веб-интерфейс ограничивают прямые подключения с IP-адресов РФ и РБ. Бесплатный Smart DNS маршрутизирует трафик tokenharbor.ai через постоянный ИИ-пул, не затрагивая локальные инструменты разработки и корпоративную сеть.",
+    recommendedDevices: ["macos", "linux", "windows-11", "corporate-vpn", "browsers"],
+    priority: 0.76,
+  },
   broadcom: {
     shortName: "Broadcom и VMware",
     title: `Портал Broadcom и загрузки VMware без VPN (ошибка 403) — ${SITE.name}`,
