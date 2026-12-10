@@ -495,7 +495,7 @@ class ActivityTracker:
             last = self.known_ips.get(k)
             if last is None or now - last >= self.acl_interval:
                 self.known_ips[k] = now
-                if k not in self.pending_acl:
+                if k not in self.pending_acl and len(self.pending_acl) < self.max_entries:
                     self.pending_acl[k] = {"ip": ip, "token": token, "user_id": user["user_id"]}
                     self._notify_acl()
             confirmed_ts = self.acl_confirmed.get(k)
@@ -684,6 +684,7 @@ class ProDnsServer:
             or ""
         ).strip()
         self.started_at = now_ts()
+        self._last_cache_prune = self.started_at
         self.stop_event = None
 
         cache_size = getattr(args, "cache_size", 50000)
@@ -1361,6 +1362,9 @@ class ProDnsServer:
         self.recompute_routing()
         self.limiter.prune(now)
         self.tracker.prune_known_ips(now)
+        if self.cache is not None and now - self._last_cache_prune >= 60.0:
+            self.cache.prune()
+            self._last_cache_prune = now
         for k in [k for k, ts in self.recent_idents.items() if now - ts > RECENT_WINDOW]:
             del self.recent_idents[k]
         if args.health_out:

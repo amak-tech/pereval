@@ -734,11 +734,13 @@ class UdpDnsPool:
         self.timeout = timeout
         self.cache = cache
         self.protocols = []
+        self._slot_locks = []
         self._rr = 0
 
     async def start(self):
         loop = asyncio.get_running_loop()
         total_sockets = max(self.pool_size, len(self.upstreams))
+        self._slot_locks = [asyncio.Lock() for _ in range(total_sockets)]
         for i in range(total_sockets):
             target = self.upstreams[i % len(self.upstreams)]
             _, proto = await loop.create_datagram_endpoint(
@@ -756,34 +758,65 @@ class UdpDnsPool:
                     pass
                 proto.transport = None
         self.protocols.clear()
+        self._slot_locks.clear()
+
+    async def _reopen_slot(self, idx: int) -> _UdpDnsSocketProtocol:
+        if idx < 0 or idx >= len(self.protocols):
+            raise IndexError("protocol slot out of range")
+        cur = self.protocols[idx]
+        if cur.is_alive():
+            return cur
+        if cur.transport is not None:
+            try:
+                cur.transport.close()
+            except Exception:
+                pass
+            cur.transport = None
+        loop = asyncio.get_running_loop()
+        target = cur.upstream
+        try:
+            transport, new_proto = await loop.create_datagram_endpoint(
+                lambda t=target: _UdpDnsSocketProtocol(upstream=t),
+                remote_addr=target,
+            )
+        except Exception:
+            return cur
+        if idx >= len(self.protocols) or self.protocols[idx] is not cur:
+            try:
+                transport.close()
+            except Exception:
+                pass
+            return self.protocols[idx] if idx < len(self.protocols) else cur
+        self.protocols[idx] = new_proto
+        return new_proto
+
+    async def _ensure_slot(self, idx: int) -> _UdpDnsSocketProtocol:
+        """Потокобезопасно (для asyncio) переоткрывает сокет слота при его закрытии."""
+        if idx < 0 or idx >= len(self.protocols):
+            raise IndexError("protocol slot out of range")
+        proto = self.protocols[idx]
+        if proto.is_alive():
+            return proto
+        lock = self._slot_locks[idx] if idx < len(self._slot_locks) else None
+        if lock is None:
+            return await self._reopen_slot(idx)
+        async with lock:
+            return await self._reopen_slot(idx)
 
     async def _ensure_proto(self, proto: _UdpDnsSocketProtocol) -> _UdpDnsSocketProtocol:
         """Переоткрывает сокет, если транспорт был разорван или закрыт."""
         if proto.is_alive():
             return proto
-        if proto.transport is not None:
-            try:
-                proto.transport.close()
-            except Exception:
-                pass
-            proto.transport = None
-        loop = asyncio.get_running_loop()
-        target = proto.upstream
-        try:
-            _, new_proto = await loop.create_datagram_endpoint(
-                lambda t=target: _UdpDnsSocketProtocol(upstream=t),
-                remote_addr=target,
-            )
-            for idx, p in enumerate(self.protocols):
-                if p is proto:
-                    self.protocols[idx] = new_proto
-                    break
-            return new_proto
-        except Exception:
-            return proto
+        for idx, p in enumerate(self.protocols):
+            if p is proto:
+                return await self._ensure_slot(idx)
+        return proto
 
-    async def _query_proto(self, proto: _UdpDnsSocketProtocol, wire_query: bytes, tcp_fallback: bool):
-        proto = await self._ensure_proto(proto)
+    async def _query_proto(self, proto: _UdpDnsSocketProtocol, wire_query: bytes, tcp_fallback: bool, slot_idx: int = None):
+        if slot_idx is not None:
+            proto = await self._ensure_slot(slot_idx)
+        else:
+            proto = await self._ensure_proto(proto)
         orig_id = wire_query[:2]
         txid = proto.allocate_txid()
         if txid < 0 or not proto.is_alive():
@@ -839,12 +872,13 @@ class UdpDnsPool:
         last_exc = None
         last_resp = None
         for step in range(n_protos):
-            proto = self.protocols[(start_idx + step) % n_protos]
+            slot_idx = (start_idx + step) % n_protos
+            proto = self.protocols[slot_idx]
             if step > 0 and proto.upstream in tried_upstreams:
                 continue
             tried_upstreams.add(proto.upstream)
             try:
-                resp, was_tc = await self._query_proto(proto, wire_query, tcp_fallback)
+                resp, was_tc = await self._query_proto(proto, wire_query, tcp_fallback, slot_idx=slot_idx)
                 last_resp = resp
                 if response_rcode(resp) == RCODE_SERVFAIL and len(tried_upstreams) < len(self.upstreams):
                     continue

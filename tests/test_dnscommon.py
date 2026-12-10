@@ -280,6 +280,45 @@ class UdpPoolTests(unittest.TestCase):
                 await up.stop()
         asyncio.run(run())
 
+    def test_concurrent_reconnect_creates_single_socket(self):
+        async def run():
+            up = await tu.FakeUpstream().start()
+            pool = dnscommon.UdpDnsPool("127.0.0.1", up.port, pool_size=1, timeout=2.0)
+            await pool.start()
+            loop = asyncio.get_running_loop()
+            orig_create = loop.create_datagram_endpoint
+            created = 0
+
+            async def counted_create(*args, **kwargs):
+                nonlocal created
+                created += 1
+                return await orig_create(*args, **kwargs)
+
+            loop.create_datagram_endpoint = counted_create
+            try:
+                proto = pool.protocols[0]
+                old_tr = proto.transport
+                proto.connection_lost(ConnectionResetError("Simulated socket drop"))
+                if old_tr is not None:
+                    old_tr.close()
+
+                queries = [
+                    pool.query(tu.make_query("c%d.example.com" % i, qid=0x1000 + i), use_cache=False)
+                    for i in range(50)
+                ]
+                resps = await asyncio.gather(*queries)
+                self.assertEqual(len(resps), 50)
+                for i, r in enumerate(resps):
+                    self.assertEqual(tu.parse_header(r)["id"], 0x1000 + i)
+                self.assertEqual(created, 1)
+                self.assertEqual(len(pool.protocols), 1)
+                self.assertTrue(pool.protocols[0].is_alive())
+            finally:
+                loop.create_datagram_endpoint = orig_create
+                pool.close()
+                await up.stop()
+        asyncio.run(run())
+
 
 class DnsCacheTests(unittest.TestCase):
     def test_ttl_lru_and_txid_rewrite(self):
