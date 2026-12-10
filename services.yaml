@@ -312,6 +312,9 @@ categories:
           - flow-content.google.com
           - flowmusic.google
           - flowmusic.google.com
+          - enterprise-aisandbox-pa.googleapis.com
+          - signaler-pa.apis-tpczero.goog
+          - storage.googleapis.com
       - name: Google Antigravity
         slug: google-antigravity
         note: "Агентная среда разработки Google Antigravity (IDE, десктопный менеджер агентов и CLI) ограничивает авторизацию, обращения к моделям и автообновление с IP-адресов РФ и РБ."
@@ -962,7 +965,7 @@ pro:
       pools: [ default, media ]
     - ip: 162.35.175.122
       name: pwus-d-2
-      region: eu
+      region: us
       pools: [ default, media ]
     - ip: 141.11.197.214
       name: pweu-ai-1

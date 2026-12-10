@@ -30,7 +30,7 @@ describe("availableProRegions", () => {
     expect(byCode.has("us")).toBe(true);
     expect(byCode.get("eu")?.name).toBe("Европа");
     expect(byCode.get("us")?.name).toBe("США");
-    expect(byCode.get("us")?.pools).toEqual(["ai"]);
+    expect(byCode.get("us")?.pools).toContain("ai");
     expect(byCode.get("eu")?.pools).toContain("default");
     expect(byCode.get("eu")?.pools).toContain("ai");
   });
