@@ -291,6 +291,64 @@ class RelayAndProbeIntegrationTests(unittest.TestCase):
 
         asyncio.run(run())
 
+    def test_extract_fingerprint_rejects_zlib_bomb(self):
+        bomb = zlib.compress(b'{"sha":"' + b"a" * (3 * 1024 * 1024) + b'"}')
+        self.assertIsNone(sp.extract_fingerprint(b"\x00\x00\x00\x00" + bomb))
+
+    def test_live_probe_returns_fast_on_server_hello_with_stalled_candidate(self):
+        import time
+
+        async def run():
+            async def stalled_upstream(reader, writer):
+                try:
+                    await asyncio.sleep(5.0)
+                finally:
+                    writer.close()
+                    try:
+                        await writer.wait_closed()
+                    except Exception:
+                        pass
+
+            async def fast_upstream(reader, writer):
+                try:
+                    hdr = await reader.readexactly(sp.HEADER_LEN)
+                    _mid, plen, _ = sp.parse_header(hdr)
+                    await reader.readexactly(plen)
+                    writer.write(make_server_hello(b"FAST_WIN"))
+                    await writer.drain()
+                    await asyncio.sleep(0.5)
+                finally:
+                    writer.close()
+                    try:
+                        await writer.wait_closed()
+                    except Exception:
+                        pass
+
+            s_slow = await asyncio.start_server(stalled_upstream, "127.0.0.1", 0)
+            s_fast = await asyncio.start_server(fast_upstream, "127.0.0.1", 0)
+            try:
+                router = sp.SupercellRouter([
+                    {"id": "clashofclans", "name": "CoC", "host": "127.0.0.1", "port": s_slow.sockets[0].getsockname()[1], "major": 18, "protocols": [3]},
+                    {"id": "brawlstars", "name": "BS", "host": "127.0.0.1", "port": s_fast.sockets[0].getsockname()[1], "major": 70, "protocols": [2]},
+                ])
+                args = sp.parse_args(["--listen-host", "127.0.0.1", "--port", "0", "--state-file", "", "--no-refresh", "--connect-timeout", "3.0"])
+                proxy = sp.SupercellProxyServer(args, router=router)
+                hello = sp.parse_client_hello(sp.build_client_hello(protocol=2, key_version=61, major=75, field4=1, field5=100))
+                t0 = time.monotonic()
+                picked = await proxy._live_probe_candidates(list(router.games.values()), hello)
+                elapsed = time.monotonic() - t0
+                self.assertIsNotNone(picked)
+                self.assertEqual(picked[0]["id"], "brawlstars")
+                self.assertLess(elapsed, 1.0)
+                await proxy._safe_close(picked[2])
+            finally:
+                s_slow.close()
+                s_fast.close()
+                await s_slow.wait_closed()
+                await s_fast.wait_closed()
+
+        asyncio.run(run())
+
     def test_discover_game_signature_binary_search(self):
         async def run():
             live_major = 73

@@ -117,6 +117,11 @@ class SyncTests(unittest.TestCase):
                 cert_sync.sync(self.args("--expect", "a.b.pereval.test"))
         self.assertFalse((self.out / "fullchain.pem").exists())
 
+    def test_empty_decoded_names_rejected_when_expect_set(self):
+        with mock.patch.object(cert_sync, "decode_cert", return_value={"not_after": None, "names": []}):
+            with self.assertRaises(ValueError):
+                cert_sync.validate_pair(self.fullchain, self.privkey, expect=["free.pereval.test"])
+
     def test_replaces_symlink(self):
         self.out.mkdir()
         target = self.tmp / "le-fullchain.pem"

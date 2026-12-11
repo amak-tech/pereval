@@ -81,14 +81,15 @@ def rendezvous_order(key, candidates, weights=None):
     """Все ноды, отсортированные по убыванию веса (первая = выбранная)."""
     if not weights:
         return sorted(candidates, key=lambda ip: (-hrw_score(key, ip), ip))
-    return sorted(
-        candidates,
-        key=lambda ip: (
-            -weighted_hrw_score(key, ip, int(weights.get(ip) or 1)),
-            -hrw_score(key, ip),
-            ip,
-        ),
-    )
+    scored = []
+    for ip in candidates:
+        base = hrw_score(key, ip)
+        u = ((base >> 11) + 0.5) / float(1 << 53)
+        w = max(1, int(weights.get(ip) or 1))
+        wscore = float(w) / (-math.log(u))
+        scored.append((-wscore, -base, ip))
+    scored.sort()
+    return [ip for _ws, _b, ip in scored]
 
 
 class ClientQuotaTracker:
@@ -97,23 +98,36 @@ class ClientQuotaTracker:
     def __init__(self, ttl_sec: float = DEFAULT_QUOTA_TTL_SEC) -> None:
         self.ttl_sec = max(1.0, float(ttl_sec))
         self._lock = threading.Lock()
-        self._nodes = {}  # {node_ip: {client_key: expires_at}}
+        self._nodes = {}  # {node_ip: OrderedDict({client_key: expires_at})}
 
     @staticmethod
     def _now(now: float = None) -> float:
         return time.monotonic() if now is None else float(now)
 
-    def _prune_node_unlocked(self, node_ip: str, ts: float) -> dict:
+    def _prune_node_unlocked(self, node_ip: str, ts: float):
         bucket = self._nodes.get(node_ip)
         if not bucket:
-            return {}
-        expired = [ck for ck, exp in bucket.items() if exp <= ts]
-        for ck in expired:
-            bucket.pop(ck, None)
+            return None
+        # Поскольку ttl_sec фиксирован, элементы в OrderedDict отсортированы по expires_at:
+        # очистка с головы работает за амортизированное O(1).
+        while bucket:
+            first_key = next(iter(bucket))
+            if bucket[first_key] <= ts:
+                bucket.popitem(last=False)
+            else:
+                break
         if not bucket:
             self._nodes.pop(node_ip, None)
-            return {}
+            return None
         return bucket
+
+    def _touch_unlocked(self, node_ip: str, client_key: str, ts: float) -> None:
+        bucket = self._nodes.get(node_ip)
+        if bucket is None:
+            bucket = OrderedDict()
+            self._nodes[node_ip] = bucket
+        bucket[client_key] = ts + self.ttl_sec
+        bucket.move_to_end(client_key)
 
     def has_active(self, node_ip: str, client_key: str, now: float = None) -> bool:
         if not node_ip or not client_key:
@@ -121,7 +135,41 @@ class ClientQuotaTracker:
         ts = self._now(now)
         with self._lock:
             bucket = self._prune_node_unlocked(str(node_ip), ts)
-            return str(client_key) in bucket
+            return bool(bucket and str(client_key) in bucket)
+
+    def refresh_if_active(self, node_ip: str, client_key: str, now: float = None) -> bool:
+        """Если client_key активен на node_ip, продлевает его TTL за одну блокировку и возвращает True."""
+        if not node_ip or not client_key:
+            return False
+        ts = self._now(now)
+        nip = str(node_ip)
+        ck = str(client_key)
+        with self._lock:
+            bucket = self._prune_node_unlocked(nip, ts)
+            if bucket is not None and ck in bucket:
+                bucket[ck] = ts + self.ttl_sec
+                bucket.move_to_end(ck)
+                return True
+            return False
+
+    def admit_or_refresh(self, node_ip: str, client_key: str, max_clients: int = None, now: float = None) -> bool:
+        """Проверяет квоту и при допуске сразу регистрирует/продлевает клиента за одну блокировку."""
+        if not node_ip or not client_key:
+            return False
+        ts = self._now(now)
+        nip = str(node_ip)
+        ck = str(client_key)
+        limit = int(max_clients) if (max_clients is not None and int(max_clients) > 0) else 0
+        with self._lock:
+            bucket = self._prune_node_unlocked(nip, ts)
+            if bucket is not None and ck in bucket:
+                bucket[ck] = ts + self.ttl_sec
+                bucket.move_to_end(ck)
+                return True
+            if limit > 0 and bucket is not None and len(bucket) >= limit:
+                return False
+            self._touch_unlocked(nip, ck, ts)
+            return True
 
     def active_count(self, node_ip: str, now: float = None) -> int:
         if not node_ip:
@@ -129,7 +177,7 @@ class ClientQuotaTracker:
         ts = self._now(now)
         with self._lock:
             bucket = self._prune_node_unlocked(str(node_ip), ts)
-            return len(bucket)
+            return len(bucket) if bucket else 0
 
     def can_admit(self, node_ip: str, client_key: str, max_clients: int = None, now: float = None) -> bool:
         if not node_ip:
@@ -141,6 +189,8 @@ class ClientQuotaTracker:
         ts = self._now(now)
         with self._lock:
             bucket = self._prune_node_unlocked(str(node_ip), ts)
+            if not bucket:
+                return True
             if ck and ck in bucket:
                 return True
             return len(bucket) < limit
@@ -152,11 +202,24 @@ class ClientQuotaTracker:
         nip = str(node_ip)
         ck = str(client_key)
         with self._lock:
-            bucket = self._prune_node_unlocked(nip, ts)
-            if not bucket and nip not in self._nodes:
-                bucket = {}
-                self._nodes[nip] = bucket
-            bucket[ck] = ts + self.ttl_sec
+            self._prune_node_unlocked(nip, ts)
+            self._touch_unlocked(nip, ck, ts)
+
+    def prune(self, now: float = None, keep_nodes=None) -> int:
+        """Удаляет истёкшие записи и (если задан keep_nodes) ноды, выведенные из кластера."""
+        ts = self._now(now)
+        keep = {str(n) for n in keep_nodes} if keep_nodes is not None else None
+        removed = 0
+        with self._lock:
+            for nip in list(self._nodes.keys()):
+                if keep is not None and nip not in keep:
+                    removed += len(self._nodes.pop(nip, ()))
+                    continue
+                before = len(self._nodes[nip])
+                bucket = self._prune_node_unlocked(nip, ts)
+                after = len(bucket) if bucket else 0
+                removed += before - after
+        return removed
 
     def active_by_node(self, now: float = None) -> dict:
         ts = self._now(now)
@@ -417,15 +480,13 @@ def pick_for_client(
 
         # Сначала сохраняем привязку, если у клиента уже есть активная сессия в этом тире
         for ip in ordered:
-            if quota_tracker.has_active(ip, ck, now=now):
-                quota_tracker.touch(ip, ck, now=now)
+            if quota_tracker.refresh_if_active(ip, ck, now=now):
                 return ip
 
         # Для нового клиента ищем первую ноду со свободным слотом
         for ip in ordered:
             limit = _node_limit(ip, pname, pools, node_limits)
-            if quota_tracker.can_admit(ip, ck, limit, now=now):
-                quota_tracker.touch(ip, ck, now=now)
+            if quota_tracker.admit_or_refresh(ip, ck, limit, now=now):
                 return ip
 
     return None

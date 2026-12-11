@@ -101,7 +101,7 @@ def decode_cert(cert_path: str) -> dict:
         try:
             out = subprocess.run(
                 ["openssl", "x509", "-in", cert_path, "-noout", "-enddate", "-ext", "subjectAltName"],
-                check=True, capture_output=True, text=True,
+                check=True, capture_output=True, text=True, timeout=15,
             ).stdout
             for line in out.splitlines():
                 line = line.strip()
@@ -137,8 +137,8 @@ def validate_pair(fullchain: bytes, privkey: bytes, expect=None, now: float | No
     if info["not_after"] is not None and info["not_after"] - now < MIN_VALID_SECONDS:
         raise ValueError("сертификат истекает %s — не ставлю" % time.strftime("%Y-%m-%d", time.gmtime(info["not_after"])))
     missing = [h for h in (expect or []) if not name_matches(h, info["names"])]
-    if missing and info["names"]:
-        raise ValueError("сертификат не покрывает имена: %s (есть: %s)" % (", ".join(missing), ", ".join(info["names"])))
+    if missing:
+        raise ValueError("сертификат не покрывает имена: %s (есть: %s)" % (", ".join(missing), ", ".join(info["names"]) or "нет"))
     return info
 
 
@@ -186,10 +186,15 @@ def write_state(out_dir: Path, info: dict) -> None:
         log("warning: не удалось записать состояние: %s" % exc)
 
 
-def run_reloads(commands) -> bool:
+def run_reloads(commands, timeout: float = 30.0) -> bool:
     ok = True
     for cmd in commands or []:
-        res = subprocess.run(cmd, shell=True, capture_output=True, text=True)
+        try:
+            res = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            ok = False
+            log("reload TIMEOUT (%.0fs): %s" % (timeout, cmd))
+            continue
         if res.returncode == 0:
             log("reload ok: %s" % cmd)
         else:

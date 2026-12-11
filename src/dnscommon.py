@@ -86,7 +86,7 @@ MAX_LABEL_LEN = 63
 # =============================================================================
 
 
-def read_name(wire: bytes, offset: int):
+def read_name(wire: bytes, offset: int, min_ptr: int = 0):
     """Читает доменное имя (с поддержкой compression pointers) начиная с offset.
 
     Возвращает (labels: list[bytes], end_offset) — где end_offset указывает на
@@ -110,8 +110,8 @@ def read_name(wire: bytes, offset: int):
             if pos + 1 >= length:
                 raise ValueError("truncated compression pointer")
             ptr = ((ll & 0x3F) << 8) | wire[pos + 1]
-            if ptr >= pos:
-                raise ValueError("forward compression pointer")
+            if ptr < min_ptr or ptr >= pos:
+                raise ValueError("invalid compression pointer")
             if end < 0:
                 end = pos + 2
             jumps += 1
@@ -159,7 +159,7 @@ def encode_name(name: str) -> bytes:
 def skip_rr(wire: bytes, offset: int):
     """Пропускает одну RR (имя + 10 байт фиксированной части + rdata). Возвращает
     (end_offset, rtype, rclass, ttl, rdata_offset, rdlength)."""
-    _labels, pos = read_name(wire, offset)
+    _labels, pos = read_name(wire, offset, min_ptr=MIN_DNS_PACKET_LEN)
     if pos + 10 > len(wire):
         raise ValueError("truncated RR header")
     rtype, rclass, ttl, rdlength = struct.unpack("!HHIH", wire[pos:pos + 10])
@@ -169,9 +169,9 @@ def skip_rr(wire: bytes, offset: int):
     return pos + rdlength, rtype, rclass, ttl, pos, rdlength
 
 
-Question = namedtuple("Question", "qname qtype qclass has_edns edns_payload do_bit")
+Question = namedtuple("Question", "qname qtype qclass has_edns edns_payload do_bit qend", defaults=(0,))
 Question.__doc__ = ("Первый вопрос DNS-запроса: qname (строчными, без точки), qtype, qclass, "
-                    "наличие OPT, заявленный размер UDP-ответа и бит DO.")
+                    "наличие OPT, заявленный размер UDP-ответа, бит DO и смещение конца вопроса.")
 
 
 def parse_question(wire: bytes) -> Question:
@@ -186,11 +186,12 @@ def parse_question(wire: bytes) -> Question:
         raise ValueError("packet is a response, not a query")
     if qdcount < 1:
         raise ValueError("query without question")
-    labels, pos = read_name(wire, 12)
+    labels, pos = read_name(wire, 12, min_ptr=MIN_DNS_PACKET_LEN)
     if pos + 4 > len(wire):
         raise ValueError("truncated question")
     qtype, qclass = struct.unpack("!HH", wire[pos:pos + 4])
     pos += 4
+    qend = pos
     qname = labels_to_name(labels)
 
     has_edns = False
@@ -214,12 +215,12 @@ def parse_question(wire: bytes) -> Question:
         except ValueError:
             # битая additional-секция не мешает ответить на сам вопрос
             pass
-    return Question(qname, qtype, qclass, has_edns, edns_payload, do_bit)
+    return Question(qname, qtype, qclass, has_edns, edns_payload, do_bit, qend)
 
 
 def question_end(wire: bytes) -> int:
     """Смещение конца первого вопроса (для копирования вопроса в ответ)."""
-    _labels, pos = read_name(wire, 12)
+    _labels, pos = read_name(wire, 12, min_ptr=MIN_DNS_PACKET_LEN)
     if pos + 4 > len(wire):
         raise ValueError("truncated question")
     return pos + 4
@@ -236,7 +237,8 @@ def aaaa_record(qname: str, ip: str, ttl: int):
 
 
 def build_response(query_wire: bytes, answers=None, rcode: int = RCODE_NOERROR,
-                   copy_opt: bool = True, tc: bool = False, aa: bool = False) -> bytes:
+                   copy_opt: bool = True, tc: bool = False, aa: bool = False,
+                   q: Question = None) -> bytes:
     """Собирает ответ на запрос: копирует ID, OPCODE, RD, CD и вопрос, ставит QR=1,
     RA=1, AA=0 (если не задано), AD=0, добавляет answers и — если в запросе был OPT
     и copy_opt — OPT-запись с UDP payload 1232 и сохранённым битом DO.
@@ -246,8 +248,9 @@ def build_response(query_wire: bytes, answers=None, rcode: int = RCODE_NOERROR,
     Бросает ValueError, если вопрос в запросе не разбирается.
     """
     answers = list(answers or [])
-    q = parse_question(query_wire)
-    qend = question_end(query_wire)
+    if q is None:
+        q = parse_question(query_wire)
+    qend = q.qend if q.qend > 0 else question_end(query_wire)
     _qid, qflags = struct.unpack("!HH", query_wire[:4])
 
     flags = FLAG_QR | FLAG_RA | (qflags & (FLAG_OPCODE_MASK | FLAG_RD | FLAG_CD))
@@ -276,24 +279,24 @@ def build_response(query_wire: bytes, answers=None, rcode: int = RCODE_NOERROR,
     return bytes(out)
 
 
-def build_refused(query_wire: bytes) -> bytes:
+def build_refused(query_wire: bytes, q: Question = None) -> bytes:
     """REFUSED без ответов (с эхом OPT, если был)."""
-    return build_response(query_wire, [], rcode=RCODE_REFUSED)
+    return build_response(query_wire, [], rcode=RCODE_REFUSED, q=q)
 
 
-def build_nodata(query_wire: bytes) -> bytes:
+def build_nodata(query_wire: bytes, q: Question = None) -> bytes:
     """NOERROR с пустой секцией ответов (NODATA) — для AAAA/HTTPS/SVCB проксируемых доменов."""
-    return build_response(query_wire, [], rcode=RCODE_NOERROR)
+    return build_response(query_wire, [], rcode=RCODE_NOERROR, q=q)
 
 
-def build_servfail(query_wire: bytes) -> bytes:
+def build_servfail(query_wire: bytes, q: Question = None) -> bytes:
     """SERVFAIL без ответов."""
-    return build_response(query_wire, [], rcode=RCODE_SERVFAIL)
+    return build_response(query_wire, [], rcode=RCODE_SERVFAIL, q=q)
 
 
-def build_truncated(query_wire: bytes) -> bytes:
+def build_truncated(query_wire: bytes, q: Question = None) -> bytes:
     """Ответ с TC=1 и только вопросом — клиент повторит запрос по TCP."""
-    return build_response(query_wire, [], rcode=RCODE_NOERROR, tc=True)
+    return build_response(query_wire, [], rcode=RCODE_NOERROR, tc=True, q=q)
 
 
 def build_header_only(query_wire: bytes, rcode: int) -> bytes:
@@ -516,15 +519,53 @@ def _packet_question_key(wire: bytes):
         return None
 
 
-class DnsCache:
-    """In-memory LRU/TTL-кеш DNS-ответов (NOERROR и NXDOMAIN) с подменой transaction ID."""
+def _rewrite_cached_response(query_wire: bytes, wire_resp: bytes, elapsed: int) -> bytes:
+    """Подменяет TXID, восстанавливает регистр QNAME (DNS-0x20) и уменьшает RR TTL на elapsed."""
+    out = bytearray(wire_resp)
+    out[0:2] = query_wire[0:2]
+    try:
+        _qid, _flags, qdcount, ancount, nscount, arcount = struct.unpack("!HHHHHH", out[:12])
+        if qdcount < 1:
+            return bytes(out)
+        # DNS-0x20: копируем сырой QNAME из запроса, если длина и имя совпадают без учёта регистра
+        _qlabels, q_name_end = read_name(query_wire, 12)
+        _rlabels, r_name_end = read_name(out, 12)
+        if q_name_end == r_name_end and out[12:r_name_end].lower() == query_wire[12:q_name_end].lower():
+            out[12:r_name_end] = query_wire[12:q_name_end]
+        if elapsed > 0 and (ancount + nscount + arcount) > 0:
+            pos = r_name_end + 4
+            for _ in range(qdcount - 1):
+                _l, pos = read_name(out, pos)
+                pos += 4
+            total_rr = ancount + nscount + arcount
+            length = len(out)
+            for _ in range(total_rr):
+                _l, pos = read_name(out, pos)
+                if pos + 10 > length:
+                    break
+                rtype, _rclass, ttl, rdlength = struct.unpack("!HHIH", out[pos:pos + 10])
+                if rtype != QTYPE_OPT and ttl > 0:
+                    new_ttl = max(1, ttl - elapsed)
+                    struct.pack_into("!I", out, pos + 4, new_ttl)
+                pos += 10 + rdlength
+                if pos > length:
+                    break
+    except Exception:
+        pass
+    return bytes(out)
 
-    def __init__(self, max_entries: int = 50000, min_ttl: int = 5, max_ttl: int = 3600, negative_ttl: int = 30):
+
+class DnsCache:
+    """In-memory LRU/TTL-кеш DNS-ответов (NOERROR и NXDOMAIN) с подменой TXID, 0x20 и TTL."""
+
+    def __init__(self, max_entries: int = 50000, min_ttl: int = 5, max_ttl: int = 3600,
+                 negative_ttl: int = 30, max_value_bytes: int = 8192):
         self.max_entries = max(1, int(max_entries))
         self.min_ttl = max(1, int(min_ttl))
         self.max_ttl = max(self.min_ttl, int(max_ttl))
         self.negative_ttl = max(1, int(negative_ttl))
-        self._store = OrderedDict()  # key -> (expires_at, wire_response)
+        self.max_value_bytes = max(512, int(max_value_bytes))
+        self._store = OrderedDict()  # key -> (stored_at, expires_at, wire_response)
         self.hits = 0
         self.misses = 0
 
@@ -540,7 +581,7 @@ class DnsCache:
 
     def prune(self, now: float = None) -> int:
         ts = self._now(now)
-        expired = [k for k, (exp, _w) in self._store.items() if exp <= ts]
+        expired = [k for k, (_st, exp, _w) in self._store.items() if exp <= ts]
         for k in expired:
             self._store.pop(k, None)
         return len(expired)
@@ -558,14 +599,15 @@ class DnsCache:
         if entry is None:
             self.misses += 1
             return None
-        expires_at, wire_resp = entry
+        stored_at, expires_at, wire_resp = entry
         if expires_at <= ts:
             self._store.pop(key, None)
             self.misses += 1
             return None
         self._store.move_to_end(key)
         self.hits += 1
-        return bytes(query_wire[:2]) + wire_resp[2:]
+        elapsed = int(max(0.0, ts - stored_at))
+        return _rewrite_cached_response(query_wire, wire_resp, elapsed)
 
     def put(self, query_or_resp: bytes, response: bytes = None, ttl: int = None, now: float = None) -> bool:
         if response is None:
@@ -576,7 +618,7 @@ class DnsCache:
             key = _packet_question_key(query_or_resp) if isinstance(query_or_resp, (bytes, bytearray)) else None
             if key is None:
                 key = _packet_question_key(wire_resp)
-        if key is None or len(wire_resp) < MIN_DNS_PACKET_LEN:
+        if key is None or len(wire_resp) < MIN_DNS_PACKET_LEN or len(wire_resp) > self.max_value_bytes:
             return False
         # Не кешируем усечённые ответы (TC=1) и ошибки кроме NOERROR/NXDOMAIN
         if wire_resp[2] & 0x02:
@@ -604,7 +646,7 @@ class DnsCache:
             eff_ttl = min(eff_ttl, self.max_ttl)
 
         ts = self._now(now)
-        self._store[key] = (ts + eff_ttl, wire_resp)
+        self._store[key] = (ts, ts + eff_ttl, wire_resp)
         self._store.move_to_end(key)
         while len(self._store) > self.max_entries:
             self._store.popitem(last=False)
@@ -689,12 +731,24 @@ class _UdpDnsSocketProtocol(asyncio.DatagramProtocol):
                 fut.set_exception(exc or ConnectionError("UDP transport closed"))
         self.pending.clear()
 
+    _rand_buf = b""
+    _rand_pos = 0
+
+    def _next_rand_u16(self) -> int:
+        cls = _UdpDnsSocketProtocol
+        if cls._rand_pos + 2 > len(cls._rand_buf):
+            cls._rand_buf = os.urandom(4096)
+            cls._rand_pos = 0
+        pos = cls._rand_pos
+        cls._rand_pos = pos + 2
+        return (cls._rand_buf[pos] << 8) | cls._rand_buf[pos + 1]
+
     def allocate_txid(self) -> int:
         if len(self.pending) >= 65535:
             return -1
         # Рандомизация Transaction ID (RFC 5452) для защиты от DNS spoofing/cache poisoning
         for _ in range(64):
-            txid = int.from_bytes(os.urandom(2), "big")
+            txid = self._next_rand_u16()
             if txid not in self.pending:
                 return txid
         # Резервный перебор при высокой плотности занятых id
@@ -868,15 +922,21 @@ class UdpDnsPool:
         self._rr += 1
         n_protos = len(self.protocols)
         # Пробуем выбранный сокет, а при ошибке/таймауте — сокеты других апстримов
+        # (или соседний сокет пула, если апстрим единственный)
         tried_upstreams = set()
+        attempts = 0
+        max_attempts = max(len(self.upstreams), min(2, n_protos))
         last_exc = None
         last_resp = None
         for step in range(n_protos):
+            if attempts >= max_attempts:
+                break
             slot_idx = (start_idx + step) % n_protos
             proto = self.protocols[slot_idx]
-            if step > 0 and proto.upstream in tried_upstreams:
+            if step > 0 and proto.upstream in tried_upstreams and len(self.upstreams) > 1:
                 continue
             tried_upstreams.add(proto.upstream)
+            attempts += 1
             try:
                 resp, was_tc = await self._query_proto(proto, wire_query, tcp_fallback, slot_idx=slot_idx)
                 last_resp = resp
@@ -1119,7 +1179,7 @@ class HttpServerBase:
             "\r\n" % (status, reason, content_type, clen, conn_val, extra_headers)
         ).encode("latin-1")
         writer.write(head + body)
-        await writer.drain()
+        await asyncio.wait_for(writer.drain(), timeout=10.0)
 
     @staticmethod
     async def send_json(writer: asyncio.StreamWriter, status: int, obj, keep_alive: bool = True):
@@ -1281,10 +1341,10 @@ async def _read_chunked(reader: asyncio.StreamReader, max_len: int) -> bytes:
                 if not tl or tl in (b"\r\n", b"\n"):
                     break
             break
+        if size < 0 or len(out) + size > max_len:
+            raise ValueError("response body too large")
         chunk = await reader.readexactly(size)
         out += chunk
-        if len(out) > max_len:
-            raise ValueError("response body too large")
         await reader.readexactly(2)  # CRLF после чанка
     return bytes(out)
 

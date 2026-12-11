@@ -326,31 +326,40 @@ class Identity:
 class TokenBucketLimiter:
     """Token bucket на ключ (токен или IP): refill = rate/с, ёмкость = rate * burst."""
 
-    def __init__(self, burst_factor: float = RATE_BURST_FACTOR):
+    def __init__(self, burst_factor: float = RATE_BURST_FACTOR, max_entries: int = 100000):
         self.burst_factor = max(1.0, float(burst_factor))
-        self.buckets = {}  # key -> [tokens, last_ts]
+        self.max_entries = max(1, int(max_entries))
+        self.buckets = OrderedDict()  # key -> [tokens, last_ts]
+
+    @staticmethod
+    def _now(now: float = None) -> float:
+        return time.monotonic() if now is None else float(now)
 
     def allow(self, key: str, rate: float, now: float = None) -> bool:
-        now = now_ts() if now is None else now
+        ts = self._now(now)
         rate = max(0.1, float(rate))
         cap = rate * self.burst_factor
         b = self.buckets.get(key)
         if b is None:
-            self.buckets[key] = [cap - 1.0, now]
+            if len(self.buckets) >= self.max_entries:
+                self.buckets.popitem(last=False)
+            self.buckets[key] = [cap - 1.0, ts]
             return True
+        self.buckets.move_to_end(key)
         tokens, last = b
-        tokens = min(cap, tokens + (now - last) * rate)
+        dt = max(0.0, ts - last)
+        tokens = min(cap, tokens + dt * rate)
         if tokens >= 1.0:
             b[0] = tokens - 1.0
-            b[1] = now
+            b[1] = ts
             return True
         b[0] = tokens
-        b[1] = now
+        b[1] = ts
         return False
 
     def prune(self, now: float = None, idle: float = 600.0) -> int:
-        now = now_ts() if now is None else now
-        stale = [k for k, b in self.buckets.items() if now - b[1] > idle]
+        ts = self._now(now)
+        stale = [k for k, b in self.buckets.items() if ts - b[1] > idle]
         for k in stale:
             del self.buckets[k]
         return len(stale)
@@ -444,8 +453,8 @@ class ActivityTracker:
         self.acl_interval = acl_interval
         self.acl_fresh_ttl = acl_fresh_ttl
         self.max_entries = max_entries
-        self.known_ips = {}        # (key, ip) -> last_reported_ts
-        self.acl_confirmed = {}    # (key, ip) -> last_confirmed_by_cp_ts
+        self.known_ips = OrderedDict()      # (key, ip) -> last_reported_ts
+        self.acl_confirmed = OrderedDict()  # (key, ip) -> last_confirmed_by_cp_ts
         self.acl_waiters = {}      # (key, ip) -> asyncio.Event (ожидание доставки нового IP в CP)
         self.pending_acl = OrderedDict()  # (key, ip) -> {"ip","token","user_id"}
         self.activity = {}         # (token|None, user_id, ip_hash) -> [queries, first, last]
@@ -495,6 +504,9 @@ class ActivityTracker:
             last = self.known_ips.get(k)
             if last is None or now - last >= self.acl_interval:
                 self.known_ips[k] = now
+                self.known_ips.move_to_end(k)
+                while len(self.known_ips) > self.max_entries:
+                    self.known_ips.popitem(last=False)
                 if k not in self.pending_acl and len(self.pending_acl) < self.max_entries:
                     self.pending_acl[k] = {"ip": ip, "token": token, "user_id": user["user_id"]}
                     self._notify_acl()
@@ -522,10 +534,14 @@ class ActivityTracker:
             ent[0] += 1
             ent[2] = int(now)
 
-        # Слишком много разных IP у одного токена за сутки
+        # Слишком много разных IP у одного токена за сутки (ограничиваем размер set)
         if token and ip_hash:
-            s = self.token_ips.setdefault(token, set())
-            if ip_hash not in s:
+            s = self.token_ips.get(token)
+            if s is None:
+                if len(self.token_ips) < self.max_entries:
+                    s = set()
+                    self.token_ips[token] = s
+            if s is not None and ip_hash not in s and len(s) <= self.max_ips_per_day:
                 s.add(ip_hash)
                 cnt = len(s)
                 if cnt > self.max_ips_per_day and self.alerted_counts.get(token) != cnt:
@@ -542,6 +558,9 @@ class ActivityTracker:
         for ent in payload.get("acl") or []:
             k = (ent.get("token") or ent.get("ip"), ent.get("ip"))
             self.acl_confirmed[k] = now
+            self.acl_confirmed.move_to_end(k)
+            while len(self.acl_confirmed) > self.max_entries:
+                self.acl_confirmed.popitem(last=False)
             ev = self.acl_waiters.pop(k, None)
             if ev is not None:
                 ev.set()
@@ -587,13 +606,13 @@ class ActivityTracker:
             "health": health,
         }
 
-    def requeue(self, payload: dict):
+    def requeue(self, payload: dict, notify: bool = True):
         """Возвращает неотправленное обратно (после ошибки POST)."""
         for ent in payload.get("acl") or []:
             k = (ent.get("token") or ent.get("ip"), ent.get("ip"))
-            if k not in self.pending_acl:
+            if k not in self.pending_acl and len(self.pending_acl) < self.max_entries:
                 self.pending_acl[k] = ent
-        if self.pending_acl:
+        if notify and self.pending_acl:
             self._notify_acl()
         for ent in payload.get("activity") or []:
             ak = (ent.get("token"), ent.get("user_id"), ent.get("ip_hash"))
@@ -715,7 +734,8 @@ class ProDnsServer:
             "over_quota", "policy_updates", "policy_errors", "activity_posts", "activity_post_errors",
             "acl_sync_waits", "acl_sync_timeouts",
         ))
-        self.recent_idents = {}  # key -> last_seen (для метрики активных токенов)
+        self.recent_idents = OrderedDict()  # key -> last_seen (для метрики активных токенов)
+        self._max_recent_idents = 100000
 
         salt_seed = "%s:%s" % (self.pro_domain or "pereval-pro", policy_map.dns_ip or args.listen_ip or "")
         self.tracker = ActivityTracker(salt_seed, max_ips_per_day=args.max_ips_per_day)
@@ -736,8 +756,10 @@ class ProDnsServer:
         self.listen_ctx = None    # контекст, с которым создан слушатель :853
         self.servers = []
         self.udp_transports = []
+        self.udp_listeners = []
         self.tasks = []
-        self.tcp_conn_sem = None  # создаётся внутри цикла
+        self._tcp_conns = 0
+        self._max_tcp_conns = max(1, int(args.max_tcp_conns))
         self._doh_server = None
         self._active_writers = set()
         self._idle_writers = set()
@@ -905,34 +927,38 @@ class ProDnsServer:
         """Чистая функция решения: (действие, детали). Действия: refused | ratelimited |
         forward | synth_a | nodata. Для synth_a детали = IP воркера (или None, если
         воркеров нет либо квота max_clients исчерпана — тогда форвард в plain DNS)."""
+        action, detail, _info = self._decide(q, ident, now)
+        return action, detail
+
+    def _decide(self, q: dnscommon.Question, ident: Identity, now: float = None):
         if not ident.known:
-            return D_REFUSED, "unknown"
+            return D_REFUSED, "unknown", None
         mode = ident.mode
         if mode == "deny":
-            return D_REFUSED, "deny"
+            return D_REFUSED, "deny", None
         if not self.limiter.allow(self._rate_limit_key(ident), ident.user["qps_limit"], now):
-            return D_RATELIMIT, None
+            return D_RATELIMIT, None, None
         if mode == "plain":
-            return D_FORWARD, "plain"
+            return D_FORWARD, "plain", None
         # proxy
         if q.qclass != dnscommon.QCLASS_IN:
-            return D_FORWARD, "class"
+            return D_FORWARD, "class", None
         qname_norm = (q.qname or "").strip().rstrip(".").lower()
         if self.check_domain and qname_norm == self.check_domain and self.check_ip:
             if q.qtype == dnscommon.QTYPE_A:
-                return D_SYNTH_A, self.check_ip
+                return D_SYNTH_A, self.check_ip, None
             if q.qtype in NODATA_QTYPES:
-                return D_NODATA, self.check_domain
-            return D_FORWARD, "qtype"
+                return D_NODATA, self.check_domain, None
+            return D_FORWARD, "qtype", None
         if self.policy_map.is_passthrough(q.qname):
-            return D_FORWARD, "passthrough"
+            return D_FORWARD, "passthrough", None
         dom, info = self.policy_map.match(q.qname)
         if info is None:
-            return D_FORWARD, "nomatch"
+            return D_FORWARD, "nomatch", None
         if info.get("admin_only") and (self.tier != "pro" or not ident.user.get("is_admin")):
-            return D_FORWARD, "admin_only"
+            return D_FORWARD, "admin_only", info
         if info["category_id"] and info["category_id"] in ident.user["disabled_categories"]:
-            return D_FORWARD, "disabled"
+            return D_FORWARD, "disabled", info
         if q.qtype == dnscommon.QTYPE_A or q.qtype in NODATA_QTYPES:
             sticky_key = self._sticky_client_key(ident, info["service"])
             preferred_region = ident.user.get("preferred_region") if self.tier == "pro" else None
@@ -952,51 +978,56 @@ class ProDnsServer:
             if ip is None:
                 if self.all_worker_ips or self.last_resort_ips:
                     self.counters["over_quota"] += 1
-                    return D_FORWARD, "over_quota"
-                return D_FORWARD, "noworker"
+                    return D_FORWARD, "over_quota", info
+                return D_FORWARD, "noworker", info
             if q.qtype == dnscommon.QTYPE_A:
-                return D_SYNTH_A, ip
-            return D_NODATA, dom
-        return D_FORWARD, "qtype"
+                return D_SYNTH_A, ip, info
+            return D_NODATA, dom, info
+        return D_FORWARD, "qtype", info
 
-    async def forward(self, wire: bytes, tcp_fallback: bool) -> bytes:
+    async def forward(self, wire: bytes, tcp_fallback: bool, q: dnscommon.Question = None) -> bytes:
         try:
             return await self.upstream.query(wire, tcp_fallback=tcp_fallback)
         except Exception:
             self.counters["upstream_errors"] += 1
-            return dnscommon.build_servfail(wire)
+            return dnscommon.build_servfail(wire, q=q)
 
-    async def resolve(self, wire: bytes, ident: Identity, transport: str, tcp_fallback: bool = True):
+    async def resolve(self, wire: bytes, ident: Identity, transport: str, tcp_fallback: bool = True,
+                      q: dnscommon.Question = None):
         """Полный путь запроса: учёт, решение, ответ. None — молча отбросить."""
         now = now_ts()
+        mono = time.monotonic()
         self.counters["queries"] += 1
         self.counters[transport] += 1
         self.qps.hit(now)
         if ident.known:
             self.recent_idents[ident.key] = now
+            self.recent_idents.move_to_end(ident.key)
+            if len(self.recent_idents) > self._max_recent_idents:
+                self.recent_idents.popitem(last=False)
             self.counters[ident.mode + "_mode"] += 1
         else:
             self.counters["unknown_identity"] += 1
 
-        try:
-            q = dnscommon.parse_question(wire)
-        except ValueError:
+        if q is None:
             try:
-                resp = dnscommon.build_header_only(wire, dnscommon.RCODE_FORMERR)
+                q = dnscommon.parse_question(wire)
             except ValueError:
-                self.counters[D_DROP] += 1
-                return None
-            self.counters[D_FORMERR] += 1
-            return resp
+                try:
+                    resp = dnscommon.build_header_only(wire, dnscommon.RCODE_FORMERR)
+                except ValueError:
+                    self.counters[D_DROP] += 1
+                    return None
+                self.counters[D_FORMERR] += 1
+                return resp
 
-        action, detail = self.decide(q, ident, now)
+        action, detail, matched_info = self._decide(q, ident, mono)
         self.counters[action] += 1
         if action in (D_REFUSED, D_RATELIMIT):
-            return dnscommon.build_refused(wire)
+            return dnscommon.build_refused(wire, q=q)
         # дальше запрос легитимен — учитываем активность (в Pro; admin_only-сервисы не пишем в статистику запросов)
         acl_wait_ev = None
         if self.tier == "pro":
-            _, matched_info = self.policy_map.match(q.qname)
             is_admin_svc = bool(matched_info and matched_info.get("admin_only"))
             acl_wait_ev = self.tracker.record(ident, now, count_activity=not is_admin_svc)
         if action == D_SYNTH_A:
@@ -1017,30 +1048,31 @@ class ProDnsServer:
                 except asyncio.TimeoutError:
                     self.counters["acl_sync_timeouts"] += 1
             return dnscommon.build_response(
-                wire, [dnscommon.a_record(q.qname, detail, self.args.answer_ttl)]
+                wire, [dnscommon.a_record(q.qname, detail, self.args.answer_ttl)], q=q
             )
         if action == D_NODATA:
-            return dnscommon.build_nodata(wire)
-        return await self.forward(wire, tcp_fallback)
+            return dnscommon.build_nodata(wire, q=q)
+        return await self.forward(wire, tcp_fallback, q=q)
 
     # ----------------------------------------------------------- UDP :53
 
     async def handle_udp(self, data: bytes, addr, transport):
         ident = self.identify_ip(addr[0])
-        resp = await self.resolve(data, ident, "udp", tcp_fallback=False)
+        q = None
+        try:
+            q = dnscommon.parse_question(data)
+        except ValueError:
+            pass
+        resp = await self.resolve(data, ident, "udp", tcp_fallback=False, q=q)
         if resp is None:
             return
         limit = dnscommon.MIN_UDP_PAYLOAD
-        try:
-            q = dnscommon.parse_question(data)
-            if q.has_edns:
-                limit = min(max(dnscommon.MIN_UDP_PAYLOAD, q.edns_payload), 4096)
-        except ValueError:
-            pass
+        if q is not None and q.has_edns:
+            limit = min(max(dnscommon.MIN_UDP_PAYLOAD, q.edns_payload), 4096)
         if len(resp) > limit:
             self.counters["truncated_udp"] += 1
             try:
-                resp = dnscommon.build_truncated(data)
+                resp = dnscommon.build_truncated(data, q=q)
             except ValueError:
                 return
         try:
@@ -1067,7 +1099,7 @@ class ProDnsServer:
                     return
                 async with lock:
                     writer.write(dnscommon.frame_tcp(resp))
-                    await writer.drain()
+                    await asyncio.wait_for(writer.drain(), timeout=min(10.0, args.tcp_idle_timeout))
             except Exception:
                 pass
             finally:
@@ -1116,16 +1148,16 @@ class ProDnsServer:
         return dnscommon.normalize_ip(peer[0])
 
     async def handle_tcp(self, reader, writer):
-        if not await self._acquire_conn(writer):
+        if not self._acquire_conn(writer):
             return
         try:
             ident = self.identify_ip(self._peer_ip(writer))
             await self._serve_stream(reader, writer, ident, "tcp")
         finally:
-            self.tcp_conn_sem.release()
+            self._tcp_conns = max(0, self._tcp_conns - 1)
 
     async def handle_dot(self, reader, writer):
-        if not await self._acquire_conn(writer):
+        if not self._acquire_conn(writer):
             return
         try:
             client_ip = self._peer_ip(writer)
@@ -1142,16 +1174,16 @@ class ProDnsServer:
                     ident = self.identify_token(token, client_ip)
             await self._serve_stream(reader, writer, ident, "dot")
         finally:
-            self.tcp_conn_sem.release()
+            self._tcp_conns = max(0, self._tcp_conns - 1)
 
-    async def _acquire_conn(self, writer) -> bool:
-        if self.tcp_conn_sem.locked():
+    def _acquire_conn(self, writer) -> bool:
+        if self._tcp_conns >= self._max_tcp_conns:
             try:
                 writer.close()
             except Exception:
                 pass
             return False
-        await self.tcp_conn_sem.acquire()
+        self._tcp_conns += 1
         return True
 
     # ----------------------------------------------------------- TLS
@@ -1342,8 +1374,10 @@ class ProDnsServer:
         async def probe(w):
             ip = str(w["ip"])
             timeout, _f, _r = params_by_ip[ip]
-            tls_ok, tls_ms, tls_err = await healthcheck.probe_tls_sni(ip, args.worker_tls_port, self.probe_sni, timeout, fallback_sni=None)
-            http_ok, http_ms, http_err = await healthcheck.probe_http_healthz(ip, args.worker_http_port, self.pro_domain, timeout)
+            (tls_ok, tls_ms, tls_err), (http_ok, http_ms, http_err) = await asyncio.gather(
+                healthcheck.probe_tls_sni(ip, args.worker_tls_port, self.probe_sni, timeout, fallback_sni=None),
+                healthcheck.probe_http_healthz(ip, args.worker_http_port, self.pro_domain, timeout),
+            )
             return ip, (tls_ok and http_ok), max(tls_ms, http_ms), (tls_err or http_err)
 
         if workers:
@@ -1360,7 +1394,11 @@ class ProDnsServer:
                     self.health.update(ip, name, ok, ms, err, now,
                                        fail_threshold=fail_thr, rise_threshold=rise_thr)
         self.recompute_routing()
-        self.limiter.prune(now)
+        self.limiter.prune()
+        keep_nodes = set(self.all_worker_ips)
+        if self.policy_map.primary:
+            keep_nodes.add(self.policy_map.primary)
+        self.quota_tracker.prune(keep_nodes=keep_nodes)
         self.tracker.prune_known_ips(now)
         if self.cache is not None and now - self._last_cache_prune >= 60.0:
             self.cache.prune()
@@ -1369,7 +1407,7 @@ class ProDnsServer:
             del self.recent_idents[k]
         if args.health_out:
             try:
-                atomic_write_json(args.health_out, self.health_snapshot())
+                await asyncio.to_thread(atomic_write_json, args.health_out, self.health_snapshot())
             except Exception as exc:
                 log("warning: cannot write %s: %s" % (args.health_out, exc))
         await self.sync_nginx_workers()
@@ -1463,10 +1501,16 @@ class ProDnsServer:
 
         if reload_nginx and not getattr(self.args, "no_nginx_reload", False):
             if not self._reload_nginx():
-                if stream_changed and prev_stream is not None:
-                    healthcheck.atomic_write_text(stream_path, prev_stream)
-                if http_changed and prev_http is not None:
-                    healthcheck.atomic_write_text(http_path, prev_http)
+                if stream_changed:
+                    if prev_stream is not None:
+                        healthcheck.atomic_write_text(stream_path, prev_stream)
+                    else:
+                        stream_path.unlink(missing_ok=True)
+                if http_changed:
+                    if prev_http is not None:
+                        healthcheck.atomic_write_text(http_path, prev_http)
+                    else:
+                        http_path.unlink(missing_ok=True)
                 return False
         log("nginx worker configs updated (fail_open=%s)" % self.fail_open)
         return True
@@ -1548,6 +1592,7 @@ class ProDnsServer:
     async def activity_loop(self):
         """Раз в 5 с (или сразу при новом IP) отправляет ACL/активность/алерты."""
         args = self.args
+        backoff = 1.0
         while not self.stop_event.is_set():
             waiter = asyncio.ensure_future(self.tracker.acl_event.wait())
             stopper = asyncio.ensure_future(self.stop_event.wait())
@@ -1560,7 +1605,15 @@ class ProDnsServer:
                         f.cancel()
             if self.stop_event.is_set():
                 break
-            await self.flush_activity()
+            ok = await self.flush_activity()
+            if ok:
+                backoff = 1.0
+            else:
+                try:
+                    await asyncio.wait_for(self.stop_event.wait(), timeout=backoff)
+                except asyncio.TimeoutError:
+                    pass
+                backoff = min(30.0, backoff * 2)
         # финальная попытка при остановке
         if self.cp is not None and self.tracker.has_pending():
             try:
@@ -1568,12 +1621,12 @@ class ProDnsServer:
             except Exception:
                 pass
 
-    async def flush_activity(self):
+    async def flush_activity(self) -> bool:
         if not self.tracker.has_pending():
-            return
+            return True
         payload = self.tracker.build_payload(self.args.node_name, self.cp_health())
         if self.cp is None:
-            return  # dev-режим: ничего не отправляем
+            return True  # dev-режим: ничего не отправляем
         try:
             status, _data = await self.cp.post_json(ACTIVITY_API, payload)
         except Exception as exc:
@@ -1582,11 +1635,12 @@ class ProDnsServer:
         if status == 200:
             self.counters["activity_posts"] += 1
             self.tracker.mark_acl_flushed(payload)
-        else:
-            self.counters["activity_post_errors"] += 1
-            if status is not None:
-                log("activity post: HTTP %s" % status)
-            self.tracker.requeue(payload)
+            return True
+        self.counters["activity_post_errors"] += 1
+        if status is not None:
+            log("activity post: HTTP %s" % status)
+        self.tracker.requeue(payload)
+        return False
 
     # ----------------------------------------------------------- запуск
 
@@ -1594,12 +1648,12 @@ class ProDnsServer:
         args = self.args
         loop = asyncio.get_running_loop()
         self.stop_event = asyncio.Event()
-        self.tcp_conn_sem = asyncio.Semaphore(args.max_tcp_conns)
+        self._tcp_conns = 0
         self.tracker.attach_loop()
         await self.upstream.start()
 
         if args.listen_ip:
-            udp_transport, _proto = await loop.create_datagram_endpoint(
+            udp_transport, udp_proto = await loop.create_datagram_endpoint(
                 lambda: _UdpListener(self), local_addr=(args.listen_ip, args.port),
             )
             sock = udp_transport.get_extra_info("socket")
@@ -1609,6 +1663,7 @@ class ProDnsServer:
                 except OSError:
                     pass
             self.udp_transports.append(udp_transport)
+            self.udp_listeners.append(udp_proto)
             tcp_srv = await asyncio.start_server(
                 self.handle_tcp, host=args.listen_ip, port=args.port,
                 reuse_address=True, backlog=1024, limit=dnscommon.MAX_DNS_PACKET_LEN + 2,
@@ -1690,6 +1745,8 @@ class ProDnsServer:
             srv.close()
         for tr in self.udp_transports:
             tr.close()
+        for listener in self.udp_listeners:
+            listener.cancel_pending()
         for t in self.tasks:
             t.cancel()
 
@@ -1730,12 +1787,14 @@ class ProDnsServer:
 
 
 class _UdpListener(asyncio.DatagramProtocol):
-    """UDP :53 — каждый датаграм в отдельной задаче (ограничено семафором)."""
+    """UDP :53 — каждый датаграм в отдельной задаче (ограничено счётчиком без TOCTOU)."""
 
     def __init__(self, server: ProDnsServer):
         self.server = server
         self.transport = None
-        self.sem = asyncio.Semaphore(server.args.udp_max_inflight)
+        self._inflight = 0
+        self._max_inflight = max(1, int(server.args.udp_max_inflight))
+        self._tasks = set()
 
     def connection_made(self, transport):
         self.transport = transport
@@ -1743,17 +1802,25 @@ class _UdpListener(asyncio.DatagramProtocol):
     def datagram_received(self, data, addr):
         if len(data) < dnscommon.MIN_DNS_PACKET_LEN or len(data) > dnscommon.MAX_DNS_PACKET_LEN:
             return
-        if self.sem.locked():
+        if self._inflight >= self._max_inflight:
             self.server.counters[D_DROP] += 1
             return
-        asyncio.ensure_future(self._handle(bytes(data), addr))
+        self._inflight += 1
+        task = asyncio.ensure_future(self._handle(bytes(data), addr))
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
 
     async def _handle(self, data, addr):
-        async with self.sem:
-            try:
-                await self.server.handle_udp(data, addr, self.transport)
-            except Exception:
-                pass
+        try:
+            await self.server.handle_udp(data, addr, self.transport)
+        except Exception:
+            pass
+        finally:
+            self._inflight = max(0, self._inflight - 1)
+
+    def cancel_pending(self):
+        for t in list(self._tasks):
+            t.cancel()
 
     def error_received(self, exc):
         pass

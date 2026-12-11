@@ -10,15 +10,20 @@ via service-map.json, and atomically writes /var/www/geoblock/stats.json every 5
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
+import ipaddress
 import json
 import os
 import re
 import signal
+import struct
 import sys
 import time
 import urllib.request
 from datetime import datetime
 from pathlib import Path
+
+MAX_SNAPSHOT_BYTES = 16 * 1024 * 1024
+MAX_BUCKET_SERVICES = 2000
 
 # log_format sni '$remote_addr [$time_local] sni="$ssl_preread_server_name" '
 #                'up=$upstream_addr status=$status '
@@ -173,8 +178,13 @@ class Bucket:
         total_bytes = sent + recv
         svc_entry = self.services.get(service)
         if svc_entry is None:
-            svc_entry = {"category": category, "requests": 0, "bytes": 0, "users": set()}
-            self.services[service] = svc_entry
+            if len(self.services) >= MAX_BUCKET_SERVICES:
+                service = "Другое"
+                category = "Другое"
+                svc_entry = self.services.get(service)
+            if svc_entry is None:
+                svc_entry = {"category": category, "requests": 0, "bytes": 0, "users": set()}
+                self.services[service] = svc_entry
         svc_entry["requests"] += 1
         svc_entry["bytes"] += total_bytes
         svc_entry["users"].add(ip_hash)
@@ -205,16 +215,20 @@ class Bucket:
         for svc_name, other_svc in other.services.items():
             svc_entry = self.services.get(svc_name)
             if svc_entry is None:
-                self.services[svc_name] = {
-                    "category": other_svc.get("category", "Другое"),
-                    "requests": int(other_svc.get("requests", 0)),
-                    "bytes": int(other_svc.get("bytes", 0)),
-                    "users": set(other_svc.get("users", [])),
-                }
-            else:
-                svc_entry["requests"] += int(other_svc.get("requests", 0))
-                svc_entry["bytes"] += int(other_svc.get("bytes", 0))
-                svc_entry["users"].update(other_svc.get("users", []))
+                if len(self.services) >= MAX_BUCKET_SERVICES:
+                    svc_name = "Другое"
+                    svc_entry = self.services.get(svc_name)
+                if svc_entry is None:
+                    self.services[svc_name] = {
+                        "category": other_svc.get("category", "Другое"),
+                        "requests": int(other_svc.get("requests", 0)),
+                        "bytes": int(other_svc.get("bytes", 0)),
+                        "users": set(other_svc.get("users", [])),
+                    }
+                    continue
+            svc_entry["requests"] += int(other_svc.get("requests", 0))
+            svc_entry["bytes"] += int(other_svc.get("bytes", 0))
+            svc_entry["users"].update(other_svc.get("users", []))
 
     def to_dict(self) -> dict:
         return {
@@ -274,7 +288,7 @@ class LogTailer:
             return False
         try:
             st = self.path.stat()
-            self.fp = self.path.open("r", encoding="utf-8", errors="replace")
+            self.fp = self.path.open("rb")
             if 0 < offset <= st.st_size:
                 self.fp.seek(offset)
                 self.offset = offset
@@ -286,46 +300,41 @@ class LogTailer:
             self.close()
             return False
 
-    def read_new_lines(self) -> list:
-        lines = []
+    def read_new_lines(self):
         if self.fp is None:
             if not self.open_at(0):
-                return lines
+                return
 
-        lines.extend(self._drain_fp())
+        yield from self._drain_fp()
 
         try:
             st = self.path.stat()
         except FileNotFoundError:
             self.close()
-            return lines
+            return
         except Exception:
-            return lines
+            return
 
         if st.st_ino != self.ino or st.st_size < self.offset:
             # File was rotated or truncated: drain old descriptor first, then reopen at 0
-            lines.extend(self._drain_fp())
+            yield from self._drain_fp()
             if self.open_at(0):
-                lines.extend(self._drain_fp())
+                yield from self._drain_fp()
 
-        return lines
-
-    def _drain_fp(self) -> list:
-        out = []
+    def _drain_fp(self):
         if self.fp is None:
-            return out
+            return
         while True:
-            pos = self.fp.tell()
-            line = self.fp.readline()
-            if not line:
+            pos = self.offset
+            raw = self.fp.readline()
+            if not raw:
                 break
-            if not line.endswith("\n"):
+            if not raw.endswith(b"\n"):
                 # Incomplete line being written; rewind and wait for next tick
                 self.fp.seek(pos)
                 break
-            self.offset = self.fp.tell()
-            out.append(line)
-        return out
+            self.offset = pos + len(raw)
+            yield raw.decode("utf-8", errors="replace")
 
 
 class StatsCollector:
@@ -368,6 +377,7 @@ class StatsCollector:
         self.worker_timeout = max(0.2, float(worker_timeout))
         self.worker_stale_ttl = max(0, int(worker_stale_ttl))
         self.worker_snapshot_cache = {}  # worker_key -> {"fetched_at": int, "data": dict}
+        self._worker_pool = None
 
         self.cluster_config_path = cluster_config_path
         self.cluster_config_mtime = 0
@@ -446,10 +456,9 @@ class StatsCollector:
 
     def _rotate_salt_if_needed(self, now: int):
         day = now // 86400
-        expected_salt = self._compute_daily_salt(day)
-        if day != self.salt_day or self.salt != expected_salt:
+        if day != self.salt_day:
             self.salt_day = day
-            self.salt = expected_salt
+            self.salt = self._compute_daily_salt(day)
 
     def hash_ip(self, ip: str) -> int:
         h = hashlib.blake2b(f"{self.salt}:{ip}".encode("utf-8"), digest_size=8).digest()
@@ -591,7 +600,8 @@ class StatsCollector:
         except Exception:
             pass
 
-    def _is_ignored_event(self, ip: str, domain: str, upstream: str, status: int) -> bool:
+    def _is_ignored_event(self, ip: str, domain: str, upstream: str, status: int,
+                          matched_info=None, _info_provided: bool = False) -> bool:
         if not ip or ip in self.ignored_ips or ip.startswith("127."):
             return True
         if not domain or domain == "-" or domain in self.self_domains:
@@ -604,21 +614,34 @@ class StatsCollector:
             return True
         if status == 403 and up_clean == "-":
             return True
-        if is_admin_only_domain(domain, self.service_map):
+        if _info_provided:
+            if matched_info and matched_info.get("admin_only"):
+                return True
+        elif is_admin_only_domain(domain, self.service_map):
             return True
         return False
 
-    def record_event(self, ip: str, ts: int, domain: str, sent: int, recv: int, now: int = None):
+    def record_event(self, ip: str, ts: int, domain: str, sent: int, recv: int, now: int = None,
+                     _matched: tuple = None):
         if now is None:
             now = int(time.time())
         self._rotate_salt_if_needed(now)
         if ts < now - 86400 or ts > now + 300:
             return
-        if is_admin_only_domain(domain, self.service_map):
+        if _matched is None:
+            matched_key, info = lookup_service_info(domain, self.service_map)
+        else:
+            matched_key, info = _matched
+        if info is not None and info.get("admin_only"):
             return
 
         ip_hash = self.hash_ip(ip)
-        service, category = resolve_service(domain, self.service_map)
+        if not domain:
+            service, category = ("Неизвестно", "Другое")
+        elif info is not None:
+            service, category = (info.get("service", matched_key), info.get("category", "Другое"))
+        else:
+            service, category = (domain, "Другое")
 
         hour_ts = (ts // 3600) * 3600
         min_hour_ts = ((now // 3600) - 23) * 3600
@@ -651,12 +674,13 @@ class StatsCollector:
         domain = normalize_domain(m.group("sni"))
         upstream = m.group("up")
         status = int(m.group("status"))
-        if self._is_ignored_event(ip, domain, upstream, status):
+        matched = lookup_service_info(domain, self.service_map)
+        if self._is_ignored_event(ip, domain, upstream, status, matched_info=matched[1], _info_provided=True):
             return
         ts = parse_nginx_time(m.group("time"))
         sent = int(m.group("sent"))
         recv = int(m.group("recv"))
-        self.record_event(ip, ts, domain, sent, recv, now=now)
+        self.record_event(ip, ts, domain, sent, recv, now=now, _matched=matched)
 
     def ingest_http_line(self, line: str, now: int = None):
         m = HTTP_LOG_RE.match(line.strip())
@@ -666,13 +690,14 @@ class StatsCollector:
         domain = normalize_domain(m.group("host"))
         upstream = m.group("up")
         status = int(m.group("status"))
-        if self._is_ignored_event(ip, domain, upstream, status):
+        matched = lookup_service_info(domain, self.service_map)
+        if self._is_ignored_event(ip, domain, upstream, status, matched_info=matched[1], _info_provided=True):
             return
         ts = parse_nginx_time(m.group("time"))
         sent = int(m.group("sent"))
         req = m.group("req") or ""
         recv = len(req) + len(domain) + 64
-        self.record_event(ip, ts, domain, sent, recv, now=now)
+        self.record_event(ip, ts, domain, sent, recv, now=now, _matched=matched)
 
     def sample_proc_net_tcp(self, now: int = None):
         """Inspect /proc/net/tcp for ESTABLISHED (01) sockets on local ports 443 (01BB) and 80 (0050)."""
@@ -739,7 +764,8 @@ class StatsCollector:
                 if hex_ip[:24].upper() in ("0000000000000000FFFF0000", "00000000000000000000FFFF"):
                     b = bytes.fromhex(hex_ip[24:])
                     return f"{b[3]}.{b[2]}.{b[1]}.{b[0]}"
-                return hex_ip.lower()
+                words = struct.unpack("<IIII", bytes.fromhex(hex_ip))
+                return str(ipaddress.IPv6Address(struct.pack("!IIII", *words)))
         except Exception:
             pass
         return ""
@@ -840,13 +866,25 @@ class StatsCollector:
             with urllib.request.urlopen(req, timeout=self.worker_timeout) as resp:
                 if getattr(resp, "status", 200) != 200:
                     return (w_key, None)
-                body = resp.read().decode("utf-8", errors="replace")
+                raw = resp.read(MAX_SNAPSHOT_BYTES + 1)
+                if len(raw) > MAX_SNAPSHOT_BYTES:
+                    return (w_key, None)
+                body = raw.decode("utf-8", errors="replace")
             data = json.loads(body)
             if isinstance(data, dict):
                 return (w_key, data)
         except Exception:
             pass
         return (w_key, None)
+
+    def close(self):
+        if self.sni_tailer is not None:
+            self.sni_tailer.close()
+        if self.http_tailer is not None:
+            self.http_tailer.close()
+        if self._worker_pool is not None:
+            self._worker_pool.shutdown(wait=False)
+            self._worker_pool = None
 
     def fetch_worker_snapshots(self, now: int = None) -> list:
         """Poll /node-stats.json from all configured workers in parallel."""
@@ -856,9 +894,9 @@ class StatsCollector:
             now = int(time.time())
 
         workers = list(self.cluster_workers)
-        max_workers = min(16, max(1, len(workers)))
-        with ThreadPoolExecutor(max_workers=max_workers) as pool:
-            results = list(pool.map(self._fetch_single_worker_snapshot, workers))
+        if self._worker_pool is None:
+            self._worker_pool = ThreadPoolExecutor(max_workers=16)
+        results = list(self._worker_pool.map(self._fetch_single_worker_snapshot, workers))
 
         snapshots = []
         for w_key, data in results:
@@ -1190,6 +1228,7 @@ def main(argv=None) -> int:
     collector.save_state(now=now)
 
     if args.once:
+        collector.close()
         return 0
 
     stop_requested = False
@@ -1214,6 +1253,7 @@ def main(argv=None) -> int:
             last_state_save = tick_now
 
     collector.save_state(now=int(time.time()))
+    collector.close()
     return 0
 
 

@@ -1549,6 +1549,32 @@ class NginxFailoverSyncTests(unittest.TestCase):
         srv = make_server(self.tmp)
         self.assertFalse(srv.sync_nginx_workers_sync())
 
+    def test_limiter_and_tracker_memory_caps_and_monotonic_quota(self):
+        lim = pro_dns.TokenBucketLimiter(max_entries=3)
+        for i in range(10):
+            self.assertTrue(lim.allow(f"ip-{i}", 10.0, now=100.0 + i))
+        self.assertEqual(len(lim.buckets), 3)
+        # Отрицательный скачок времени не должен отбирать токены
+        self.assertTrue(lim.allow("ip-9", 10.0, now=50.0))
+
+        tr = pro_dns.ActivityTracker("seed", max_ips_per_day=2, max_entries=3)
+        ident_base = pro_dns.Identity("token", TOK_PROXY, {"user_id": "u1", "mode": "proxy", "qps_limit": 100, "disabled_categories": set()}, "1.1.1.1")
+        for i in range(10):
+            ident = pro_dns.Identity("token", TOK_PROXY, ident_base.user, f"1.1.1.{i + 1}")
+            tr.record(ident, now=1_700_000_000.0)
+        self.assertLessEqual(len(tr.known_ips), 3)
+        self.assertLessEqual(len(tr.token_ips[TOK_PROXY]), 3)
+
+        # resolve() и metrics()["quota_active_by_node"] используют общую шкалу monotonic
+        srv = make_server(self.tmp)
+        srv.quota_tracker.ttl_sec = 0.05
+        ident = srv.identify_token(TOK_PROXY, "198.51.100.1")
+        wire = tu.make_query("claude.ai", 1)
+        asyncio.run(srv.resolve(wire, ident, "udp"))
+        self.assertTrue(any(v >= 1 for v in srv.metrics()["quota_active_by_node"].values()))
+        time.sleep(0.08)
+        self.assertEqual(srv.metrics()["quota_active_by_node"], {})
+
 
 if __name__ == "__main__":
     unittest.main()

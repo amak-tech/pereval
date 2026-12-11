@@ -292,10 +292,14 @@ def extract_fingerprint(body: bytes):
             except Exception:
                 pass
     limit = min(len(body) - 6, 512)
+    max_fingerprint_bytes = 2 * 1024 * 1024
     for i in range(max(0, limit)):
         if body[i] == 0x78 and body[i + 1] in (0x01, 0x5E, 0x9C, 0xDA):
             try:
-                raw = zlib.decompress(body[i:])
+                decomp = zlib.decompressobj()
+                raw = decomp.decompress(body[i:], max_fingerprint_bytes)
+                if decomp.unconsumed_tail:
+                    continue
             except Exception:
                 continue
             end = raw.rfind(b"}")
@@ -610,7 +614,8 @@ class SupercellProxyServer:
             self.router.load_state_file(Path(args.state_file))
         self.server = None
         self.stop_event = None
-        self.conn_sem = None
+        self._active_conns = 0
+        self._max_conns = max(1, int(args.max_conns))
         self.per_ip_conns = {}
         self.refresh_task = None
         self._active_writers = set()
@@ -634,12 +639,12 @@ class SupercellProxyServer:
 
     async def handle_client(self, client_reader: asyncio.StreamReader, client_writer: asyncio.StreamWriter) -> None:
         peer_ip = self._peer_ip(client_writer)
-        if self.conn_sem.locked() or self.per_ip_conns.get(peer_ip, 0) >= self.args.max_conns_per_ip:
+        if self._active_conns >= self._max_conns or self.per_ip_conns.get(peer_ip, 0) >= self.args.max_conns_per_ip:
             self.counters["rejected_limit"] += 1
             await self._safe_close(client_writer)
             return
 
-        await self.conn_sem.acquire()
+        self._active_conns += 1
         self.per_ip_conns[peer_ip] = self.per_ip_conns.get(peer_ip, 0) + 1
         self.counters["accepted"] += 1
         self._active_writers.add(client_writer)
@@ -692,7 +697,7 @@ class SupercellProxyServer:
                 self.per_ip_conns.pop(peer_ip, None)
             else:
                 self.per_ip_conns[peer_ip] = rem
-            self.conn_sem.release()
+            self._active_conns = max(0, self._active_conns - 1)
 
     async def _read_client_hello(self, reader: asyncio.StreamReader):
         deadline = time.monotonic() + self.args.handshake_timeout
@@ -710,8 +715,9 @@ class SupercellProxyServer:
         timeout = self.args.connect_timeout
 
         async def try_one(g):
-            r, w = await asyncio.wait_for(asyncio.open_connection(g["host"], g["port"]), timeout=timeout)
+            w = None
             try:
+                r, w = await asyncio.wait_for(asyncio.open_connection(g["host"], g["port"]), timeout=timeout)
                 w.write(hello.raw)
                 await asyncio.wait_for(w.drain(), timeout=timeout)
                 hdr = await asyncio.wait_for(r.readexactly(HEADER_LEN), timeout=timeout)
@@ -721,31 +727,62 @@ class SupercellProxyServer:
                 ec = 0 if msg_id == MSG_SERVER_HELLO else decode_login_failed_code(peek, vint_error=g["vint_error"])
                 rank = score_upstream_reply(msg_id, ec)
                 return g, r, w, hdr + peek, rank, msg_id, ec
-            except Exception:
+            except BaseException:
                 await self._safe_close(w)
                 raise
 
-        tasks = [asyncio.ensure_future(try_one(g)) for g in candidates]
-        results = await asyncio.gather(*tasks, return_exceptions=True)
+        pending = {asyncio.ensure_future(try_one(g)) for g in candidates}
+        valid = []
+        winner = None
+        try:
+            while pending:
+                done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+                for task in done:
+                    if task.cancelled():
+                        continue
+                    exc = task.exception()
+                    if exc is not None:
+                        continue
+                    item = task.result()
+                    valid.append(item)
+                    # Точное совпадение (ServerHello 20100) — не ждём зависшие апстримы
+                    if item[4] == 3 and winner is None:
+                        winner = item
+                if winner is not None:
+                    break
+        except BaseException:
+            for item in valid:
+                await self._safe_close(item[2])
+            raise
+        finally:
+            if pending:
+                for task in pending:
+                    task.cancel()
+                cancelled_results = await asyncio.gather(*pending, return_exceptions=True)
+                for res in cancelled_results:
+                    if isinstance(res, tuple) and len(res) >= 3:
+                        await self._safe_close(res[2])
 
-        valid = [res for res in results if not isinstance(res, Exception)]
         if not valid:
             return None
 
-        # Сортируем: максимальный rank (3 = ServerHello 20100), а если клиент устарел (все вернули 0) —
-        # предпочитаем игру с минимальным major > hello.major, вернувшую ec == 8 (ссылка на обновление именно этой игры).
-        def sort_key(item):
-            g, _r, _w, _buf, rank, _mid, ec = item
-            stale_hint = 1 if (rank == 0 and ec == ERR_CLIENT_TOO_OLD and g["major"] > hello.major) else 0
-            major_dist = abs(g["major"] - hello.major)
-            return (rank, stale_hint, -major_dist)
+        if winner is None:
+            # Сортируем: максимальный rank (3 = ServerHello 20100), а если клиент устарел (все вернули 0) —
+            # предпочитаем игру с минимальным major > hello.major, вернувшую ec == 8 (ссылка на обновление именно этой игры).
+            def sort_key(item):
+                g, _r, _w, _buf, rank, _mid, ec = item
+                stale_hint = 1 if (rank == 0 and ec == ERR_CLIENT_TOO_OLD and g["major"] > hello.major) else 0
+                major_dist = abs(g["major"] - hello.major)
+                return (rank, stale_hint, -major_dist)
 
-        valid.sort(key=sort_key, reverse=True)
-        winner = valid[0]
+            valid.sort(key=sort_key, reverse=True)
+            winner = valid[0]
+
         win_game, win_r, win_w, win_buf, win_rank, win_mid, _win_ec = winner
 
-        for item in valid[1:]:
-            await self._safe_close(item[2])
+        for item in valid:
+            if item is not winner:
+                await self._safe_close(item[2])
 
         if win_rank == 0 and _win_ec != ERR_CLIENT_TOO_OLD:
             await self._safe_close(win_w)
@@ -852,7 +889,7 @@ class SupercellProxyServer:
     async def start(self) -> None:
         loop = asyncio.get_running_loop()
         self.stop_event = asyncio.Event()
-        self.conn_sem = asyncio.Semaphore(self.args.max_conns)
+        self._active_conns = 0
         self.server = await asyncio.start_server(
             self.handle_client,
             host=self.args.listen_host,

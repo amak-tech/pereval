@@ -165,6 +165,15 @@ class AgentDryRunTests(unittest.TestCase):
             self.assertTrue(a.apply_extra_domains(["x.example.com"]))
         self.assertIn("would write", out.getvalue())
 
+    def test_nft_does_not_record_history_when_not_dry_run(self):
+        nft_prod = agent.Nft("true", dry_run=False)
+        rc, _o, _e = nft_prod.run([])
+        self.assertEqual(rc, 0)
+        self.assertEqual(nft_prod.executed, [])
+        nft_rec = agent.Nft("true", dry_run=False, record_history=True)
+        nft_rec.run([])
+        self.assertEqual(len(nft_rec.executed), 1)
+
 
 class AgentWithFakeControlPlaneTests(unittest.TestCase):
     def test_acl_long_poll_applies_static_and_dynamic(self):

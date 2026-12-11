@@ -14,6 +14,7 @@ import platform
 import re
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from typing import Optional
 
@@ -103,13 +104,29 @@ def load_domains(services_path: Path, dnsmasq_path: Path) -> tuple[list[str], se
                 continue
             stripped = line.lstrip()
             if stripped.startswith("domains:"):
-                list_mode = "domains"
+                rest = stripped[len("domains:"):].strip()
+                if rest.startswith("[") and rest.endswith("]"):
+                    for item in rest[1:-1].split(","):
+                        val = item.strip().strip('"').strip("'").strip()
+                        if val and ":" not in val:
+                            domains.append(val.lower())
+                    list_mode = ""
+                else:
+                    list_mode = "domains"
                 continue
             if stripped.startswith("exclude_domains:"):
-                list_mode = "exclude"
+                rest = stripped[len("exclude_domains:"):].strip()
+                if rest.startswith("[") and rest.endswith("]"):
+                    for item in rest[1:-1].split(","):
+                        val = item.strip().strip('"').strip("'").strip()
+                        if val and ":" not in val:
+                            excluded.add(val.lower())
+                    list_mode = ""
+                else:
+                    list_mode = "exclude"
                 continue
             if stripped.startswith("- ") and list_mode:
-                val = stripped[2:].strip()
+                val = stripped[2:].strip().strip('"').strip("'").strip()
                 if val and ":" not in val:
                     if list_mode == "domains":
                         domains.append(val.lower())
@@ -159,11 +176,34 @@ def remove_existing_block(content: str) -> str:
     return cleaned.rstrip("\n") + "\n"
 
 
+def _atomic_write_text(path: Path, content: str) -> None:
+    mode = None
+    try:
+        mode = path.stat().st_mode & 0o777
+    except OSError:
+        pass
+    fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(content)
+            fh.flush()
+            os.fsync(fh.fileno())
+        if mode is not None:
+            os.chmod(tmp, mode)
+        os.replace(tmp, str(path))
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
 def flush_dns_cache() -> None:
     if platform.system() != "Darwin":
         return
-    subprocess.run(["dscacheutil", "-flushcache"], check=False)
-    subprocess.run(["killall", "-HUP", "mDNSResponder"], check=False)
+    subprocess.run(["dscacheutil", "-flushcache"], check=False, timeout=10)
+    subprocess.run(["killall", "-HUP", "mDNSResponder"], check=False, timeout=10)
 
 
 def main() -> None:
@@ -228,7 +268,7 @@ def main() -> None:
         if cleaned == original:
             print(f"No Pereval entries found in {args.hosts_file}.")
             return
-        args.hosts_file.write_text(cleaned, encoding="utf-8")
+        _atomic_write_text(args.hosts_file, cleaned)
         flush_dns_cache()
         print(f"Removed Pereval entries from {args.hosts_file} and flushed macOS DNS cache.")
         return
@@ -236,7 +276,7 @@ def main() -> None:
     domains, excluded = load_domains(args.services, default_dnsmasq)
     block = build_hosts_block(domains, args.ip, excluded)
     updated = cleaned + "\n" + block + "\n"
-    args.hosts_file.write_text(updated, encoding="utf-8")
+    _atomic_write_text(args.hosts_file, updated)
     flush_dns_cache()
     print(
         f"Updated {args.hosts_file} with {len(domains)} base domains (-> {args.ip}) "

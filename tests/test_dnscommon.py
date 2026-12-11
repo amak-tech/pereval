@@ -475,6 +475,44 @@ class HttpTests(unittest.TestCase):
                     await s.wait_closed()
         asyncio.run(run())
 
+    def test_read_chunked_rejects_oversized_chunk_before_reading(self):
+        async def run():
+            reader = asyncio.StreamReader()
+            # Объявляем чанк на 4 ГБ, но в потоке нет тела — должна сработать проверка ДО readexactly
+            reader.feed_data(b"ffffffff\r\n")
+            reader.feed_eof()
+            with self.assertRaises(ValueError):
+                await dnscommon._read_chunked(reader, max_len=1024)
+        asyncio.run(run())
+
+    def test_dns_cache_preserves_0x20_decrements_ttl_and_caps_value_size(self):
+        cache = dnscommon.DnsCache(max_entries=10, max_value_bytes=1024)
+        q1 = tu.make_query("ExAmPlE.CoM", qid=0x1111)
+        resp = dnscommon.build_response(q1, [dnscommon.a_record("example.com", "1.2.3.4", 120)])
+        self.assertTrue(cache.put(q1, resp, now=100.0))
+
+        q2 = tu.make_query("eXaMpLe.cOm", qid=0x2222)
+        hit = cache.get(q2, now=135.0)
+        self.assertIsNotNone(hit)
+        self.assertEqual(tu.parse_header(hit)["id"], 0x2222)
+        # DNS-0x20: регистр QNAME в ответе совпадает с q2
+        q2_end = dnscommon.question_end(q2)
+        self.assertEqual(hit[12:q2_end], q2[12:q2_end])
+        # TTL уменьшился на 35 секунд (120 - 35 = 85)
+        ans, _ns, _ar = tu.parse_records(hit)
+        self.assertEqual(ans[0][3], 85)
+
+        # Ответ крупнее max_value_bytes не кешируется
+        big_cache = dnscommon.DnsCache(max_entries=10, max_value_bytes=512)
+        big_resp = dnscommon.build_response(q1, [dnscommon.a_record("example.com", "1.2.3.4", 60)] * 40)
+        self.assertGreater(len(big_resp), 512)
+        self.assertFalse(big_cache.put(q1, big_resp, now=100.0))
+
+    def test_parse_question_rejects_pointer_into_header(self):
+        bad = struct.pack("!HHHHHH", 1, 0, 1, 0, 0, 0) + b"\xC0\x00\x00\x01\x00\x01"
+        with self.assertRaises(ValueError):
+            dnscommon.parse_question(bad)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -279,16 +279,18 @@ def render_extra_maps(domains):
 class Nft:
     """Вызовы бинаря nft. В dry-run команды печатаются, а состояние имитируется."""
 
-    def __init__(self, binary: str = "nft", dry_run: bool = False):
+    def __init__(self, binary: str = "nft", dry_run: bool = False, record_history: bool = None):
         self.binary = binary
         self.dry_run = dry_run
+        self.record_history = dry_run if record_history is None else record_history
         self.sim_table = False
         self.sim_set = set()
-        self.executed = []  # для тестов: список (argv, stdin)
+        self.executed = []  # для тестов / dry-run: список (argv, stdin)
 
-    def run(self, args, stdin: str = None, check: bool = False):
+    def run(self, args, stdin: str = None, check: bool = False, timeout: float = 15.0):
         argv = [self.binary] + list(args)
-        self.executed.append((argv, stdin))
+        if self.record_history:
+            self.executed.append((argv, stdin))
         if self.dry_run:
             print("$ %s%s" % (" ".join(argv), " <<EOF" if stdin else ""))
             if stdin:
@@ -296,7 +298,7 @@ class Nft:
                 print("EOF")
             sys.stdout.flush()
             return 0, "", ""
-        res = subprocess.run(argv, input=stdin, capture_output=True, text=True)
+        res = subprocess.run(argv, input=stdin, capture_output=True, text=True, timeout=timeout)
         if check and res.returncode != 0:
             raise RuntimeError("nft %s failed (%d): %s" % (" ".join(args), res.returncode, res.stderr.strip()))
         return res.returncode, res.stdout, res.stderr
@@ -331,6 +333,7 @@ class Agent:
         self.args = args
         self.trusted_ips = parse_ip_list(args.trusted_ips)
         self.nft = Nft(args.nft, dry_run=args.dry_run)
+        self._table_ready = False
         self.acl_version = 0
         self.config_version = None
         self.last_cp_ok = time.time()
@@ -403,7 +406,7 @@ class Agent:
         if not nginx:
             log("extra maps written (%d domains); nginx binary not found, skip reload" % sni_text.count(";"))
             return True
-        test = subprocess.run([nginx, "-t"], capture_output=True, text=True)
+        test = subprocess.run([nginx, "-t"], capture_output=True, text=True, timeout=15)
         if test.returncode != 0:
             log("nginx -t failed after extra maps update, rolling back: %s" % test.stderr.strip()[-400:])
             if prev_sni is not None:
@@ -411,7 +414,7 @@ class Agent:
             if prev_host is not None:
                 _atomic_write(host_path, prev_host)
             return False
-        subprocess.run([nginx, "-s", "reload"], capture_output=True, text=True)
+        subprocess.run([nginx, "-s", "reload"], capture_output=True, text=True, timeout=15)
         log("extra maps updated (%d domains), nginx reloaded" % sni_text.count(";"))
         return True
 
@@ -432,10 +435,12 @@ class Agent:
         backoff = 1.0
         last_err = None
         while not self.stop_event.is_set():
-            try:
-                self.ensure_table()
-            except Exception as exc:
-                log("nftables error: %s" % exc)
+            if not self._table_ready:
+                try:
+                    await asyncio.to_thread(self.ensure_table)
+                    self._table_ready = True
+                except Exception as exc:
+                    log("nftables error: %s" % exc)
             path = "%s?version=%d&wait=%d" % (ACL_API, self.acl_version, args.cp_wait)
             try:
                 status, data = await self.cp.get_json(path, timeout=args.cp_wait + args.cp_timeout)
@@ -446,11 +451,12 @@ class Agent:
                 self._note_cp_ok()
                 backoff, last_err = 1.0, None
                 try:
-                    added, removed, total = self.sync_acl(data)
+                    added, removed, total = await asyncio.to_thread(self.sync_acl, data)
                     self.acl_version = int(data.get("version") or self.acl_version)
                     if added or removed:
                         log("acl v%d: +%d -%d (total %d)" % (self.acl_version, added, removed, total))
                 except Exception as exc:
+                    self._table_ready = False
                     log("acl apply error: %s" % exc)
                 await asyncio.sleep(0.2)
                 continue
@@ -485,7 +491,7 @@ class Agent:
                         self.config_version = version
                         log("node config v%s: %d extra domains, tenant=%s" % (version, len(extra), "yes" if data.get("tenant") else "none"))
                     try:
-                        self.apply_extra_domains(extra)
+                        await asyncio.to_thread(self.apply_extra_domains, extra)
                     except Exception as exc:
                         log("extra domains apply error: %s" % exc)
                 elif status is not None:

@@ -89,6 +89,29 @@ class StatsCollectorRoleOutputTest(unittest.TestCase):
         self.assertTrue(node_out.is_file())
         self.assertTrue(out_path.is_file())
 
+    def test_decode_proc_ip_ipv6_canonical(self):
+        # ::1 в /proc/net/tcp6 (4 little-endian uint32: 0, 0, 0, 0x01000000 -> 00000000000000000000000001000000)
+        self.assertEqual(stats_collector.StatsCollector._decode_proc_ip("00000000000000000000000001000000"), "::1")
+        # 2001:db8::1 -> words [0x20010db8, 0, 0, 1] в LE -> B80D0120 00000000 00000000 01000000
+        self.assertEqual(stats_collector.StatsCollector._decode_proc_ip("B80D0120000000000000000001000000"), "2001:db8::1")
+
+    def test_log_tailer_streams_lines_and_bucket_caps_services(self):
+        tailer = stats_collector.LogTailer(self.sni_log)
+        try:
+            gen = tailer.read_new_lines()
+            self.assertFalse(isinstance(gen, list))
+            lines = list(gen)
+            self.assertEqual(len(lines), 1)
+            self.assertIn('sni="claude.ai"', lines[0])
+        finally:
+            tailer.close()
+
+        b = stats_collector.Bucket(self.ts)
+        for i in range(stats_collector.MAX_BUCKET_SERVICES + 50):
+            b.add_event(i, f"unknown-{i}.example", "Другое", 10, 20)
+        self.assertLessEqual(len(b.services), stats_collector.MAX_BUCKET_SERVICES + 1)
+        self.assertIn("Другое", b.services)
+
 
 if __name__ == "__main__":
     unittest.main()

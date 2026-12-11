@@ -136,21 +136,25 @@ def build_tls_client_hello(server_name: str) -> bytes:
 async def _probe_tls_sni_once(ip: str, port: int, sni: str, timeout: float):
     """Отправляет одиночный TLS ClientHello с указанным SNI и проверяет ответ ServerHello."""
     t0 = time.monotonic()
+    deadline = t0 + max(0.1, float(timeout))
     writer = None
     try:
         reader, writer = await asyncio.wait_for(
-            asyncio.open_connection(ip, port), timeout=timeout
+            asyncio.open_connection(ip, port), timeout=max(0.05, deadline - time.monotonic())
         )
         writer.write(build_tls_client_hello(sni))
-        await asyncio.wait_for(writer.drain(), timeout=timeout)
-        header = await asyncio.wait_for(reader.read(5), timeout=timeout)
+        await asyncio.wait_for(writer.drain(), timeout=max(0.05, deadline - time.monotonic()))
+        header = await asyncio.wait_for(
+            reader.readexactly(5), timeout=max(0.05, deadline - time.monotonic())
+        )
         elapsed_ms = (time.monotonic() - t0) * 1000.0
-        if len(header) < 5:
-            return False, elapsed_ms, f"short TLS response ({len(header)} bytes)"
         # 0x16 = Handshake (ServerHello)
         if header[0] == 0x16 and header[1] == 0x03:
             return True, elapsed_ms, None
         return False, elapsed_ms, f"unexpected TLS record header: {header[:2].hex()}"
+    except asyncio.IncompleteReadError as exc:
+        elapsed_ms = (time.monotonic() - t0) * 1000.0
+        return False, elapsed_ms, f"short TLS response ({len(exc.partial)} bytes)"
     except Exception as exc:
         elapsed_ms = (time.monotonic() - t0) * 1000.0
         return False, elapsed_ms, f"tls_probe_error: {type(exc).__name__}: {exc}"
@@ -177,10 +181,11 @@ async def probe_tls_sni(ip: str, port: int, sni: str, timeout: float, fallback_s
 async def probe_http_healthz(ip: str, port: int, host: str, timeout: float):
     """Проверяет TCP/80 GET /healthz."""
     t0 = time.monotonic()
+    deadline = t0 + max(0.1, float(timeout))
     writer = None
     try:
         reader, writer = await asyncio.wait_for(
-            asyncio.open_connection(ip, port), timeout=timeout
+            asyncio.open_connection(ip, port), timeout=max(0.05, deadline - time.monotonic())
         )
         req = (
             f"GET /healthz HTTP/1.1\r\n"
@@ -189,12 +194,12 @@ async def probe_http_healthz(ip: str, port: int, host: str, timeout: float):
             f"Connection: close\r\n\r\n"
         ).encode("ascii", errors="ignore")
         writer.write(req)
-        await asyncio.wait_for(writer.drain(), timeout=timeout)
-        raw = await asyncio.wait_for(reader.read(512), timeout=timeout)
+        await asyncio.wait_for(writer.drain(), timeout=max(0.05, deadline - time.monotonic()))
+        raw = await asyncio.wait_for(reader.readline(), timeout=max(0.05, deadline - time.monotonic()))
         elapsed_ms = (time.monotonic() - t0) * 1000.0
         if not raw:
             return False, elapsed_ms, "empty HTTP response"
-        first_line = raw.split(b"\r\n", 1)[0].decode("latin1", errors="replace")
+        first_line = raw.rstrip(b"\r\n").decode("latin1", errors="replace")
         parts = first_line.split()
         if len(parts) >= 2 and parts[0].startswith("HTTP/") and parts[1] == "200":
             return True, elapsed_ms, None
@@ -359,17 +364,28 @@ def apply_configs_and_reload(
         atomic_write_text(nginx_http_out, http_content)
         nginx_updated = True
         if not no_service_reload and shutil.which("nginx"):
-            test_res = subprocess.run(["nginx", "-t"], capture_output=True, text=True)
-            if test_res.returncode != 0:
-                print(f"[healthcheck] nginx -t failed, rolling back worker configs: {test_res.stderr}",
+            try:
+                test_res = subprocess.run(["nginx", "-t"], capture_output=True, text=True, timeout=15)
+            except subprocess.TimeoutExpired:
+                test_res = None
+            if test_res is None or test_res.returncode != 0:
+                err_msg = "timeout" if test_res is None else test_res.stderr
+                print(f"[healthcheck] nginx -t failed, rolling back worker configs: {err_msg}",
                       file=sys.stderr)
                 if prev_stream is not None:
                     atomic_write_text(nginx_stream_out, prev_stream)
+                else:
+                    nginx_stream_out.unlink(missing_ok=True)
                 if prev_http is not None:
                     atomic_write_text(nginx_http_out, prev_http)
+                else:
+                    nginx_http_out.unlink(missing_ok=True)
                 nginx_updated = False
             elif shutil.which("systemctl"):
-                subprocess.run(["systemctl", "reload", "nginx"], capture_output=True, text=True)
+                try:
+                    subprocess.run(["systemctl", "reload", "nginx"], capture_output=True, text=True, timeout=15)
+                except subprocess.TimeoutExpired:
+                    print("[healthcheck] systemctl reload nginx timed out", file=sys.stderr)
 
     return dns_updated, nginx_updated
 
@@ -430,6 +446,10 @@ async def run_cycle(args, state: dict) -> dict:
 
     now_ts = int(time.time())
     worker_states = state.setdefault("workers", {})
+    current_worker_ips = {w["ip"] for w in raw_workers}
+    for stale_ip in list(worker_states.keys()):
+        if stale_ip not in current_worker_ips:
+            worker_states.pop(stale_ip, None)
     params_by_ip = {
         w["ip"]: worker_probe_params(w, regions, args.timeout, args.fail_threshold, args.rise_threshold)
         for w in raw_workers
@@ -438,11 +458,9 @@ async def run_cycle(args, state: dict) -> dict:
     async def check_one(w):
         ip = w["ip"]
         timeout, _f, _r = params_by_ip[ip]
-        tls_ok, tls_ms, tls_err = await probe_tls_sni(
-            ip, args.tls_port, probe_sni, timeout, fallback_sni=domain
-        )
-        http_ok, http_ms, http_err = await probe_http_healthz(
-            ip, args.http_port, domain, timeout
+        (tls_ok, tls_ms, tls_err), (http_ok, http_ms, http_err) = await asyncio.gather(
+            probe_tls_sni(ip, args.tls_port, probe_sni, timeout, fallback_sni=domain),
+            probe_http_healthz(ip, args.http_port, domain, timeout),
         )
         return ip, tls_ok, tls_ms, tls_err, http_ok, http_ms, http_err
 
@@ -539,7 +557,8 @@ async def run_cycle(args, state: dict) -> dict:
     )
 
     if need_sync:
-        apply_configs_and_reload(
+        await asyncio.to_thread(
+            apply_configs_and_reload,
             nginx_stream_out=args.nginx_stream_out,
             nginx_http_out=args.nginx_http_out,
             active_dns_ips=active_dns_ips,

@@ -433,6 +433,21 @@ class RegionalRoutingTests(unittest.TestCase):
             "10.0.0.2",
         )
 
+    def test_quota_tracker_prune_and_o1_order(self):
+        tr = poolrouting.ClientQuotaTracker(ttl_sec=10.0)
+        tr.admit_or_refresh("10.0.0.1", "c1", max_clients=2, now=100.0)
+        tr.admit_or_refresh("10.0.0.1", "c2", max_clients=2, now=102.0)
+        tr.admit_or_refresh("10.0.0.2", "c3", max_clients=2, now=100.0)
+        # Обновляем c1 позже c2 -> c2 должен истечь раньше c1
+        self.assertTrue(tr.refresh_if_active("10.0.0.1", "c1", now=108.0))
+        self.assertEqual(tr.active_count("10.0.0.1", now=113.0), 1)
+        self.assertTrue(tr.has_active("10.0.0.1", "c1", now=113.0))
+        self.assertFalse(tr.has_active("10.0.0.1", "c2", now=113.0))
+        # prune с keep_nodes удаляет выведенную ноду 10.0.0.2
+        removed = tr.prune(now=105.0, keep_nodes={"10.0.0.1"})
+        self.assertGreaterEqual(removed, 1)
+        self.assertEqual(tr.active_by_node(now=113.0), {"10.0.0.1": 1})
+
 
 if __name__ == "__main__":
     unittest.main()
