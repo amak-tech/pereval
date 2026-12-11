@@ -12,6 +12,7 @@ export const SITE = {
   telegram: "https://t.me/pereval_dns",
   github: "https://github.com/amak-tech/pereval",
   githubIssues: "https://github.com/amak-tech/pereval/issues",
+  donateUrl: "https://app.lava.top/antonliashenka?tabId=donate",
   portbuddy: "https://portbuddy.dev/?utm_source=pereval&utm_medium=referral&utm_campaign=portbuddy",
   supportEmail: "support@pereval.top",
   /** Уведомления о нарушениях принимает команда Port Buddy — отдельный ящик, не связанный со старым доменом сайта. */

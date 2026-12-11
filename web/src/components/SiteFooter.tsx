@@ -28,6 +28,7 @@ export function SiteFooter() {
           <Link href="/setup" className="text-mute no-underline transition-colors hover:text-ink">Настройка устройств</Link>
           <Link href="/check" className="text-mute no-underline transition-colors hover:text-ink">Диагностика DNS</Link>
           <Link href="/stats" className="text-mute no-underline transition-colors hover:text-ink">Статистика</Link>
+          <Link href="/donate" className="text-mute no-underline transition-colors hover:text-ink">Поддержать проект</Link>
           <Link href="/account" className="text-mute no-underline transition-colors hover:text-ink">Личный кабинет</Link>
           <Link href="/#faq" className="text-mute no-underline transition-colors hover:text-ink">Вопросы и ответы</Link>
           <Link href="/terms" className="text-mute no-underline transition-colors hover:text-ink">Пользовательское соглашение</Link>

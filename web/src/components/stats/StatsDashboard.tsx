@@ -129,19 +129,34 @@ export function StatsDashboard({ freeDomain, proDomain, serviceCount }: { freeDo
               Сейчас активны {fmtNum(freeLoad.online)} из {fmtNum(freeLoad.maxClients)} расчётных клиентских мест бесплатного кластера. В подписке Pro работают отдельные незагруженные серверы без вечерних просадок, а также открыты Notion, Miro, Coda, Adobe, Autodesk, Spotify и игры.
             </p>
           </div>
-          <Link
-            href="/pro#buy"
-            onClick={() =>
-              track("pro_upsell_click", {
-                source: "stats_high_load",
-                load_pct: freeLoad.loadPercent,
-                evening_msk: freeLoad.isEveningMsk,
-              })
-            }
-            className="btn-primary shrink-0 !px-4 !py-2.5 !text-sm"
-          >
-            Подключить Pro →
-          </Link>
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
+            <Link
+              href="/donate"
+              onClick={() =>
+                track("donate_cta_click", {
+                  source: "stats_high_load",
+                  load_pct: freeLoad.loadPercent,
+                  evening_msk: freeLoad.isEveningMsk,
+                })
+              }
+              className="btn-secondary !px-3.5 !py-2.5 !text-sm"
+            >
+              Поддержать Free →
+            </Link>
+            <Link
+              href="/pro#buy"
+              onClick={() =>
+                track("pro_upsell_click", {
+                  source: "stats_high_load",
+                  load_pct: freeLoad.loadPercent,
+                  evening_msk: freeLoad.isEveningMsk,
+                })
+              }
+              className="btn-primary !px-4 !py-2.5 !text-sm"
+            >
+              Подключить Pro →
+            </Link>
+          </div>
         </aside>
       ) : null}
 

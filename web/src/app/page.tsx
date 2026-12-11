@@ -73,8 +73,8 @@ export default function HomePage() {
               <p className="mt-6 max-w-[58ch] text-[16.5px] leading-relaxed text-mute">
                 Если ChatGPT отвечает «not available in your country», Claude не открывается, а Gemini просит сменить регион — дело в вашем IP-адресе, а не в блокировках. {name} — DNS-сервер, который направляет через зарубежный узел только {counts.free_services} сервисов из списка, а всё остальное оставляет как есть: без VPN-клиента, расширений и настройки каждого приложения.
               </p>
-              <div id="hero-cta" className="mt-8 flex flex-col items-start gap-3.5 sm:flex-row sm:items-center">
-                <a href="#setup" className="btn-primary text-[15.5px]">
+              <div id="hero-cta" className="mt-8 flex flex-col items-start gap-3.5 sm:flex-row sm:flex-wrap sm:items-center">
+                <a href="#setup" className="btn-primary shrink-0 text-[15.5px]">
                   Выбрать устройство <ArrowDown className="h-4 w-4" aria-hidden />
                 </a>
                 <LoadBadge />

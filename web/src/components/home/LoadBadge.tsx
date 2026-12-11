@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
-import { Activity } from "lucide-react";
+import { Activity, Heart } from "lucide-react";
 import { track } from "@/components/track";
 import { evaluateFreeClusterLoad, type ClusterHealthSummary } from "@/lib/cluster-load";
 
@@ -79,25 +79,41 @@ export function LoadBadge() {
 
   if (load?.isHighLoad) {
     return (
-      <Link
-        href="/pro"
-        onClick={() =>
-          track("pro_upsell_click", {
-            source: "hero_load_badge",
-            load_pct: load.loadPercent,
-            evening_msk: load.isEveningMsk,
-          })
-        }
-        title={`Загрузка бесплатного кластера: ${load.loadPercent}% (${fmt.format(load.online)} из ${fmt.format(load.maxClients)} клиентов)`}
-        className="inline-flex items-center gap-2 rounded-full border border-warn bg-warn-bg px-3.5 py-1.5 text-xs font-medium text-warn no-underline transition-opacity hover:opacity-90"
-        aria-live="polite"
-      >
-        <span className="relative flex h-2 w-2 shrink-0" aria-hidden>
-          <span className="absolute inline-flex h-full w-full rounded-full bg-warn opacity-60 motion-safe:animate-ping" />
-          <span className="relative inline-flex h-2 w-2 rounded-full bg-warn" />
-        </span>
-        <span>{load.upsellMessage}</span>
-      </Link>
+      <div className="flex flex-wrap items-center gap-2" aria-live="polite">
+        <Link
+          href="/pro"
+          onClick={() =>
+            track("pro_upsell_click", {
+              source: "hero_load_badge",
+              load_pct: load.loadPercent,
+              evening_msk: load.isEveningMsk,
+            })
+          }
+          title={`Загрузка бесплатного кластера: ${load.loadPercent}% (${fmt.format(load.online)} из ${fmt.format(load.maxClients)} клиентов)`}
+          className="inline-flex items-center gap-2 rounded-full border border-warn bg-warn-bg px-3.5 py-1.5 text-xs font-medium text-warn no-underline transition-opacity hover:opacity-90"
+        >
+          <span className="relative flex h-2 w-2 shrink-0" aria-hidden>
+            <span className="absolute inline-flex h-full w-full rounded-full bg-warn opacity-60 motion-safe:animate-ping" />
+            <span className="relative inline-flex h-2 w-2 rounded-full bg-warn" />
+          </span>
+          <span>{load.upsellMessage}</span>
+        </Link>
+        <Link
+          href="/donate"
+          onClick={() =>
+            track("donate_cta_click", {
+              source: "hero_load_badge",
+              load_pct: load.loadPercent,
+              evening_msk: load.isEveningMsk,
+            })
+          }
+          title="Помочь добавить новые серверы в бесплатную инфраструктуру Перевала"
+          className="inline-flex items-center gap-1.5 rounded-full border border-line-strong bg-panel/90 px-3.5 py-1.5 text-xs font-medium text-ink no-underline transition-colors hover:border-accent/50 hover:text-accent"
+        >
+          <Heart className="h-3.5 w-3.5 shrink-0 text-accent" aria-hidden />
+          <span>Поддержать серверы Free →</span>
+        </Link>
+      </div>
     );
   }
 
