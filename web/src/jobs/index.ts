@@ -1,3 +1,4 @@
+import { refreshDomains } from "@/jobs/domain-feeds";
 import { runProvisioner, monitorNetGrid, reconcileFamily, lifecycle, finishOrders } from "./dedicated";
 import { renewCertificates } from "@/jobs/dedicated-cert";
 /**
@@ -62,6 +63,7 @@ export const jobs: Job[] = [
     running: false,
   },
   { name: "digest", everyMs: 3_600_000, timeoutMs: 60_000, run: () => sendDailyDigest(), last: 0, running: false },
+  { name: "domain-feeds", everyMs: 3600000, timeoutMs: 1800000, run: refreshDomains, last: 0, running: false },
   { name: "domain-watch", everyMs: 24 * 3_600_000, timeoutMs: 300_000, run: watchDomains, last: 0, running: false },
   { name: "retention", everyMs: 24 * 3_600_000, timeoutMs: 180_000, run: () => cleanupRetention(), last: 0, running: false },
 ];

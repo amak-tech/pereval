@@ -20,6 +20,7 @@ ENV NODE_ENV=production
 RUN pnpm build
 
 FROM node:22-alpine AS runner
+RUN apk add --no-cache antiword
 WORKDIR /app
 ENV NODE_ENV=production NEXT_TELEMETRY_DISABLED=1 PORT=3000 HOSTNAME=0.0.0.0
 # uid/gid фиксированы: nginx-контейнер публикует копию сертификата с группой 10001 (см. deploy/nginx/entrypoint-extra.sh)

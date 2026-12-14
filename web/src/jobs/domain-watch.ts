@@ -12,7 +12,7 @@ export async function watchDomains() {
   if (!sources.some(s => s.version)) return;
   const days = env().BLOCKLIST_REMINDER_DAYS;
   const stale = sources.filter(s => s.key !== "manual" &&
-    (!s.published || s.published.getTime() < Date.now() - days * 86400000));
+    (!s.published || (s.checked ?? s.published).getTime() < Date.now() - days * 86400000));
   const conflicts = await currentConflicts();
   const key = "blocklist:catalog-conflicts";
   const previous = await getSetting<string[]>(key);

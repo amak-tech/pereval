@@ -154,10 +154,18 @@ export async function registryOverview() {
   const db = sql();
   const rows = await db`select s.id,s.version,s.published_at,i.report from domain_blocklist_sources s
     join domain_blocklist_imports i on i.source_id=s.id and i.published_version=s.version`;
+  const status = await db`select key,value from settings where key in
+    ('domain-feed:rkn','domain-feed:mininform','domain-feed-error:rkn','domain-feed-error:mininform')`;
+  const settings = new Map(status.map(r => [r.key,r.value]));
   return (Object.keys(sources) as Source[]).map(key => {
+    const feed = settings.get("domain-feed:"+key);
+    const failure = settings.get("domain-feed-error:"+key);
     const row = rows.find(r => r.id === key);
     return {
-      key, label: sources[key], version: Number(row?.version ?? 0),
+      key, label: sources[key],
+      checked: feed && feed.version === row?.version ? new Date(feed.checked) : undefined,
+      failed: !!failure && failure > (feed?.checked ?? 0),
+      version: Number(row?.version ?? 0),
       total: Number(row?.report.total ?? 0), published: row ? new Date(row.published_at) : undefined,
       conflicts: (row?.report.conflicts ?? []) as string[],
     };
