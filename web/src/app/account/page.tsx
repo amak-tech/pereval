@@ -1,5 +1,6 @@
 import { eq } from "drizzle-orm";
-import {db,schema} from "@/lib/db/client";
+import { family, familySalesOpen } from "@/lib/dedicated-access";
+import { db, schema } from "@/lib/db/client";
 import type { Metadata } from "next";
 import { redirect } from "next/navigation";
 import Link from "next/link";
@@ -23,7 +24,7 @@ export default async function AccountPage() {
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <p className="eyebrow m-0 mb-1">Личный кабинет</p>
-          <h1 className="m-0 text-[clamp(24px,5vw,32px)] font-semibold tracking-tight">{dedicated ? "Мои подписки" : "Перевал Pro"}</h1>
+          <h1 className="m-0 text-[clamp(24px,5vw,32px)] font-semibold tracking-tight">Мои подписки</h1>
           <p className="m-0 mt-1 text-sm text-mute">
             {session.user.email}
             {isAdminEmail(session.user.email) ? (
@@ -45,9 +46,17 @@ export default async function AccountPage() {
           </button>
         </form>
       </div>
-      {!!dedicated && <section className="card mt-6 flex flex-wrap items-center justify-between gap-4">
-        <div><h2 className="m-0">Dedicated Семья</h2><p className="m-0 text-mute">Персональный сервер, устройства и ваши сервисы</p></div>
-        <Link className="btn-primary" href="/account/dedicated">Управлять сервером</Link>
+      {(!!dedicated || familySalesOpen(session.user.email)) && <section className="card mt-6 flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h2 className="m-0">Dedicated «Семья»</h2>
+          <p className="m-0 text-mute">
+            {dedicated ? "Персональный сервер, устройства и ваши сервисы" :
+              `Свой IP, выбор страны и до ${family.limits.max_profiles} профилей · 1 190 ₽ или 14 $ в месяц`}
+          </p>
+        </div>
+        <Link className="btn-primary" href="/account/dedicated">
+          {dedicated ? "Управлять сервером" : "Подключить Dedicated"}
+        </Link>
       </section>}
       <AccountDashboard />
     </div>

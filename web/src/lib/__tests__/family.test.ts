@@ -1,13 +1,20 @@
 import { expect, it, vi } from "vitest";
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
-import { db, schema as s } from "../db/client";
+import { finishOrders } from "@/jobs/dedicated";
+import { dnsMode } from "../subscription";
+import { cancelSubscription } from "../lava";
+import { db, sql, schema as s } from "../db/client";
 import { family } from "../dedicated-access";
-import { familyCheckout, familyPayment } from "../family-billing";
+import { familyCheckout, familyPayment, renewableProIds } from "../family-billing";
 import { Cloudflare } from "../cloudflare";
 import { NetGrid, forecast, hostname } from "../netgrid";
 import { env } from "../env";
-vi.mock("../db/client", async (original) => ({ ...(await original<typeof import("../db/client")>()), db: vi.fn() }));
+vi.mock("../db/client", async (original) => ({ ...(await original<typeof import("../db/client")>()), db: vi.fn(), sql: vi.fn() }));
+vi.mock("../lava", async original => ({ ...(await original<typeof import("../lava")>()), cancelSubscription: vi.fn() }));
+vi.mock("../mail", () => ({ enqueueAdminMail: vi.fn(), enqueueMail: vi.fn() }));
+vi.mock("../policy", () => ({ bumpPolicyVersion: vi.fn() }));
+vi.mock("../acl", () => ({ bumpAclVersion: vi.fn() }));
 
 it("manages only owned DNS-only records and removes its challenge", async () => {
   const rows = new Map<string, Record<string, string>>();
@@ -70,12 +77,18 @@ it("blocks unverified provider calls and budgets for existing VPS", async () => 
     ),
   ).toMatchObject({ due7: 0, due14: 298, days: 60 });
 });
-it.skipIf(!process.env.DEDICATED_TEST_DATABASE_URL)(
-  "deduplicates Family checkout, payment and renewal without cancelling Pro",
-  async () => {
+it.skipIf(!process.env.DEDICATED_TEST_DATABASE_URL).each([
+  ["active", true, true],
+  ["active", false, false],
+  ["cancelled", true, false],
+  ["expired", true, false],
+  ["past_due", true, true],
+  ["manual", true, false],
+  ["no-contract", true, false],
+] as const)("Family checkout and renewal with Pro %s, consent %s", async (state, consent, shouldCancel) => {
+    vi.mocked(cancelSubscription).mockClear();
     const client = postgres(process.env.DEDICATED_TEST_DATABASE_URL!, { max: 1 });
-    const store = drizzle(client, { schema: s }),
-      rollback = new Error("rollback");
+    const rollback = new Error("rollback");
     const before = { ...env() },
       enabled = family.enabled,
       locations = family.locations;
@@ -83,16 +96,28 @@ it.skipIf(!process.env.DEDICATED_TEST_DATABASE_URL)(
       Object.assign(env(), { LAVA_MOCK: "1", DEDICATED_SALES: "1", DEDICATED_SALES_LIMIT: 5, DEDICATED_BETA_EMAILS: "" });
       family.enabled = true;
       family.locations = [{ id: "de", name: "DE" }];
-      await store
-        .transaction(async (tx) => {
+      await client.begin(async (conn) => {
+          const adapter = Object.assign(conn, { begin: conn.savepoint, options: client.options }) as unknown as typeof client;
+          vi.mocked(sql).mockReturnValue(adapter);
+          const tx = drizzle(adapter, { schema: s });
           vi.mocked(db).mockReturnValue(tx as unknown as ReturnType<typeof db>);
           const user = { id: crypto.randomUUID(), email: "buyer@example.org" };
           await tx.insert(s.users).values(user);
           await tx
             .insert(s.domainBlocklistSources)
             .values(["rkn", "mininform"].map((id) => ({ id, version: 1, publishedAt: new Date() })));
-          const [pro] = await tx.insert(s.subscriptions).values({ userId: user.id, plan: "pro", status: "active" }).returning();
-          const input = { location: "de", currency: "USD" as const, cancelPro: true };
+          const status = state === "manual" || state === "no-contract" ? "active" : state;
+          const periodEnd = new Date(Date.now() + (state === "expired" ? -1 : 1) * 86400000);
+          const [pro] = await tx.insert(s.subscriptions).values({
+            userId: user.id, plan: "pro", status, periodEnd,
+            provider: state === "manual" ? "manual" : "lava",
+            parentContractId: state === "no-contract" ? null : "pro-contract",
+          }).returning();
+          expect(await renewableProIds(user.id)).toEqual(state === "active" || state === "past_due" ? [pro!.id] : []);
+          const extra = state === "active" ? (await tx.insert(s.subscriptions).values({
+            userId: user.id, plan: "extra_ip", status: "active", periodEnd, parentContractId: "old-extra",
+          }).returning())[0] : undefined;
+          const input = { location: "de", currency: "USD" as const, cancelPro: consent };
           const order = await familyCheckout(user, input);
           expect((await familyCheckout(user, input)).ref).toBe(order.ref);
           const [inv] = await tx.select().from(s.invoices);
@@ -101,16 +126,35 @@ it.skipIf(!process.env.DEDICATED_TEST_DATABASE_URL)(
           await familyPayment(event);
           await familyPayment(event);
           expect(await tx.select().from(s.dedicatedOperations)).toHaveLength(1);
-          expect((await tx.select().from(s.dedicatedOrders))[0]?.cancelAfterReady).toEqual([pro!.id]);
+          expect((await tx.select().from(s.dedicatedOrders))[0]?.cancelAfterReady.sort()).toEqual(shouldCancel ? [pro!.id, ...(extra ? [extra.id] : [])].sort() : []);
           const renew = { ...event, contractId: "renew" };
           await familyPayment(renew, inv!.id);
           await familyPayment(renew, inv!.id);
           const subs = await tx.select().from(s.subscriptions);
-          expect(subs).toHaveLength(2);
-          expect(subs.find((x) => x.plan === "pro")?.status).toBe("active");
+          expect(subs).toHaveLength(extra ? 3 : 2);
+          expect(subs.find((x) => x.plan === "pro")?.status).toBe(status);
           const days = (subs.find((x) => x.plan === "dedicated_family")!.periodEnd!.getTime() - Date.now()) / 86400000;
           expect(days).toBeGreaterThan(57);
           expect(days).toBeLessThan(64);
+          await tx.insert(s.subscriptions).values({
+            userId: user.id, plan: "extra_ip", status: "active", periodEnd, parentContractId: "later-extra",
+          });
+          Object.assign(env(), { LAVA_MOCK: "0", DEDICATED_AUTOMATION: "1" });
+          await finishOrders();
+          expect(cancelSubscription).not.toHaveBeenCalled();
+          await conn`update dedicated_servers set status='ready' where user_id=${user.id}`;
+          await finishOrders();
+          await finishOrders();
+          expect(cancelSubscription).toHaveBeenCalledTimes(shouldCancel ? (extra ? 2 : 1) : 0);
+          if (shouldCancel) expect(cancelSubscription).toHaveBeenCalledWith("pro-contract", user.email);
+          const after = await tx.select().from(s.subscriptions);
+          expect(after.find(x => x.parentContractId === "later-extra")?.status).toBe("active");
+          if (extra) expect(after.find(x => x.id === extra.id)?.status).toBe(shouldCancel ? "cancelled" : "active");
+          const previous = after.find(x => x.id === pro!.id)!;
+          expect(previous.status).toBe(shouldCancel ? "cancelled" : status);
+          expect(previous.periodEnd).toEqual(periodEnd);
+          expect(dnsMode(previous.status, previous.periodEnd, 3, new Date())).toBe(state === "expired" ? "plain" : "proxy");
+          expect(after.find(x => x.plan === "dedicated_family")?.status).toBe("active");
           throw rollback;
         })
         .catch((err) => {

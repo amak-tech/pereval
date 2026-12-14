@@ -12,6 +12,7 @@ import { seal, unseal } from "@/lib/dedicated-access";
 import { Cloudflare, serverHost } from "@/lib/cloudflare";
 import { issueCertificate } from "./dedicated-cert";
 import { bootstrapSSH, installNode, publicKey } from "./dedicated-install";
+import { renewableProIds } from "@/lib/family-billing";
 import { getInvoice } from "@/lib/lava";
 import { cancelUserSubscription, invoiceStatusByRef } from "@/lib/billing";
 import { isPublicIPv4 } from "@/lib/ip";
@@ -418,11 +419,9 @@ export async function finishOrders() {
  join users u on u.id=d.user_id join subscriptions sub on sub.id=o.subscription_id
  where o.ready_at is null and d.status='ready' and sub.status in ('active','cancelled') and sub.period_end>now()`;
   for (const row of rows) {
+    const renewable = new Set(row.cancel_after_ready.length ? await renewableProIds(row.user_id) : []);
     for (const id of row.cancel_after_ready) {
-      const [target] =
-        await sql()`select id from subscriptions where id=${id} and user_id=${row.user_id} and plan in ('pro','extra_ip')
-    and provider='lava' and status in ('active','past_due')`;
-      if (!target) continue;
+      if (!renewable.has(id)) continue;
       try {
         await cancelUserSubscription(row.user_id, row.email, id);
       } catch {

@@ -13,6 +13,13 @@ import { HttpError } from "./http";
 export const family: Omit<typeof raw.dedicated, "locations"> & {
   locations: { id: string; name: string; recommended?: boolean }[];
 } = raw.dedicated;
+export function familySalesOpen(email?: string | null) {
+  const e = env();
+  const beta = e.DEDICATED_BETA_EMAILS.toLowerCase().split(",").map(v => v.trim()).filter(Boolean);
+  return family.enabled && family.locations.length > 0 && e.DEDICATED_SALES === "1" &&
+    e.DEDICATED_SALES_LIMIT > 0 && (!email || !beta.length || beta.includes(email.toLowerCase()));
+}
+
 export const plan = "dedicated_family";
 export type Tx = Parameters<Parameters<ReturnType<typeof db>["transaction"]>[0]>[0];
 export const invalid = (message: string): never => {

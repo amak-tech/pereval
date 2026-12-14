@@ -1,7 +1,7 @@
 import { eq, sql } from "drizzle-orm";
 import { z } from "zod";
 import { db, schema as s } from "./db/client";
-import { family, plan, queueServer } from "./dedicated-access";
+import { family, familySalesOpen, plan, queueServer } from "./dedicated-access";
 import { starterCost, dataCenters } from "./netgrid";
 import { env, isMock } from "./env";
 import { HttpError } from "./http";
@@ -12,6 +12,13 @@ import * as lava from "./lava";
 
 const prices = { RUB: 1190, USD: 14 };
 const choice = z.object({ location: z.string(), cancel: z.array(z.string()) });
+export async function renewableProIds(userId: string, store: Pick<ReturnType<typeof db>, "execute"> = db()) {
+  const rows = await store.execute(sql`select id from subscriptions where user_id=${userId}
+    and plan in ('pro','extra_ip') and provider='lava' and status in ('active','past_due')
+    and cancelled_at is null and nullif(parent_contract_id,'') is not null`);
+  return rows.map(row => String(row.id));
+}
+
 export async function familyCheckout(
   user: { id: string; email: string },
   input: { location: string; currency: keyof typeof prices; cancelPro: boolean },
@@ -19,16 +26,7 @@ export async function familyCheckout(
   const e = env(),
     mock = isMock() && e.NODE_ENV !== "production";
   const unavailable = () => new HttpError(409, "Покупка в этой стране сейчас недоступна.");
-  const beta = e.DEDICATED_BETA_EMAILS.split(",")
-    .map((v) => v.trim().toLowerCase())
-    .filter(Boolean);
-  if (
-    !family.locations.some((l) => l.id === input.location) ||
-    !family.enabled ||
-    e.DEDICATED_SALES !== "1" ||
-    !e.DEDICATED_SALES_LIMIT ||
-    (beta.length && !beta.includes(user.email.toLowerCase()))
-  )
+  if (!familySalesOpen(user.email) || !family.locations.some((l) => l.id === input.location))
     throw unavailable();
   const offerId = e.LAVA_OFFER_ID_DEDICATED || "mock-family";
   let capacity = Infinity;
@@ -97,13 +95,7 @@ export async function familyCheckout(
       Number(check?.used) + Number(check?.reserved) >= e.DEDICATED_SALES_LIMIT
     )
       throw unavailable();
-    const cancel = input.cancelPro
-      ? (
-          await tx.execute(
-            sql`select id from subscriptions where user_id=${user.id} and plan in ('pro','extra_ip') and provider='lava' and status in ('active','past_due')`,
-          )
-        ).map((r) => String(r.id))
-      : [];
+    const cancel = input.cancelPro ? await renewableProIds(user.id, tx) : [];
     const ref = crypto.randomUUID(),
       url = e.PUBLIC_ORIGIN + "/account/pay?ref=" + ref;
     const invoice = await lava.createInvoice({

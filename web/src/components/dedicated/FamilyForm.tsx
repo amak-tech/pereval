@@ -5,10 +5,12 @@ import Link from "next/link";
 
 export function FamilyForm({
   locations = [],
+  canCancelPro = false,
   subscriptionId,
 }: {
   locations?: { id: string; name: string; recommended?: boolean }[];
   subscriptionId?: string;
+  canCancelPro?: boolean;
 }) {
   const router = useRouter();
   const [busy, setBusy] = useState(false),
@@ -81,10 +83,12 @@ export function FamilyForm({
               <option value="USD">14 $</option>
             </select>
           </label>
-          <label>
-            <input type="checkbox" name="cancel" /> Когда сервер будет готов, отключить автопродление действующих подписок Pro и
-            дополнительных IP. Оплаченный срок сохранится.
-          </label>
+          {canCancelPro && (
+            <label>
+              <input type="checkbox" name="cancel" /> Когда сервер будет готов, отключить автопродление Pro и дополнительных IP.
+              Доступ сохранится до конца оплаченного срока. Если оставить поле пустым, подписки будут продлеваться отдельно.
+            </label>
+          )}
           <label>
             <input type="checkbox" name="consent" required /> Принимаю <Link href="/terms">условия</Link> и{" "}
             <Link href="/privacy">политику конфиденциальности</Link>, согласен на ежемесячное автопродление.

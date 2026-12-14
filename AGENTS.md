@@ -8,10 +8,10 @@
 
 **Перевал** — Smart DNS и прозрачный SNI/HTTP-прокси без клиента. DNS отдаёт для доменов из фиксированного списка IP прокси-ноды; nginx на ноде читает SNI из `ClientHello` и сращивает TCP-сессию с настоящим origin, **не терминируя TLS**. Всё, чего нет в списке, резолвится и идёт напрямую через провайдера пользователя.
 
-Два продукта:
+Три продукта
 - **Free** — ИИ-сервисы и инструменты разработки (категории `ai`, `dev` в `services.yaml`), кластер Primary `153.80.200.170` + воркеры, DNS-имена `free.pereval.top` и устаревшее `pereval.portbuddy.tech` (работает бессрочно для старых профилей).
 - **Pro** — подписка (lava.top, MONTHLY, RUB/USD): все категории Free + `media`, `work`, `games` (только сервисы с подтверждённым пробами геоблоком для РФ/РБ); отдельная DNS-нода `pro.pereval.top` с персональными токенами и отдельные прокси-воркеры, закрытые nftables-ACL по IP подписчиков. Личный кабинет, биллинг и API — на `pereval.top`.
-- **Dedicated** (задел): нода = один арендатор + свои домены; control plane уже хранит `nodes.tenant_user_id`, агент воркера умеет применять `extra_domains` из `/api/internal/v1/node/config`.
+- **Dedicated** — один клиент на VPS, персональные DNS и прокси, свои домены. «Семья» продаётся по подписке, подключение доступно из `/account` и `/dedicated`.
 
 Юридическая позиция: не средство обхода блокировок РКН/Мининформа, строго фиксированный allowlist незапрещённых зарубежных платформ; прокси — закрытый релей (неизвестный SNI → `127.0.0.1:9`, неизвестный Host → 403).
 
@@ -19,31 +19,10 @@
 
 ## 2. Топология
 
-```
-Клиент (RU/BY)
- │ DNS: free.pereval.top / pereval.portbuddy.tech (Free)  |  <token>.pro.pereval.top, https://pro.pereval.top/dns/<token>, IP (Pro)
- │ HTTPS/HTTP: к IP воркера своего пула
- ▼
-┌─ Free Primary 153.80.200.170 ──────────────────┐  ┌─ Free worker(s) ────────┐
-│ pereval-free-dns (pro_dns.py --tier free):     │  │ nginx stream :443 / :80 │
-│   UDP/TCP :53, DoT :853, DoH 127.0.0.1:8053    │  │ прямой выход на origin  │
-│   HRW по IP /32 (/64 IPv6), квоты, failover    │  │ dnsmasq 127.0.0.1:53    │
-│   healthcheck воркеров → nginx-workers-*.conf  │  │ stats                   │
-│ nginx :443 (SNI→8443/origin), :8443 DoH/301    │  └─────────────────────────┘
-│ dnsmasq 127.0.0.1:53 (кеш для nginx), stats    │
-└────────────────────────────────────────────────┘
-┌─ pereval.top (control plane, Docker Compose) ─────────────────────────────┐
-│ nginx (единый wildcard-cert) → app (Next.js: лендинг, кабинет, API) → PG16│
-│ jobs (outbox почты, ACL-expiry, DDNS, сверка подписок, certwatch, дайджест)│
-│ backup (pg_dump) ; LISTEN/NOTIFY: pereval_policy, pereval_acl              │
-└───────────────────────────────────────────────────────────────────────────┘
-┌─ pro.pereval.top (pro-dns) ─────────────────┐  ┌─ Pro worker(s) ──────────────────┐
-│ pro_dns.py :53 (по IP) / :853 DoT (SNI) /   │  │ nginx stream :443 / :80 (allow-  │
-│   DoH 127.0.0.1:8057 за nginx :443 (cert с CP)│  │   карты Free+Pro + extra-*.map)  │
-│ политика long-poll ← CP; A = IP воркера пула │  │ nftables set pro_clients ←       │
-│ dnsmasq 127.0.0.1:53 — кеш + резолвер ноды   │  │   pro_node_agent.py (long-poll ACL)│
-└──────────────────────────────────────────────┘  └──────────────────────────────────┘
-```
+- **Free Primary** принимает DNS по UDP/TCP 53, DoT 853 и DoH через nginx (443 → 8443 → 8053). Воркеры проксируют HTTP/SNI на 80/443.
+- **Pro DNS** принимает DNS на 53, DoT на 853 и DoH через nginx на 8057. Воркеры получают ACL от CP и фильтруют соединения через nftables.
+- **Dedicated** совмещает DNS и прокси на изолированной ноде. Конфигурация и сертификат привязаны к владельцу.
+- **Control plane (CP)** на pereval.top — Docker Compose с nginx, Next.js, PostgreSQL 16, jobs и backup. Ноды получают обновления по HTTPS.
 
 Ключевые решения:
 1. **Пулы воркеров** (`src/poolrouting.py`): пул у сервиса > у категории > `default`; нода выбирается взвешенным rendezvous-хэшем (HRW) по здоровым нодам пула с учётом лимитов `max_clients` — во Free по точному IP клиента (`/32` IPv4, `/64` IPv6), в Pro по `user_id`/токену. Все домены пула для клиента идут с одного IP, при отказе ноды пересаживаются только клиенты упавшей ноды. Пустой пул → `fallback` → Primary (Free) / все ноды (Pro).
@@ -51,47 +30,22 @@
 3. **Один writer состояния — control plane** (Postgres). `pro_dns.py` и агенты — stateless-клиенты CP по HTTPS с bearer-секретом, кешируют политику на диске.
 4. **DNS-петля**: ОС на DNS/прокси-нодах не использует 127.0.0.1 в `/etc/resolv.conf`; на Free-узлах и Pro-воркерах работает локальный кэширующий `dnsmasq` (`cache-dnsmasq.conf` на `127.0.0.1:53`, чистый форвардер без `address=` с `all-servers` на `1.1.1.1`/`8.8.8.8`/`9.9.9.9`), а `nginx` использует `resolver 127.0.0.1 valid=300s ipv6=off`.
 5. NODATA на AAAA/HTTPS/SVCB в `pro_dns.py` (и для Free, и для Pro) — иначе клиенты уйдут по IPv6/ECH мимо прокси. UDP/443 на воркерах — reject (QUIC не проксируется).
-6. **Один TLS-сертификат на всю инфраструктуру**: lineage `pereval.top` с SAN `pereval.top`, `*.pereval.top`, `*.pro.pereval.top` и устаревшими Free-именами вне зоны сайта (`pereval.portbuddy.tech`); список — `cert_domains(doc)` в `generate.py` (попадает в `cluster-nodes.json`, `pro-nodes.json`, `services.json.meta`). Выпускается на CP вручную (`web/deploy/issue-cert.sh`, DNS-01), nginx-контейнер публикует копию в `/etc/letsencrypt/pereval` (root:10001, ключ 0640), ноды с ролями `free_primary`/`pro_dns` забирают её через `GET /api/internal/v1/node/cert` скриптом `src/cert_sync.py` (systemd-таймер раз в час, ETag = sha256 fullchain, проверка пары/срока/имён, атомарная запись, `nginx reload` + `SIGHUP pro_dns`). certbot на нодах не используется; `jobs/certwatch` напоминает о продлении за 25/14/7/3 дня и ругается, если хост отдаёт не тот сертификат, что лежит на CP.
+6. **Общий TLS-сертификат сайта, Free и Pro**: lineage `pereval.top` с SAN `pereval.top`, `*.pereval.top`, `*.pro.pereval.top` и устаревшими Free-именами вне зоны сайта (`pereval.portbuddy.tech`); список — `cert_domains(doc)` в `generate.py` (попадает в `cluster-nodes.json`, `pro-nodes.json`, `services.json.meta`). Выпускается на CP вручную (`web/deploy/issue-cert.sh`, DNS-01), nginx-контейнер публикует копию в `/etc/letsencrypt/pereval` (root:10001, ключ 0640), ноды с ролями `free_primary`/`pro_dns` забирают её через `GET /api/internal/v1/node/cert` скриптом `src/cert_sync.py` (systemd-таймер раз в час, ETag = sha256 fullchain, проверка пары/срока/имён, атомарная запись, `nginx reload` + `SIGHUP pro_dns`). certbot на нодах не используется; `jobs/certwatch` напоминает о продлении за 25/14/7/3 дня и ругается, если хост отдаёт не тот сертификат, что лежит на CP.
 
 ---
 
-## 3. Структура репозитория
+## 3. Карта проекта и Dedicated
 
-```
-services.yaml          ЕДИНЫЙ ИСТОЧНИК: meta, free, nodes (пулы, воркеры), dnsmasq_options, categories, disabled, passthrough, pro
-deploy.sh              деплой DNS/прокси-нод по SSH: роли primary | worker | pro-dns | pro-worker, --all, --pro, --dry-run
-src/
-  generate.py          сборка build/ из services.yaml и templates/, экспорт web/src/generated/services.json, --check
-  poolrouting.py       пулы: rendezvous-хэш, квоты, fallback-цепочки, рендер nginx-workers по пулам (stdlib)
-  dnscommon.py         общий DNS/HTTP-код: wire-парсер, UdpDnsPool, DnsCache, HTTP/1.1 сервер/клиент, hash_ip (stdlib)
-  healthcheck.py       библиотека проб воркеров (TLS ClientHello + /healthz, atomic_write_text) для pro_dns.py (/usr/local/lib/pereval/)
-  stats_collector.py   телеметрия nginx-логов → node-stats.json / stats.json (pereval-stats.service)
-  pro_dns.py           единый DNS-демон (--tier free → pereval-free-dns.service; --tier pro → pereval-pro-dns.service): UDP/TCP :53, DoT :853, DoH за nginx, healthcheck и nginx-failover
-  pro_node_agent.py    Pro-воркер: nftables set pro_clients ← ACL из CP, extra-домены Dedicated (pereval-pro-agent.service)
-  supercell_proxy.py   Pro-воркер: прозрачный TCP-релей игр Supercell на :9339 по ClientHello 10100 (pereval-supercell.service)
-  cert_sync.py         Free primary / pro-dns: единый сертификат с CP → /…/ssl, reload nginx, HUP pereval-free-dns / pereval-pro-dns (pereval-cert-sync.timer)
-  update_hosts.py      клиентская утилита /etc/hosts (macOS/Linux)
-templates/
-  dnsmasq/cache-dnsmasq.conf     → build/cache-dnsmasq.conf (локальный кеш на 127.0.0.1:53 для nginx на Free-узлах и Pro-воркерах)
-  nginx/nginx.conf               → build/nginx.conf (Free Primary/worker; оба DNS-имени, 301 страниц на сайт)
-  nginx/nginx-*-allow.map        → build/nginx-*-allow.map (Free) и build/pro-nginx-*-allow.map (Free+Pro)
-  nginx/nginx-workers-*.conf     → build/nginx-workers-*.conf (upstream на пул + map домен→пул)
-  nginx/pro-dns-nginx.conf       → build/pro-dns-nginx.conf
-  nginx/pro-worker-nginx.conf    → build/pro-worker-nginx.conf
-tests/                 unittest: poolrouting/healthcheck, dnscommon, pro_dns, pro_node_agent, cert_sync (python3 -m unittest discover -s tests)
-web/                   control plane (Next.js 16, React 19, TypeScript, Tailwind v4, Drizzle + Postgres, Auth.js v5)
-  src/app/             страницы (/, /pro, /dedicated, /services/*, /setup/*, /stats, /terms, /privacy, /account/*), API (/api/*), /nic/update, /dns.mobileconfig
-  src/content/         контент сайта и pSEO-посадочных страниц сервисов/устройств (pseo-services.ts, pseo-devices.tsx, faq.ts, site.ts)
-  src/lib/             env, db (schema, client), auth, billing, lava, lava-webhook, policy, acl, account, ddns, leads, mail, ...
-  src/jobs/            фоновый процесс (outbox, acl-expire, ddns, nodewatch, reconcile, certwatch, supercellwatch, digest, retention)
-  src/generated/services.json   каталог из services.yaml (gitignored, генерируется generate.py)
-  scripts/             admin.ts (CLI), migrate.ts, lava-mock-webhook.ts
-  deploy/              nginx (entrypoint публикует копию сертификата), issue-cert.sh (DNS-01 вручную), backup, docker-entrypoint, .env.example ; compose.yaml ; Dockerfile
-build/                 выход generate.py (gitignored)
-.github/workflows/     deploy.yml (ноды), web.yml (сайт: lint/test/build → GHCR → compose на pereval.top), release.yml
-```
+Каталог и топология — `services.yaml`, сборка — `src/generate.py`, конфигурации — `templates/`. Демоны и тесты — `src/` и `tests/`. В `web/src/` находятся маршруты Next.js (`app/`), контент (`content/`), серверная логика (`lib/`) и фоновые задачи (`jobs/`). CI — `.github/workflows/{deploy,web,release}.yml`.
 
-Старые статические страницы (`templates/web/*`) удалены: лендинг и профили Apple теперь отдаёт `web/`.
+### Dedicated
+
+- Параметры тарифа и разрешённые страны задаёт `dedicated` в YAML. Для «Семьи» доступны 10 профилей, IP/DDNS и свои сервисы в `/account/dedicated`. Украина выключена. Генератор разделяет публичный каталог и внутренние ID дата-центров (`dedicated-locations.json`).
+- `family-billing.ts` проверяет подписку Lava.top MONTHLY ($14 или 1 190 ₽), доступность страны, баланс, лимит и публикацию обоих списков. Продажи и исполнение управляются отдельно через `DEDICATED_SALES` и `DEDICATED_AUTOMATION`. Изменения GitHub Secrets применяются при деплое.
+- `web/src/jobs/dedicated.ts` и `web/src/lib/netgrid.ts` заказывают Starter с Ubuntu 24.04 и автопродлением (€2,98 сразу за месяц без возврата). Имя `pv-xxxxxxxx-xxxxxxxx` кодирует владельца и экземпляр. Сохранять его до заказа. При неопределённом результате сверять инвентарь, не повторять платный запрос. Старые имена сохраняются. После окончания доступа VPS остаётся оператору и продолжает оплачиваться.
+- `dedicated-install.ts` устанавливает SSH-ключ и отключает вход по паролю. `dedicated-cert.ts` выпускает индивидуальный сертификат через Cloudflare DNS-01 и Let's Encrypt для имён в pereval.cc. Не передавать общий ключ CP на Dedicated. Для синхронизации менять вместе `src/dedicated_config.py` и `web/src/lib/dedicated-config.ts`.
+- `jobs/domain-feeds.ts` ежедневно обновляет `rkn` из Antifilter (неофициальная выгрузка) и `mininform` из DOC Мининформа через antiword (частичное покрытие). Ошибки и резкие изменения сохраняют действующую версию. Проверка, история и откат — `/admin/domains`. Постоянные дополнения вносить в `manual`. Публикация через `domain-registry.ts` пересчитывает ограничения и уведомляет ноды.
+- После генерации каталога выполнить `python3 src/build_dedicated.py` и `cp build/dedicated.tar.gz web/src/generated/` перед сборкой образа. Инструкции по запуску, ключам и восстановлению — `web/deploy/dedicated.md`. Для интеграционных тестов указать `DEDICATED_TEST_DATABASE_URL` и `BLOCKLIST_TEST_DATABASE_URL` на отдельную тестовую БД с миграциями.
 
 ---
 
@@ -110,7 +64,7 @@ build/                 выход generate.py (gitignored)
 Ошибки: невалидные домены/IP, дубли доменов (включая между Free и Pro), пересечения с `passthrough`, неизвестный пул у категории/сервиса/воркера, пул без воркеров, цикл `fallback`, дубль `id` категории, `pro` без `domain/dns_ip/workers`. Предупреждения: IP-подобные домены, пустые категории, адреса-заглушки.
 
 ### 4.3. Выходы
-`build/`: `cache-dnsmasq.conf`, `nginx.conf`, `nginx-sni-allow.map`, `nginx-host-allow.map`, `nginx-workers-stream.conf`, `nginx-workers-http.conf`, `service-map.json` (домен → service/category/category_id/tier/pool), `cluster-nodes.json` (+ `free_domains`, `site_origin`, `cert_domains`, `pools`), `free-policy-map.json`, `pro-dns-nginx.conf`, `pro-worker-nginx.conf`, `pro-nginx-sni-allow.map`, `pro-nginx-host-allow.map`, `pro-policy-map.json`, `pro-nodes.json`, `pro-service-map.json`, опционально `nginx-*-allow.<pool>.map` для пулов со `strict_allowlist`. Плюс `web/src/generated/services.json`.
+Генератор пишет конфигурации nginx и dnsmasq, карты политик, узлов и сервисов в `build/`, данные сайта в `web/src/generated/`.
 
 ```bash
 python3 src/generate.py services.yaml 153.80.200.170 --check   # данные и шаблоны
@@ -118,7 +72,7 @@ python3 src/generate.py services.yaml 153.80.200.170           # полная с
 python3 -m unittest discover -s tests
 ```
 
-Плейсхолдеры шаблонов: `{{name}} {{ip}} {{origin}} {{site_domain}} {{check_domain}} {{domain}} {{free_domain}} {{free_domains}} {{free_server_names}} {{free_sni_targets}} {{certbot_domains}} {{cert_domains}} {{pro_domain}} {{pro_dns_ip}} {{cp_ip}} {{date}} {{source}} {{total}} {{category_count}} {{service_count}} {{sni_entries}} {{host_entries}} {{workers_stream_body}} {{workers_http_body}}`; для Pro-шаблонов дополнительно `{{pro_worker_ips}} {{pro_worker_ips_nft}} {{trusted_probe_ips_nft}}`. Новый плейсхолдер → добавить в `build_values()` / `pro_values()`.
+Плейсхолдеры шаблонов задаются в `build_values()` и `pro_values()`.
 
 ---
 
@@ -143,13 +97,13 @@ python3 -m unittest discover -s tests
 - **Стек**: Next.js 16 App Router (`output: standalone`), React 19, TypeScript, Tailwind v4 (`@tailwindcss/turbopack`), Drizzle ORM + postgres.js, Auth.js v5 (`next-auth@beta`, Google + Nodemailer magic-link, database-сессии), zod, nodemailer, recharts, vitest. Node 22, pnpm 12.
 - **Данные**: схема в `src/lib/db/schema.ts` (таблицы Auth.js + `users_meta`, `subscriptions` (чистый `period_end`, grace только при `past_due`), `invoices`, `webhook_events` (дедуп по sha256 тела), `access_tokens` (ротация с перекрытием 48 ч), `bound_ips` (`static | ddns_host | ddns_push`), `ddns_keys`, `user_policy`, `settings`, `token_activity`, `acl_dynamic`, `nodes`, `mail_outbox`, `leads`, `audit_log`). Миграции: `pnpm db:generate` → `src/lib/db/migrations`, применяются при старте контейнера (`scripts/migrate.ts`).
 - **Биллинг** (`src/lib/billing.ts`, `lava.ts`, `lava-webhook.ts`): `POST /api/billing/checkout` → `POST /api/v2/invoice` lava.top (RUB→BANK131, USD→`LAVA_USD_METHOD`), return-URL `/account/pay?ref=`; вебхук `POST /api/billing/lava/webhook` (`X-Api-Key` = `LAVA_WEBHOOK_KEY`, IP allowlist `158.160.60.174` в режиме `log|enforce`), события `payment.success|failed`, `subscription.recurring.payment.success|failed`, `subscription.cancelled`, envelope `refund.success|chargeback.initiated`; письмо админу на каждое. Сверка `GET /api/v1/invoices/{id}` (jobs каждые 6 ч), отмена `DELETE /api/v1/subscriptions`. `LAVA_MOCK=1` — локальная эмуляция (`scripts/lava-mock-webhook.ts`, `POST /api/billing/mock/pay`).
-- **Политика/ACL для нод** (`policy.ts`, `acl.ts`, `bus.ts`): версии в `settings`, уведомления Postgres `LISTEN/NOTIFY`; `GET /api/internal/v1/policy?version&wait=25`, `GET /api/internal/v1/node/acl?version&wait=25` (long-poll, 304 без изменений), `GET /api/internal/v1/node/config`, `POST /api/internal/v1/dns/activity`, `GET /api/internal/v1/node/cert` (единый сертификат с ключом — только для `kind ∈ {free_primary, pro_dns, dedicated}`, ETag/304; читает `CERT_DIR`, самоподписанный не отдаёт → 404; `src/lib/cert.ts`). Аутентификация нод — `Authorization: Bearer <secret>` (`nodes.secret_hash`), секрет выдаёт `pnpm admin node add <name> <kind> [ip]` (`kind`: `free_primary | pro_dns | pro_worker | dedicated`).
+- **Политика/ACL для нод** (`policy.ts`, `acl.ts`, `bus.ts`): версии в `settings`, уведомления Postgres `LISTEN/NOTIFY`; `GET /api/internal/v1/policy?version&wait=25`, `GET /api/internal/v1/node/acl?version&wait=25` (long-poll, 304 без изменений), `GET /api/internal/v1/node/config`, `POST /api/internal/v1/dns/activity`, `GET /api/internal/v1/node/cert` (общий сертификат для free_primary и pro_dns, индивидуальный для dedicated, ETag/304; читает `CERT_DIR`, самоподписанный не отдаёт → 404; `src/lib/cert.ts`). Аутентификация нод — `Authorization: Bearer <secret>` (`nodes.secret_hash`), секрет выдаёт `pnpm admin node add <name> <kind> [ip]` (`kind`: `free_primary | pro_dns | pro_worker | dedicated`).
 - **Кабинет** (`/account`, `src/lib/account.ts`): статус подписки, персональные адреса, профиль Apple (`/api/account/dns.mobileconfig`, DoH), привязка IP/DDNS (`/api/account/ips`, DynDNS2 push `GET /nic/update` с Basic-auth email + DDNS-ключ), категории, ротация токена, отмена/продление.
 - **Почта**: outbox в Postgres (`mail_outbox`), отправка из `jobs` с ретраями; шаблоны в `mail-templates.ts`.
-- **Админ-панель** (`/admin`, `src/lib/admin.ts`, `admin-auth.ts`, `admin-actions.ts`, `src/app/admin/*`, `src/components/admin/*`): доступ — залогиненный пользователь с email из `ADMIN_EMAILS` (через запятую; `ADMIN_EMAIL` входит всегда), иначе 404; аноним → `/account/login`. Разделы: обзор (проблемы: ноды без связи >10 мин, сертификат, недоставленная почта, ошибки вебхуков; KPI пользователей/подписок/DNS/денег за 30 дн.), пользователи (поиск, фильтр по статусу; карточка: подписки, счета, токен и DoH/DoT, IP/DDNS, активность, вебхуки, журнал; действия: выдать/продлить доступ, отключить, ссылка входа, перевыпуск токена, удалить IP), биллинг (lava.top, подписки, счета, вебхуки с переигрыванием, сверка, обновление цен), инфраструктура (ноды: добавить/выключить/удалить, разослать policy/ACL, снапшоты JSON; единый сертификат по хостам; окружение CP), почта (outbox: повтор/удаление/тест), заявки, журнал. Мутации — только `POST /api/admin/action` (zod discriminated union, `assertSameOrigin` + `requireAdmin`), всё пишется в `audit_log` (`details.admin`, `details.targetUserId`). `scripts/admin.ts` использует те же функции `lib/admin.ts` (без импорта next). Клиентские компоненты не импортируют `lib/admin.ts` (тянет Postgres) — константы в `admin-constants.ts`.
+- **Админка** (`/admin`, `lib/admin*.ts`, `components/admin/`): аноним → `/account/login`, вне ADMIN_EMAILS и ADMIN_EMAIL → 404. Действия через `POST /api/admin/action` (zod, assertSameOrigin, requireAdmin), аудит в audit_log. CLI `pnpm admin` использует lib/admin.ts без Next.js. Клиентские компоненты импортируют только admin-constants.ts вместо серверного admin.ts.
 - **Jobs** (`src/jobs/index.ts`): outbox 15 с, acl-expire 30 с, ddns 60 с, nodewatch 60 с, reconcile 6 ч, certwatch 12 ч (эталон — сертификат в `CERT_DIR`, иначе TLS сайта; напоминания за 25/14/7/3 дня с командой `./deploy/issue-cert.sh` и списком TXT-записей; алерт, если `pereval.top` / `free.pereval.top` / legacy / `pro.pereval.top` отдают другой отпечаток спустя 6 ч после выпуска), supercellwatch 12 ч (проверка рукопожатий `ClientHello 10100` к апстримам Supercell `:9339`, уведомление админа при смене версий, коллизиях или недоступности), digest ежедневно 08:00 МСК, retention сутки. `pnpm admin cert status|names`, `pnpm admin supercell status|check`.
 - **Безопасность**: реальный IP только из `X-Real-IP` от nginx compose; CSRF — проверка `Origin`; rate-limit в nginx (`limit_req`) и в приложении; кабинет, админка и API `noindex`.
-- **Команды**: `pnpm dev | build | typecheck | lint | test | db:generate | admin <cmd> | lava:mock`. CLI `pnpm admin` дублирует действия веб-панели `/admin` (см. выше). Docker: `web/Dockerfile` (стадии deps → build → runner, пользователь `app` uid/gid 10001; `dist/*.mjs` для jobs/admin/migrate), `web/compose.yaml` (nginx, app, jobs, postgres, backup; `certbot` — только профиль `tools` для `deploy/issue-cert.sh`; логи контейнеров `json-file` 10m×5 с `compress=true`, дампы БД `BACKUP_KEEP_DAYS=14` / `BACKUP_MAX_FILES=20`). nginx-entrypoint (`deploy/nginx/entrypoint-extra.sh`): временный самоподписанный при отсутствии, публикация копии боевого сертификата в `/etc/letsencrypt/pereval` для app/jobs (volume `letsencrypt` смонтирован в них read-only) и `nginx -s reload` при смене — раз в 5 мин или `sh /docker-entrypoint.d/40-pereval-certs.sh publish`. Хостовое обслуживание CP (`deploy/setup-host-maintenance.sh`): лимит `journald` (200M / 14 дн.), дефолты логов в `/etc/docker/daemon.json`, `logrotate` (14 дн.) и ежедневный `pereval-cp-cleanup.timer` (логи, временные файлы, дампы, неиспользуемые Docker-образы). Деплой — `.github/workflows/web.yml` (образ в GHCR → SSH → `setup-host-maintenance.sh` → `docker compose pull && up -d` → `docker image prune -af` после healthcheck), секреты `CP_HOST`, `CP_SSH_USER`, `CP_SSH_KEY`; `.env` на сервере из `web/deploy/.env.example`.
+- **Сборка** — `web/Dockerfile`, `compose.yaml`, пользователь app (10001), бандлы jobs/admin/migrate в dist. Workflow web.yml проверяет код, публикует образ в GHCR и обновляет CP через SSH (CP_HOST, CP_SSH_USER, CP_SSH_KEY). Обслуживание хоста — deploy/setup-host-maintenance.sh. Дампы БД — 14 дней, до 20 файлов.
 
 ---
 

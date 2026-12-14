@@ -1,6 +1,6 @@
+import { renewableProIds } from "@/lib/family-billing";
 import {FamilyForm} from "@/components/dedicated/FamilyForm";
-import {family} from "@/lib/dedicated-access";
-import {env} from "@/lib/env";
+import { family, familySalesOpen } from "@/lib/dedicated-access";
 import {auth} from "@/lib/auth";
 import type { Metadata } from "next";
 import Link from "next/link";
@@ -9,7 +9,6 @@ import { Faq } from "@/components/Faq";
 import { MountainPassBackdrop } from "@/components/MountainPassBackdrop";
 import { MouseTrailCanvas } from "@/components/MouseTrailCanvas";
 import { Badge, Section } from "@/components/Section";
-import { LeadForm } from "@/components/dedicated/LeadForm";
 import { DEDICATED_FAQ } from "@/content/faq";
 import { SITE } from "@/content/site";
 import { pageOpenGraph } from "@/lib/metadata";
@@ -25,9 +24,9 @@ export const metadata: Metadata = {
 };
 
 export default async function DedicatedPage() {
-  const email=(await auth())?.user?.email;
-  const beta=env().DEDICATED_BETA_EMAILS.toLowerCase().split(",").map(v=>v.trim()).filter(Boolean);
-  const sales=family.enabled&&env().DEDICATED_SALES==="1"&&env().DEDICATED_SALES_LIMIT>0&&family.locations.length>0&&(!email||!beta.length||beta.includes(email.toLowerCase()));
+  const session = await auth();
+  const email = session?.user?.email;
+  const sales = familySalesOpen(email);
   const { name, counts } = SITE;
   return (
     <div>
@@ -60,7 +59,15 @@ export default async function DedicatedPage() {
           <p>Один сервер с выделенным IPv4, до {family.limits.max_profiles} профилей и {family.limits.max_bound_ips} привязок IP или DDNS. До {family.limits.max_custom_domains} доменов в {family.limits.max_custom_services} собственных сервисах.</p>
           <p>Проверяем домены по спискам Роскомнадзора, Мининформа Беларуси и внутренним ограничениям. Статус настройки доступен в кабинете. О готовности сообщим по почте.</p>
           <p>Автопродление можно отключить в кабинете. По окончании подписки удалите DNS-профиль с устройств.</p>
-        </div><div className="card">{sales?(email?<FamilyForm locations={family.locations}/>:<Link href="/account/login?product=dedicated" className="btn-primary">Войти для покупки</Link>):<><p>Покупка пока закрыта.</p><a className="btn-secondary" href="#waitlist">Оставить заявку</a></>}</div></div>
+        </div>
+          <div className="card">
+            {!sales ? <p>Подключение временно недоступно.</p> : email ? (
+              <FamilyForm locations={family.locations} canCancelPro={!!session?.user?.id && (await renewableProIds(session.user.id)).length > 0} />
+            ) : (
+              <Link href="/account/login?product=dedicated" className="btn-primary">Войти для покупки</Link>
+            )}
+          </div>
+        </div>
       </Section>
       <Section id="scenarios" eyebrow="Сценарии" title="Два главных сценария использования">
         <div className="grid gap-4 md:grid-cols-2">
@@ -130,10 +137,6 @@ export default async function DedicatedPage() {
             <strong>Полная приватность на уровне архитектуры.</strong> Даже на выделенном управляемом сервере используется прозрачный TLS SNI-маршрутизатор без расшифровки трафика (без установки корневых CA-сертификатов). Все соединения вашей семьи или сотрудников с OpenAI, Anthropic, Spotify, Notion, Miro или банками остаются зашифрованными от устройства до конечного сервиса.
           </p>
         </div>
-      </Section>
-
-      <Section id="waitlist" eyebrow="Заявка" title={`Оставьте заявку на ${name} Dedicated`} lead="Расскажите, для какой задачи нужен выделенный сервер (семья и роутер или команда) и какие сервисы важны в первую очередь. Для команд доступ пока только по заявке.">
-        <LeadForm name={name} />
       </Section>
 
       <Faq items={DEDICATED_FAQ} title={`Частые вопросы о ${name} Dedicated`} />
