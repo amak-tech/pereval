@@ -839,6 +839,11 @@ categories:
           - support.obdeleven.com
           - forum.obdeleven.com
           - voltasit.com
+      - name: KnowBe4
+        slug: knowbe4
+        note: "Платформа обучения информационной безопасности и симуляции фишинга KnowBe4 ограничивает доступ к сайту, личному кабинету и учебным материалам с IP-адресов РФ и РБ."
+        domains:
+          - knowbe4.com
 disabled:
   - name: Общая инфраструктура Google и Firebase
     note: >-

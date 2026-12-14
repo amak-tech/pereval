@@ -440,6 +440,16 @@ const OVERRIDES: Record<string, ServiceOverride> = {
     recommendedDevices: ["android", "iphone", "keenetic", "windows-11", "macos"],
     priority: 0.8,
   },
+  knowbe4: {
+    shortName: "KnowBe4",
+    title: `KnowBe4 (knowbe4.com) без VPN в России и Беларуси — Smart DNS ${SITE.name}`,
+    description: `Доступ к платформе обучения информационной безопасности KnowBe4 (knowbe4.com) и учебному порталу из России и Беларуси без VPN через бесплатный Smart DNS ${SITE.name}.`,
+    h1: "Как открыть платформу KnowBe4 (knowbe4.com) без VPN в РФ и РБ",
+    errorBadge: "Региональный блок РФ и РБ",
+    lead: "Корпоративная платформа обучения информационной безопасности и симуляции фишинга KnowBe4 (knowbe4.com) ограничивает доступ к сайту, личному кабинету и учебным курсам при подключении с российских и белорусских IP-адресов. Бесплатный Smart DNS направляет домены KnowBe4 через зарубежный узел без включения системного VPN и разрыва корпоративной сети.",
+    recommendedDevices: ["windows-11", "macos", "browsers", "corporate-vpn", "linux"],
+    priority: 0.74,
+  },
   notion: {
     shortName: "Notion",
     title: `Как открыть Notion в России без VPN в 2026 году (ошибка 403) — ${SITE.name} Pro`,
