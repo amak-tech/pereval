@@ -1,3 +1,4 @@
+import { familyPayment } from "./family-billing";
 import { and, desc, eq, gt, inArray, lt } from "drizzle-orm";
 import { db, schema } from "@/lib/db/client";
 import { env, isMock } from "@/lib/env";
@@ -62,7 +63,7 @@ export async function getPlans(force = false): Promise<Plans> {
     for (const p of products.items) {
       for (const offer of p.offers ?? []) {
         const isProProduct = !e.LAVA_PRODUCT_ID_PRO || p.id === e.LAVA_PRODUCT_ID_PRO || (p.offers ?? []).some((o) => o.id === e.LAVA_OFFER_ID_PRO);
-        const isProOffer = isProProduct && (!e.LAVA_OFFER_ID_PRO || offer.id === e.LAVA_OFFER_ID_PRO);
+        const isProOffer = offer.id !== e.LAVA_OFFER_ID_DEDICATED && isProProduct && (!e.LAVA_OFFER_ID_PRO || offer.id === e.LAVA_OFFER_ID_PRO);
         const isExtraOffer = Boolean(e.LAVA_OFFER_ID_EXTRA_IP && offer.id === e.LAVA_OFFER_ID_EXTRA_IP);
         const isTopupOffer = Boolean(e.LAVA_OFFER_ID_PRO_TOPUP && offer.id === e.LAVA_OFFER_ID_PRO_TOPUP);
         const isExtraTopupOffer = Boolean(e.LAVA_OFFER_ID_EXTRA_IP_TOPUP && offer.id === e.LAVA_OFFER_ID_EXTRA_IP_TOPUP);
@@ -337,6 +338,8 @@ export async function handleFirstPayment(d: lava.WebhookFlat): Promise<void> {
   const e = env();
   const paidAt = eventTime(d);
   const [invoice] = await db().select().from(schema.invoices).where(eq(schema.invoices.id, d.contractId)).limit(1);
+  if(invoice?.kind==="dedicated_family")return familyPayment(d);
+  if(!invoice&&e.LAVA_PRODUCT_ID_DEDICATED&&d.product?.id===e.LAVA_PRODUCT_ID_DEDICATED)throw Error("Нет заказа Dedicated");
   if (invoice?.status === "completed") {
     if (invoice.kind === "topup" || invoice.kind === "extra_ip_topup" || (await findSubscriptionByParent(d.contractId))) {
       // повтор уже обработанного события (lava.top ретраит, или пришло и по вебхуку, и по сверке)
@@ -551,6 +554,7 @@ export async function handleRenewalSuccess(d: lava.WebhookFlat): Promise<void> {
     await handleFirstPayment({ ...d, contractId: parent, parentContractId: null });
     return;
   }
+  if(sub.plan==="dedicated_family")return familyPayment(d,parent);
   const periodEnd = renewedPeriodEnd(sub.periodEnd, paidAt, sub.periodicity);
   const before = sub.status;
   await db()
@@ -565,7 +569,7 @@ export async function handleRenewalSuccess(d: lava.WebhookFlat): Promise<void> {
     const tpl = renewedMail(accessUntil("active", periodEnd, e.GRACE_DAYS));
     await enqueueMail({ to: user.email, subject: tpl.subject, text: tpl.text, html: tpl.html });
   }
-  const planLabel = sub.plan === "extra_ip" ? "доп. IP / extra_ip" : "Pro";
+  const planLabel = sub.plan==="dedicated_family"?"Dedicated Семья":sub.plan === "extra_ip" ? "доп. IP / extra_ip" : "Pro";
   await adminPayment(d, true, `Продление (${planLabel})`, before, "active");
 }
 
@@ -578,6 +582,11 @@ export async function handleRenewalFailed(d: lava.WebhookFlat): Promise<void> {
     return;
   }
   const before = sub.status;
+  if(sub.plan==="dedicated_family"){
+    const [user]=await db().select().from(schema.users).where(eq(schema.users.id,sub.userId));
+    if(user)await enqueueMail({to:user.email,subject:"Dedicated · продление не прошло",text:"Проверьте способ оплаты в lava.top. Доступ сохранится до конца оплаченного периода."});
+    return;
+  }
   if (sub.status === "active") {
     await db().update(schema.subscriptions).set({ status: "past_due", lastEventAt: eventTime(d), updatedAt: new Date() }).where(eq(schema.subscriptions.id, sub.id));
     await bumpPolicyVersion("renewal.failed");
@@ -593,8 +602,8 @@ export async function handleRenewalFailed(d: lava.WebhookFlat): Promise<void> {
 
 export async function handlePaymentFailed(d: lava.WebhookFlat): Promise<void> {
   const [invoice] = await db().select().from(schema.invoices).where(eq(schema.invoices.id, d.contractId)).limit(1);
-  if (invoice) {
-    await db().update(schema.invoices).set({ status: "failed", raw: d as object, updatedAt: new Date() }).where(eq(schema.invoices.id, invoice.id));
+  if (invoice && !invoice.subscriptionId && invoice.status!=="completed") {
+    await db().update(schema.invoices).set({ status: "failed", raw: invoice.kind==="dedicated_family"?invoice.raw:d as object, updatedAt: new Date() }).where(eq(schema.invoices.id, invoice.id));
   }
   await adminPayment(d, false, "Неудачная оплата", null, null);
 }
@@ -620,7 +629,7 @@ export async function handleCancelled(d: lava.WebhookFlat): Promise<void> {
       await enqueueMail({ to: user.email, subject: tpl.subject, text: tpl.text, html: tpl.html });
     }
   }
-  const planLabel = sub.plan === "extra_ip" ? "доп. IP / extra_ip" : "Pro";
+  const planLabel = sub.plan==="dedicated_family"?"Dedicated Семья":sub.plan === "extra_ip" ? "доп. IP / extra_ip" : "Pro";
   await adminPayment(d, true, `Отмена подписки (${planLabel})`, before, "cancelled", `plan=${sub.plan}`);
 }
 
@@ -630,13 +639,26 @@ export async function handleRefundOrChargeback(ev: lava.WebhookEnvelope): Promis
   const amount = String(data["amount"] ?? "?");
   const currency = String(data["currency"] ?? "");
   let affected: string | null = null;
-  if (email) {
+  const contract=String(data["contract_id"]??data["invoice_id"]??"");
+  const [match]=await db().select().from(schema.invoices).where(eq(schema.invoices.id,contract));
+  const [target]=match?.subscriptionId?await db().select().from(schema.subscriptions).where(eq(schema.subscriptions.id,match.subscriptionId)):[];
+  if(target?.plan==="dedicated_family"){
+    await db().transaction(async tx=>{
+      await tx.update(schema.invoices).set({status:"refunded"}).where(eq(schema.invoices.id,contract));
+      await tx.update(schema.subscriptions).set({status:"expired",periodEnd:new Date()}).where(eq(schema.subscriptions.id,target.id));
+    });
+    affected=target.id;
+  }else if (email && match?.kind!=="dedicated_family") {
     const [user] = await db().select().from(schema.users).where(eq(schema.users.email, email)).limit(1);
     if (user) {
+      if(!target&&(await db().select().from(schema.subscriptions).where(and(eq(schema.subscriptions.userId,user.id),eq(schema.subscriptions.plan,"dedicated_family")))).length){
+        await enqueueAdminMail("Нужна сверка возврата",ev.event_id);
+        return;
+      }
       const subs = await db()
         .select()
         .from(schema.subscriptions)
-        .where(and(eq(schema.subscriptions.userId, user.id), inArray(schema.subscriptions.status, ["active", "past_due", "cancelled"])));
+        .where(and(eq(schema.subscriptions.userId, user.id), inArray(schema.subscriptions.plan, ["pro", "extra_ip"]), inArray(schema.subscriptions.status, ["active", "past_due", "cancelled"])));
       for (const s of subs) {
         await db().update(schema.subscriptions).set({ status: "expired", lastEventAt: new Date(), updatedAt: new Date() }).where(eq(schema.subscriptions.id, s.id));
         affected = s.id;
@@ -705,12 +727,12 @@ export async function ensureAccessToken(userId: string): Promise<string> {
 
 const onDemandChecks = new Map<string, number>();
 
-export async function invoiceStatusByRef(ref: string): Promise<{ status: string; paid: boolean; invoiceId: string | null }> {
+export async function invoiceStatusByRef(ref: string): Promise<{ status: string; paid: boolean; dedicated:boolean; invoiceId: string | null }> {
   const [inv] = await db().select().from(schema.invoices).where(eq(schema.invoices.ref, ref)).limit(1);
   if (!inv) throw new HttpError(404, "Инвойс не найден.", "not_found");
   let status = inv.status;
   const paidStatuses = new Set(["completed", "subscription-active"]);
-  if (!paidStatuses.has(status) && status !== "failed" && Date.now() - inv.createdAt.getTime() > 10_000) {
+  if (!paidStatuses.has(status) && status !== "failed" && status!=="refunded" && Date.now() - inv.createdAt.getTime() > 10_000) {
     const last = onDemandChecks.get(inv.id) ?? 0;
     if (Date.now() - last > 10_000) {
       onDemandChecks.set(inv.id, Date.now());
@@ -728,7 +750,7 @@ export async function invoiceStatusByRef(ref: string): Promise<{ status: string;
             status: details.status,
             timestamp: details.datetime ?? new Date().toISOString(),
             product: {
-              id: (inv.kind === "extra_ip" ? env().LAVA_PRODUCT_ID_EXTRA_IP : env().LAVA_PRODUCT_ID_PRO) || undefined,
+              id: (inv.kind==="dedicated_family"?env().LAVA_PRODUCT_ID_DEDICATED:inv.kind === "extra_ip" ? env().LAVA_PRODUCT_ID_EXTRA_IP : env().LAVA_PRODUCT_ID_PRO) || undefined,
               title: details.product?.name,
             },
           });
@@ -742,7 +764,7 @@ export async function invoiceStatusByRef(ref: string): Promise<{ status: string;
       }
     }
   }
-  return { status, paid: paidStatuses.has(status), invoiceId: inv.id };
+  return { status, dedicated:inv.kind==="dedicated_family", paid: paidStatuses.has(status), invoiceId: inv.id };
 }
 
 // ---------------------------------------------------------------- действия пользователя
@@ -754,7 +776,7 @@ export async function cancelUserSubscription(userId: string, email: string, subs
     .where(
       subscriptionId
         ? and(eq(schema.subscriptions.id, subscriptionId), eq(schema.subscriptions.userId, userId), inArray(schema.subscriptions.status, ["active", "past_due"]))
-        : and(eq(schema.subscriptions.userId, userId), inArray(schema.subscriptions.status, ["active", "past_due"])),
+        : and(eq(schema.subscriptions.userId, userId), eq(schema.subscriptions.plan,"pro"), inArray(schema.subscriptions.status, ["active", "past_due"])),
     );
   const sub = subs.sort((a, b) => (a.plan === "pro" ? -1 : 1) - (b.plan === "pro" ? -1 : 1))[0];
   if (!sub || !sub.parentContractId) throw new HttpError(409, "Активной подписки нет.", "no_subscription");
@@ -769,7 +791,7 @@ export async function cancelUserSubscription(userId: string, email: string, subs
     const tpl = cancelledMail(accessUntil("cancelled", sub.periodEnd, env().GRACE_DAYS));
     await enqueueMail({ to: email, subject: tpl.subject, text: tpl.text, html: tpl.html });
   }
-  const planLabel = sub.plan === "extra_ip" ? "доп. IP / extra_ip" : "Pro";
+  const planLabel = sub.plan==="dedicated_family"?"Dedicated Семья":sub.plan === "extra_ip" ? "доп. IP / extra_ip" : "Pro";
   const t = adminPaymentMail({
     ok: true,
     title: `Отмена из кабинета (${planLabel})`,
@@ -798,6 +820,7 @@ export async function reconcileSubscriptions(now: Date = new Date()): Promise<{ 
     .from(schema.subscriptions)
     .where(and(inArray(schema.subscriptions.status, ["active", "past_due", "cancelled"]), lt(schema.subscriptions.periodEnd, soon)));
   for (const sub of candidates) {
+    if(sub.plan==="dedicated_family")continue;
     let status: SubscriptionStatus = sub.status;
     let periodEnd = sub.periodEnd;
     if (sub.parentContractId && (status === "active" || status === "past_due")) {
@@ -839,6 +862,7 @@ export async function reconcileSubscriptions(now: Date = new Date()): Promise<{ 
     .from(schema.subscriptions)
     .where(and(eq(schema.subscriptions.status, "cancelled"), gt(schema.subscriptions.periodEnd, remindFrom), lt(schema.subscriptions.periodEnd, remindTo)));
   for (const sub of cancelled) {
+    if(sub.plan==="dedicated_family")continue;
     const key = `reminded:${sub.id}`;
     if (await getSetting(key)) continue;
     const [user] = await db().select().from(schema.users).where(eq(schema.users.id, sub.userId)).limit(1);

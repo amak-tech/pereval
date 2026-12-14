@@ -1,0 +1,9 @@
+[Unit]
+Description=Pereval Dedicated game relay (loopback)
+After=network-online.target
+[Service]
+DynamicUser=true
+StateDirectory=pereval-dedicated-games
+ExecStart=/usr/bin/python3 -B /opt/pereval-dedicated/supercell_proxy.py --listen-host 127.0.0.1 --port 19339 --state-file /var/lib/pereval-dedicated-games/signatures.json
+Restart=on-failure
+RestartSec=5

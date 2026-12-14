@@ -10,7 +10,7 @@ import { magicLinkMail } from "@/lib/mail-templates";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-const schema = z.object({ email: emailSchema });
+const schema = z.object({ email: emailSchema, product: z.literal("dedicated").optional() });
 const SENT_PAGE = "/account/login/sent";
 const TTL_SECONDS = 15 * 60;
 
@@ -40,7 +40,7 @@ export async function POST(req: Request) {
     const allowed = cooldownLeft(key, 60_000) === 0 && allow(`magic-hour:${email}`, 6, 3_600_000) && allow(`magic-ip:${ip}`, 10, 900_000);
     if (allowed) {
       touch(key);
-      const url = await createLoginLink(email, TTL_SECONDS);
+      const url = await createLoginLink(email, TTL_SECONDS, parsed.data.product ? "/dedicated#family" : "/account");
       const tpl = magicLinkMail(url);
       await enqueueMail({ to: email, subject: tpl.subject, text: tpl.text, html: tpl.html });
     }

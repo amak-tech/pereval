@@ -265,6 +265,7 @@ class Doc:
         self.free = FreeConfig()
         self.nodes = NodesConfig()
         self.pro = ProConfig()
+        self.dedicated = None
         self.dnsmasq_options = []
         self.categories = []
         self.disabled = []
@@ -583,6 +584,7 @@ def parse(path):
 
     doc = Doc()
 
+    doc.dedicated = data.get("dedicated")
     meta = data.get("meta") or {}
     if not isinstance(meta, dict):
         raise ParseError("%s: meta должен быть словарём" % path)
@@ -840,6 +842,65 @@ def _validate_categories(categories, pools, label, errors, warnings, seen, seen_
     return ids
 
 
+DEDICATED_LIMITS = ("max_profiles", "max_bound_ips", "max_custom_services",
+                    "max_custom_domains", "max_exclusions", "qps_limit")
+
+
+def validate_dedicated(cfg):
+    if cfg is None:
+        return []
+    if not isinstance(cfg, dict) or type(cfg.get("enabled")) is not bool:
+        return ["dedicated.enabled: требуется true или false"]
+    errors = []
+    domain = cfg.get("domain", "")
+    if not isinstance(domain, str) or ((domain or cfg["enabled"]) and
+            (len(domain) > 220 or not DOMAIN_RE.fullmatch(domain) or domain.split(".")[-1].isdigit())):
+        errors.append("dedicated.domain: требуется домен")
+    plans = cfg.get("plans")
+    family = plans.get("family") if isinstance(plans, dict) else None
+    if not isinstance(family, dict):
+        return errors + ["dedicated.plans.family: требуется тариф"]
+    if family.get("provider") != "netgrid" or family.get("provider_plan") != "starter":
+        errors.append("dedicated: поддерживается NetGrid Starter")
+    for key in DEDICATED_LIMITS:
+        if type(family.get(key)) is not int or family[key] <= 0:
+            errors.append("dedicated.%s: требуется положительное целое" % key)
+    if type(family.get("supercell")) is not bool:
+        errors.append("dedicated.supercell: требуется true или false")
+    locations = cfg.get("locations", [])
+    if not isinstance(locations, list):
+        return errors + ["dedicated.locations: требуется список"]
+    seen = set()
+    active = recommended = 0
+    for loc in locations:
+        if not isinstance(loc, dict) or not all(isinstance(loc.get(k), str) for k in ("id", "country", "name")):
+            errors.append("dedicated.locations: нужны id, country и name")
+            continue
+        if (not re.fullmatch("[a-z][a-z0-9-]*", loc["id"]) or loc["id"] in seen
+                or not re.fullmatch("[A-Z]{2}", loc["country"]) or not loc["name"].strip()
+                or type(loc.get("dc_id")) is not int or loc["dc_id"] < 1
+                or type(loc.get("enabled")) is not bool or type(loc.get("recommended", False)) is not bool):
+            errors.append("dedicated.locations: ошибка или дубль %s" % loc["id"])
+            continue
+        seen.add(loc["id"])
+        if loc["enabled"]:
+            active += 1
+            recommended += loc.get("recommended", False)
+    if (cfg["enabled"] and not active) or recommended > 1:
+        errors.append("dedicated.locations: проверьте доступные и рекомендованные страны")
+    return errors
+
+
+def public_dedicated(cfg):
+    if not cfg:
+        return {"enabled": False, "locations": []}
+    family = cfg["plans"]["family"]
+    return {"enabled": cfg["enabled"], "plan": "dedicated_family", "domain": cfg.get("domain", ""),
+            "limits": {k: family[k] for k in DEDICATED_LIMITS + ("supercell",)},
+            "locations": [{k: loc.get(k, False) for k in ("id", "country", "name", "recommended")}
+                          for loc in cfg.get("locations", []) if cfg["enabled"] and loc["enabled"]]}
+
+
 def validate(doc, primary_ip=None):
     errors, warnings = [], []
 
@@ -910,6 +971,7 @@ def validate(doc, primary_ip=None):
         warnings.append("домен %s активен, но также перечислен в disabled «%s» — эта строка ни на что не влияет"
                         % (d, dis[d]))
 
+    errors.extend(validate_dedicated(doc.dedicated))
     return errors, warnings
 
 
@@ -1171,6 +1233,7 @@ def services_json(doc, primary_ip):
             ("pools", pools_dict(doc.nodes)),
             ("workers", [w.as_dict(idx, with_ssh=False) for idx, w in enumerate(doc.active_workers(primary_ip), 1)]),
         ])),
+        ("dedicated", public_dedicated(doc.dedicated)),
         ("pro", pro),
         ("categories", [cat_dict(c) for c in pub_all]),
         ("disabled", [OrderedDict([("name", g.name), ("note", g.note), ("domains", list(g.domains))])
@@ -1512,6 +1575,10 @@ def main(argv=None):
         print(("  записан %s (%s байт)" % (target, "{:,}".format(len(body)).replace(",", " "))))
     if services_path is not None:
         services_path.parent.mkdir(parents=True, exist_ok=True)
+        if not a.services_json:
+            services_path.with_name("disable-ssh-password.sh").write_bytes(Path(__file__).with_name("disable-ssh-password.sh").read_bytes())
+            internal = {loc["id"]: loc["dc_id"] for loc in (doc.dedicated or {}).get("locations", []) if loc["enabled"]}
+            services_path.with_name("dedicated-locations.json").write_text(json.dumps(internal), encoding="utf-8")
         if not services_path.is_file() or services_path.read_text(encoding="utf-8") != catalog:
             services_path.write_text(catalog, encoding="utf-8")
             print("  записан %s" % services_path)

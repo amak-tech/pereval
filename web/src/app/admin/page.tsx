@@ -1,3 +1,4 @@
+import {familyOverview} from "@/lib/family-admin";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { requireAdminPage } from "@/lib/admin-auth";
@@ -18,6 +19,9 @@ export default async function AdminOverviewPage() {
   const failedSupercell = (o.supercellwatch?.upstreams ?? []).filter((u) => !u.ok);
   const supercellCollisions = o.supercellwatch?.collisions ?? [];
   const problems: { text: string; href: string }[] = [];
+  const {provider,servers}=await familyOverview();
+  const issues=servers.filter(s=>s.operation==="needs_attention").length;
+  if(issues||provider&&(provider.level!=="ok"||provider.orphans.length||now.getTime()-provider.at>1800000))problems.push({text:"Dedicated · задач на проверку "+issues+" · NetGrid "+(provider?.level??"нет данных"),href:"/admin/dedicated"});
   if (staleNodes.length) problems.push({ text: `Ноды без связи >10 мин: ${staleNodes.map((n) => n.name).join(", ")}`, href: "/admin/infra" });
   if (blockedNodes.length)
     problems.push({

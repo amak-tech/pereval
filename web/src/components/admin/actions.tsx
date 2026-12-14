@@ -103,7 +103,7 @@ export function GrantForm({ userId }: { userId: string }) {
           <input type="number" min={1} max={3660} value={days} onChange={(e) => setDays(e.target.value)} className={`${input} w-24`} />
         </label>
         <button type="submit" className="btn-primary !px-3 !py-2 !text-xs sm:!py-1.5" disabled={a.busy}>
-          Выдать / продлить доступ
+          Выдать / продлить Pro
         </button>
         <span className="w-full text-xs text-mute sm:w-auto">30 дней = календарный месяц; срок добавляется к текущему, если он не истёк.</span>
       </div>
@@ -187,4 +187,27 @@ export function NodeMaxClientsForm({ defaultMaxClients }: { defaultMaxClients: n
       <Outcome result={a.result} error={a.error} />
     </form>
   );
+}
+
+export function DedicatedGrant({userId,locations}:{userId:string;locations:{id:string;name:string}[]}) {
+  const a=useAdminAction();
+  return <form className="grid gap-3" onSubmit={e=>{
+    e.preventDefault();
+    const form=new FormData(e.currentTarget);
+    const provision=form.has("provision");
+    if (provision && !window.confirm("Поставить создание платного VPS в очередь?")) return;
+    void a.run({action:"dedicated.grant",userId,days:Number(form.get("days")),location:String(form.get("location")??""),provision});
+  }}>
+    <div className="flex flex-wrap items-center gap-3">
+      <label>Дней <input className={input+" w-24"} name="days" type="number" min={1} max={3660} defaultValue={30} required/></label>
+      <select className={input} name="location" aria-label="Страна">
+        <option value="">Выбор страны в кабинете</option>
+        {locations.map(l=><option value={l.id} key={l.id}>{l.name}</option>)}
+      </select>
+      <button className="btn-primary !text-sm" disabled={a.busy}>Выдать / продлить Dedicated</button>
+    </div>
+    {locations.length ? <label><input type="checkbox" name="provision"/> Создать сервер сразу в выбранной стране</label>
+      : <small>Локации пока не настроены. Доступ откроется без заказа VPS.</small>}
+    <Outcome result={a.result} error={a.error}/>
+  </form>;
 }

@@ -37,6 +37,7 @@ GET /healthz на :80, гистерезис 2/2); все воркеры мерт
 """
 
 import argparse
+import hashlib
 import asyncio
 import json
 import os
@@ -690,7 +691,7 @@ class ProDnsServer:
         self.policy_map = policy_map
         self.policy = policy
         self.tier = (getattr(args, "tier", None) or policy_map.tier or "pro").strip().lower()
-        if self.tier == "free":
+        if self.tier in ("free", "dedicated"):
             args.no_cp = True
         self.pro_domain = (args.pro_domain or policy_map.domain or "").strip().rstrip(".").lower()
         self.probe_sni = policy_map.probe_sni or self.pro_domain
@@ -887,7 +888,17 @@ class ProDnsServer:
         tok = (token or "").strip().lower()
         if not TOKEN_RE.match(tok):
             return Identity("none", None, None, client_ip)
+        if self.tier == "dedicated":
+            digest = hashlib.sha256(("pereval-secret:" + tok).encode("ascii")).hexdigest()
+            return self.dedicated_identity(digest, client_ip)
         return Identity("token", tok, self.policy.tokens.get(tok), client_ip)
+
+    def dedicated_identity(self, digest, client_ip):
+        user = self.policy.tokens.get(digest)
+        if user and user["until"] is not None and user["until"] <= now_ts():
+            user = None
+        return Identity("token", digest, user, client_ip)
+
 
     def identify_ip(self, client_ip) -> Identity:
         if self.tier == "free":
@@ -931,6 +942,10 @@ class ProDnsServer:
         return action, detail
 
     def _decide(self, q: dnscommon.Question, ident: Identity, now: float = None):
+        if self.tier == "dedicated":
+            # Revalidate every query on persistent connections after a revoke or rotation.
+            ident = (self.dedicated_identity(ident.key, ident.client_ip) if ident.kind == "token"
+                     else self.identify_ip(ident.client_ip))
         if not ident.known:
             return D_REFUSED, "unknown", None
         mode = ident.mode
@@ -960,6 +975,10 @@ class ProDnsServer:
         if info["category_id"] and info["category_id"] in ident.user["disabled_categories"]:
             return D_FORWARD, "disabled", info
         if q.qtype == dnscommon.QTYPE_A or q.qtype in NODATA_QTYPES:
+            if self.tier == "dedicated":
+                if q.qtype == dnscommon.QTYPE_A:
+                    return D_SYNTH_A, self.policy_map.dns_ip, info
+                return D_NODATA, dom, info
             sticky_key = self._sticky_client_key(ident, info["service"])
             preferred_region = ident.user.get("preferred_region") if self.tier == "pro" else None
             ip = poolrouting.pick_for_client(
@@ -1025,6 +1044,27 @@ class ProDnsServer:
         self.counters[action] += 1
         if action in (D_REFUSED, D_RATELIMIT):
             return dnscommon.build_refused(wire, q=q)
+        if self.tier == "dedicated" and ident.kind == "token" and self.args.applied_file:
+            user = self.policy.tokens.get(ident.key)
+            access = (ident.key, ident.client_ip)
+            if user and ident.client_ip and now - self.dedicated_clients.get(access, 0) >= 30:
+                self.dedicated_clients[access] = int(now)
+                self.dedicated_clients.move_to_end(access)
+                while len(self.dedicated_clients) > 128:
+                    self.dedicated_clients.popitem(last=False)
+                self.dedicated_seen[user["user_id"]] = int(now)
+                self.ack_dedicated()
+            if action == D_SYNTH_A and ident.client_ip not in self.policy.ips:
+                for _ in range(20):
+                    try:
+                        clients = json.loads(Path(self.args.applied_file).with_name("clients.json").read_text())
+                        if clients.get("version") == self.dedicated_version and ident.client_ip in clients["ips"]:
+                            break
+                    except (OSError, KeyError, ValueError):
+                        pass
+                    await asyncio.sleep(.05)
+                else:
+                    return dnscommon.build_servfail(wire, q=q)
         # дальше запрос легитимен — учитываем активность (в Pro; admin_only-сервисы не пишем в статистику запросов)
         acl_wait_ev = None
         if self.tier == "pro":
@@ -1708,12 +1748,38 @@ class ProDnsServer:
             pass
 
         await self.sync_nginx_workers()
+        if self.tier == "dedicated":
+            self.ack_dedicated()
+            return
         self.tasks.append(asyncio.ensure_future(self.health_loop()))
         if self.cp is not None:
             self.tasks.append(asyncio.ensure_future(self.policy_loop()))
         self.tasks.append(asyncio.ensure_future(self.activity_loop()))
 
+    def ack_dedicated(self):
+        if self.args.applied_file:
+            atomic_write_json(Path(self.args.applied_file), {
+                "clients": [[key, ip, seen] for (key, ip), seen in self.dedicated_clients.items()
+                            if key in self.policy.tokens and seen > now_ts() - 7200],
+                "version": self.dedicated_version, "seen": self.dedicated_seen, "cert_sha": self.policy_map.cert_sha,
+            })
+
     def reload(self):
+        if self.tier == "dedicated":
+            try:
+                pm, policy, version = load_dedicated(self.args)
+                if pm.cert_sha:
+                    self.tls_ctx = self.build_tls_context()
+                self.policy_map, self.policy, self.dedicated_version = pm, policy, version
+                self.pro_domain = pm.domain
+                self.dedicated_seen = {p["user_id"]: self.dedicated_seen[p["user_id"]]
+                                       for p in policy.tokens.values() if p["user_id"] in self.dedicated_seen}
+                if self.cache is not None:
+                    self.cache.clear()
+                self.ack_dedicated()
+            except Exception as exc:
+                log("dedicated reload failed: %s" % exc)
+            return
         log("SIGHUP: reloading TLS certificate and policy map")
         self.reload_tls()
         self.reload_policy_map()
@@ -1840,7 +1906,7 @@ class ProDohServer(dnscommon.DohHttpServer):
         if self.server.tier == "free":
             return None
         tok = self._token(req)
-        if not TOKEN_RE.match(tok) or tok not in self.server.policy.tokens:
+        if not self.server.identify_token(tok, None).known:
             self.server.counters["doh_forbidden"] += 1
             return 403, b"Forbidden\n"
         return None
@@ -1893,8 +1959,8 @@ def parse_args(argv=None):
                     "с привязкой пользователей к воркерам пула, квотированием и встроенным TTL-кешем.",
     )
     g = p.add_argument_group("режим и слушатели")
-    g.add_argument("--tier", choices=("pro", "free"), default=_env("PEREVAL_TIER", "pro"),
-                   help="режим работы: pro (по токену/IP из CP) или free (открытый по IP /32, IPv6 /64)")
+    g.add_argument("--tier", choices=("pro", "free", "dedicated"), default=_env("PEREVAL_TIER", "pro"),
+                   help="режим работы: pro, free или dedicated (изолированный снимок)")
     g.add_argument("--listen-ip", default=_env("PRO_DNS_IP"),
                    help="публичный IP для UDP/TCP 53 и DoT (env PRO_DNS_IP; пусто — не слушать 53/853)")
     g.add_argument("--port", type=int, default=53, help="порт классического DNS (по умолчанию 53)")
@@ -1911,6 +1977,7 @@ def parse_args(argv=None):
                    help="IP-адрес для синтеза A-записи маячка check_domain (по умолчанию из policy map или --listen-ip)")
 
     g = p.add_argument_group("политика и control plane")
+    g.add_argument("--applied-file", default="", help="Dedicated: подтверждение версии снимка")
     g.add_argument("--policy-map", default="/etc/pereval/pro-policy-map.json",
                    help="pro-policy-map.json или free-policy-map.json из generate.py (перечитывается по SIGHUP)")
     g.add_argument("--policy-cache", default="/var/lib/pereval-pro-dns/policy-cache.json",
@@ -1995,7 +2062,33 @@ def load_initial_policy(args) -> Policy:
     return Policy(source="none")
 
 
+def load_dedicated(args):
+    from dedicated_config import validate_snapshot
+    data = json.loads(Path(args.policy_map).read_text(encoding="utf-8"))
+    validate_snapshot(data, os.environ.get("DEDICATED_INSTANCE"), args.listen_ip)
+    pm = PolicyMap({"tier": "dedicated", "dns_ip": data["ip"], "domain": data.get("domain"),
+                    "domains": {name: {} for name in data["allowed"]}, "passthrough": data["excluded"]})
+    pm.cert_sha = data.get("cert_sha")
+    if pm.cert_sha and hashlib.sha256(Path(args.cert).read_bytes()).hexdigest() != pm.cert_sha:
+        raise ValueError("certificate mismatch")
+    user = {"mode": data["mode"], "qps_limit": data["limits"]["qps_limit"]}
+    policy = Policy.from_dict({"ips": {ip: user for ip in data["ips"]}}, source="dedicated")
+    for profile in data.get("profiles", []):
+        entry = Policy._norm_user(dict(user, user_id=profile["id"]), user["qps_limit"])
+        policy.tokens[profile["token_hash"]] = dict(entry, until=None)
+        if profile.get("previous_hash") and profile.get("previous_until"):
+            policy.tokens[profile["previous_hash"]] = dict(entry, until=float(profile["previous_until"]))
+    return pm, policy, data["version"]
+
+
 def build_server(args) -> ProDnsServer:
+    if args.tier == "dedicated":
+        pm, policy, version = load_dedicated(args)
+        server = ProDnsServer(args, pm, policy)
+        server.dedicated_version = version
+        server.dedicated_seen = {}
+        server.dedicated_clients = OrderedDict()
+        return server
     try:
         policy_map = PolicyMap.load(args.policy_map)
         log("policy map %s: %d domains, %d pools, %d workers" % (

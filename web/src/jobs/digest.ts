@@ -36,7 +36,9 @@ export async function sendDailyDigest(now: Date = new Date()): Promise<{ sent: b
     .from(schema.tokenActivity)
     .where(and(gt(schema.tokenActivity.lastSeen, since)));
 
+  const grid=await getSetting<{balance:number,due7:number,level:string,orphans:string[],at:number}>("netgrid");
   const lines = [
+    ...(grid?["NetGrid · "+grid.level+" · баланс €"+grid.balance/100+", резерв на неделю €"+grid.due7/100+", без привязки "+grid.orphans.length+", сверка "+new Date(grid.at).toISOString()]:[]),
     `Сутки до ${now.toISOString()}`,
     ``,
     `Платёжные события:`,

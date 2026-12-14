@@ -1,3 +1,7 @@
+import {FamilyForm} from "@/components/dedicated/FamilyForm";
+import {family} from "@/lib/dedicated-access";
+import {env} from "@/lib/env";
+import {auth} from "@/lib/auth";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { ArrowDown, Building, House, Layers, Lock, Wrench } from "lucide-react";
@@ -20,7 +24,10 @@ export const metadata: Metadata = {
   openGraph: pageOpenGraph({ url: "/dedicated", title: TITLE, description: DESCRIPTION }),
 };
 
-export default function DedicatedPage() {
+export default async function DedicatedPage() {
+  const email=(await auth())?.user?.email;
+  const beta=env().DEDICATED_BETA_EMAILS.toLowerCase().split(",").map(v=>v.trim()).filter(Boolean);
+  const sales=family.enabled&&env().DEDICATED_SALES==="1"&&env().DEDICATED_SALES_LIMIT>0&&family.locations.length>0&&(!email||!beta.length||beta.includes(email.toLowerCase()));
   const { name, counts } = SITE;
   return (
     <div>
@@ -35,11 +42,11 @@ export default function DedicatedPage() {
             {name} Dedicated — ваш собственный DNS-прокси сервер для семьи или компании
           </h1>
           <p className="mt-5 max-w-[66ch] text-[17px] text-mute">
-            Персональный изолированный узел «{name}» с выделенным IPv4-адресом, собственным поддоменом DNS-over-TLS / DoH и управлением через веб-кабинет. Настройте один раз на домашнем роутере для всей семьи или подключите команду — с полным каталогом сервисов и возможностью добавлять <strong>любые собственные домены</strong> за пару секунд.
+            Персональный изолированный узел «{name}» с выделенным IPv4-адресом, собственным поддоменом DNS-over-TLS / DoH и управлением через веб-кабинет. Настройте один раз на домашнем роутере для всей семьи или подключите команду — с полным каталогом сервисов и возможностью добавлять <strong>разрешённые домены</strong>.
           </p>
           <div className="mt-6 flex flex-col items-start gap-3 sm:flex-row sm:items-center">
-            <a href="#waitlist" className="btn-primary text-[16px]">
-              Оставить заявку <ArrowDown className="h-4 w-4" aria-hidden />
+            <a href="#family" className="btn-primary text-[16px]">
+              Тариф «Семья» <ArrowDown className="h-4 w-4" aria-hidden />
             </a>
             <Link href="/pro" className="btn-secondary">
               Нужен доступ только для себя? {name} Pro
@@ -48,6 +55,13 @@ export default function DedicatedPage() {
         </div>
       </section>
 
+      <Section id="family" eyebrow="Dedicated Семья" title="1 190 ₽ или 14 $ в месяц">
+        <div className="grid gap-5 md:grid-cols-2"><div>
+          <p>Один сервер с выделенным IPv4, до {family.limits.max_profiles} профилей и {family.limits.max_bound_ips} привязок IP или DDNS. До {family.limits.max_custom_domains} доменов в {family.limits.max_custom_services} собственных сервисах.</p>
+          <p>Проверяем домены по спискам Роскомнадзора, Мининформа Беларуси и внутренним ограничениям. Статус настройки доступен в кабинете. О готовности сообщим по почте.</p>
+          <p>Автопродление можно отключить в кабинете. По окончании подписки удалите DNS-профиль с устройств.</p>
+        </div><div className="card">{sales?(email?<FamilyForm locations={family.locations}/>:<Link href="/account/login?product=dedicated" className="btn-primary">Войти для покупки</Link>):<><p>Покупка пока закрыта.</p><a className="btn-secondary" href="#waitlist">Оставить заявку</a></>}</div></div>
+      </Section>
       <Section id="scenarios" eyebrow="Сценарии" title="Два главных сценария использования">
         <div className="grid gap-4 md:grid-cols-2">
           <article className="card relative overflow-hidden hover:border-line-strong">
@@ -82,10 +96,10 @@ export default function DedicatedPage() {
                   <strong>Доступ к рабочему стеку:</strong> командные пространства Notion, Miro, Coda, Lucidchart, Whimsical, Adobe, Autodesk, SketchUp, Semrush, ChatGPT Team, Claude, Cursor и JetBrains.
                 </li>
                 <li>
-                  <strong>Собственные домены под задачи команды:</strong> добавление любых нужных зарубежных сайтов, документации и SaaS-сервисов через личный кабинет за пару секунд.
+                  <strong>Собственные домены под задачи команды:</strong> добавление разрешённых зарубежных сайтов, документации и SaaS-сервисов через личный кабинет.
                 </li>
                 <li>
-                  <strong>Чистый выделенный IP:</strong> на вашем сервере нет посторонних пользователей, поэтому аккаунты не сталкиваются с капчами и ограничениями со стороны платформ.
+                  <strong>Чистый выделенный IP:</strong> на вашем сервере нет посторонних пользователей. Правила доступа определяют сами платформы.
                 </li>
               </ul>
             </div>
@@ -96,7 +110,7 @@ export default function DedicatedPage() {
       <Section id="features" eyebrow="Возможности" title={`Что даёт выделенный сервер ${name} Dedicated`}>
         <div className="grid gap-4 md:grid-cols-3">
           {[
-            { icon: Layers, eyebrow: "Кастомные списки доменов", title: "Добавляйте свои сайты в веб-кабинете", text: "Нужен редкий зарубежный сайт, стриминг или рабочий сервис, который не открывается из РФ и РБ? Добавьте домен в личном кабинете — настройка сервера обновится автоматически за 2 секунды." },
+            { icon: Layers, eyebrow: "Кастомные списки доменов", title: "Добавляйте свои сайты в веб-кабинете", text: "Нужен редкий зарубежный сайт, стриминг или рабочий сервис, который не открывается из РФ и РБ? Добавьте домен в личном кабинете — настройка сервера обновится автоматически после проверки по реестрам ограничений." },
             { icon: Lock, eyebrow: "Приватный доступ (ACL)", title: "Только ваши устройства и сети", text: "Сервер отвечает только вашим авторизованным IP/подсетям (дом, офис, корпоративный VPN) и именным профилям DoH / DoT (.mobileconfig). Никто посторонний не сможет использовать ваш канал." },
             { icon: Wrench, eyebrow: "Zero-Maintenance", title: "Обслуживание и обновления на нас", text: `Мы сами мониторим доступность узла 24/7, продлеваем TLS-сертификаты, поддерживаем базовый список из ${counts.free_services + counts.pro_services} сервисов и обновляем системное ПО без разрыва активных сессий.` },
           ].map((f) => (
@@ -118,7 +132,7 @@ export default function DedicatedPage() {
         </div>
       </Section>
 
-      <Section id="waitlist" eyebrow="Заявка" title={`Оставьте заявку на ${name} Dedicated`} lead="Расскажите, для какой задачи нужен выделенный сервер (семья и роутер или команда) и какие сервисы важны в первую очередь. Мы отправим подтверждение на почту и свяжемся для выдачи тестового инстанса.">
+      <Section id="waitlist" eyebrow="Заявка" title={`Оставьте заявку на ${name} Dedicated`} lead="Расскажите, для какой задачи нужен выделенный сервер (семья и роутер или команда) и какие сервисы важны в первую очередь. Для команд доступ пока только по заявке.">
         <LeadForm name={name} />
       </Section>
 

@@ -1,3 +1,4 @@
+import {loadDedicatedCert} from "@/lib/dedicated-cert";
 import { handle, json, HttpError } from "@/lib/http";
 import { authenticateNode } from "@/lib/nodes";
 import { loadPublishedCert } from "@/lib/cert";
@@ -6,7 +7,7 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 /** Ноды, которым нужен закрытый ключ единого сертификата (терминируют TLS). */
-const CERT_KINDS = new Set(["free_primary", "pro_dns", "dedicated"]);
+const CERT_KINDS = new Set(["free_primary", "pro_dns"]);
 
 /**
  * Единый TLS-сертификат для нод (cert_sync.py). ETag = sha256 fullchain.pem:
@@ -15,8 +16,8 @@ const CERT_KINDS = new Set(["free_primary", "pro_dns", "dedicated"]);
 export async function GET(req: Request) {
   return handle(async () => {
     const node = await authenticateNode(req);
-    if (!CERT_KINDS.has(node.kind)) throw new HttpError(403, "Нода этого типа сертификат не получает.", "forbidden");
-    const cert = await loadPublishedCert();
+    if (node.kind !== "dedicated" && !CERT_KINDS.has(node.kind)) throw new HttpError(403, "Нода этого типа сертификат не получает.", "forbidden");
+    const cert = node.kind === "dedicated" ? await loadDedicatedCert(node) : await loadPublishedCert();
     if (!cert) throw new HttpError(404, "Сертификат на control plane ещё не выпущен.", "no_certificate");
     const etag = `"${cert.sha256}"`;
     const inm = req.headers.get("if-none-match");

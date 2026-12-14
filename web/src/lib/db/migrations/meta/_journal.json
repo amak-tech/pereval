@@ -22,6 +22,41 @@
       "when": 1795641131274,
       "tag": "0002_wild_patch",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1797197123140,
+      "tag": "0003_violet_dust",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1797197669065,
+      "tag": "0004_dedicated_config_notifications",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1797198149246,
+      "tag": "0005_dedicated_account",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1797198940361,
+      "tag": "0006_dedicated_provisioning",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1797233441125,
+      "tag": "0007_dedicated_hostname",
+      "breakpoints": true
     }
   ]
 }

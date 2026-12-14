@@ -336,7 +336,7 @@ export async function userDetail(userId: string, now: Date = new Date()): Promis
     ? await db().select().from(schema.webhookEvents).where(inArray(schema.webhookEvents.contractId, contracts)).orderBy(desc(schema.webhookEvents.receivedAt)).limit(50)
     : [];
   const proSubs = subscriptions.filter((s) => s.plan === "pro");
-  const best = bestSubscription(proSubs.length ? proSubs : subscriptions);
+  const best = bestSubscription(proSubs);
   const activeExtra = subscriptions.filter((s) => s.plan === "extra_ip" && dnsMode(s.status, s.periodEnd, env().GRACE_DAYS, now) === "proxy").length;
   const maxBoundIps = env().MAX_BOUND_IPS + activeExtra * env().EXTRA_IP_SLOTS;
   const states = await userAccessStates(now);
@@ -373,7 +373,7 @@ export async function grantAccess(admin: Admin, userId: string, days: number, no
   const user = await userById(userId);
   const subs = await db().select().from(schema.subscriptions).where(eq(schema.subscriptions.userId, userId));
   const proSubs = subs.filter((s) => s.plan === "pro");
-  const existing = bestSubscription(proSubs.length ? proSubs : subs);
+  const existing = bestSubscription(proSubs);
   const periodEnd = grantPeriodEnd(existing?.periodEnd ?? null, now, days);
   if (existing) {
     await db().update(schema.subscriptions).set({ status: "active", periodEnd, cancelledAt: null, updatedAt: now }).where(eq(schema.subscriptions.id, existing.id));
@@ -392,10 +392,10 @@ export async function grantAccessByEmail(admin: Admin, email: string, days: numb
   return grantAccess(admin, user.id, days);
 }
 
-/** Отключить доступ: все подписки → expired. Подписку в lava.top не отменяет (для этого — кабинет пользователя или lava.top). */
+/** Отключить доступ: Pro и дополнительные IP → expired. Подписку в lava.top не отменяет (для этого — кабинет пользователя или lava.top). */
 export async function revokeAccess(admin: Admin, userId: string): Promise<{ email: string }> {
   const user = await userById(userId);
-  await db().update(schema.subscriptions).set({ status: "expired", updatedAt: new Date() }).where(eq(schema.subscriptions.userId, userId));
+  await db().update(schema.subscriptions).set({ status: "expired", updatedAt: new Date() }).where(and(eq(schema.subscriptions.userId, userId), inArray(schema.subscriptions.plan, ["pro", "extra_ip"])));
   await bumpPolicyVersion("admin.revoke");
   await bumpAclVersion("admin.revoke");
   await audit(admin, "admin.revoke", { targetUserId: userId, email: user.email });

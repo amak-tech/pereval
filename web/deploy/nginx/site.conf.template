@@ -96,6 +96,13 @@ server {
     }
 
     # Админские действия (blockwatch.check, billing.reconcile и т.п.) могут идти дольше 30 с
+    location = /api/admin/domains/preview {
+        client_max_body_size 50m;
+        proxy_read_timeout 300s;
+        proxy_send_timeout 300s;
+        proxy_pass http://app;
+    }
+
     location /api/admin/ {
         proxy_pass http://app;
         proxy_read_timeout 90s;

@@ -1,0 +1,9 @@
+[Unit]
+Description=Pereval Dedicated HTTP and TLS
+After=network-online.target dnsmasq.service
+[Service]
+Type=simple
+ExecStart=/usr/sbin/nginx -g "daemon off;" -c /var/lib/pereval-dedicated/current/nginx.conf
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=3

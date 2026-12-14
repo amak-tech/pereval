@@ -1,3 +1,4 @@
+import raw from "@/generated/services.json";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
@@ -5,7 +6,7 @@ import { requireAdminPage } from "@/lib/admin-auth";
 import { userDetail } from "@/lib/admin";
 import { catalog } from "@/lib/catalog";
 import { Card, Stat, Table, Mono, SubStatus, ModeBadge, JsonDetails, fmtD, fmtDt, fmtN, ago } from "@/components/admin/ui";
-import { ActionButton, GrantForm } from "@/components/admin/actions";
+import { ActionButton, GrantForm, DedicatedGrant } from "@/components/admin/actions";
 import { Badge } from "@/components/Section";
 
 export const metadata: Metadata = { title: "Пользователь" };
@@ -21,7 +22,7 @@ export default async function AdminUserPage({ params }: { params: Promise<{ id: 
   const activeToken = d.tokens.find((t) => !t.revokedAt) ?? null;
   const catName = new Map(catalog.categories.map((c) => [c.id, c.name]));
   const regionName = new Map(Object.entries(catalog.pro?.regions ?? {}).map(([k, v]) => [k, v.name]));
-  const hasActive = d.subscriptions.some((s) => s.status === "active" || s.status === "past_due" || s.status === "cancelled");
+  const hasActive = d.subscriptions.filter(s=>s.plan!=="dedicated_family").some((s) => s.status === "active" || s.status === "past_due" || s.status === "cancelled");
 
   return (
     <>
@@ -39,8 +40,8 @@ export default async function AdminUserPage({ params }: { params: Promise<{ id: 
           <>
             <ActionButton action={{ action: "user.login_link", userId: id }}>Ссылка входа</ActionButton>
             {hasActive ? (
-              <ActionButton action={{ action: "user.revoke", userId: id }} variant="danger" confirm={`Отключить доступ для ${d.user.email}? Подписки в базе станут expired; автосписание в lava.top это не отменяет.`}>
-                Отключить доступ
+              <ActionButton action={{ action: "user.revoke", userId: id }} variant="danger" confirm={`Отключить Pro и дополнительные IP для ${d.user.email}? Подписки в базе станут expired; автосписание в lava.top это не отменяет.`}>
+                Отключить Pro и IP
               </ActionButton>
             ) : null}
           </>
@@ -57,6 +58,11 @@ export default async function AdminUserPage({ params }: { params: Promise<{ id: 
         </div>
       </Card>
 
+      <Card title="Dedicated Семья">
+        <DedicatedGrant userId={id} locations={raw.dedicated.locations} />
+        {d.subscriptions.some(s=>s.provider==="manual" && s.plan==="dedicated_family" && s.status==="active") &&
+          <ActionButton variant="danger" className="mt-3" action={{action:"dedicated.revoke",userId:id}} confirm="Отключить ручную подписку Dedicated?">Отключить Dedicated</ActionButton>}
+      </Card>
       <Card title="Подписки">
         <Table head={["План", "Статус", "Провайдер", "Контракт", "Валюта", "Начало", "Конец периода", "Отменена", "Обновлена"]} empty="Подписок нет.">
           {d.subscriptions.map((s) => (

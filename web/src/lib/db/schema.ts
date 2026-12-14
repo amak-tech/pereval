@@ -105,7 +105,7 @@ export const subscriptions = pgTable(
   (t) => [index("subscriptions_user_idx").on(t.userId), index("subscriptions_status_idx").on(t.status)],
 );
 
-export type InvoiceKind = "first" | "renewal" | "extra_ip" | "topup" | "extra_ip_topup";
+export type InvoiceKind = "dedicated_family" | "first" | "renewal" | "extra_ip" | "topup" | "extra_ip_topup";
 
 export const invoices = pgTable(
   "invoices",
@@ -304,3 +304,107 @@ export const auditLog = pgTable(
   },
   (t) => [index("audit_log_at_idx").on(t.at), index("audit_log_user_id_idx").on(t.userId)],
 );
+
+// Dedicated: пользовательские настройки переживают замену VPS.
+const dedicatedId = () => text("id").primaryKey().$defaultFn(() => crypto.randomUUID());
+const created = () => ts("created_at").defaultNow().notNull();
+export const dedicatedServers = pgTable("dedicated_servers", {
+  id: dedicatedId(),
+  userId: text("user_id").notNull().unique().references(() => users.id),
+  slug: text("slug").unique().notNull(),
+  location: text("location").notNull(),
+  status: text("status").notNull().default("pending"),
+  configVersion: integer("config_version").notNull().default(1),
+  disabledCategories: text("disabled_categories").array().notNull().default([]),
+  retainUntil: ts("retain_until"),
+  lastResyncAt: ts("last_resync_at"),
+  createdAt: created(),
+});
+const serverRef = () => text("server_id").notNull().references(() => dedicatedServers.id);
+
+export const dedicatedInstances = pgTable("dedicated_instances", {
+  id: dedicatedId(), serverId: serverRef(),
+  nodeId: text("node_id").unique().references(() => nodes.id),
+  providerId: text("provider_id").unique(),
+  providerHostname: text("provider_hostname").unique(),
+  orderSentAt: ts("order_sent_at"),
+  bootstrapSecret: text("bootstrap_secret"),
+  hostFingerprint: text("host_fingerprint"),
+  dcId: integer("dc_id").notNull(),
+  ip: inet("ip"),
+  status: text("status").notNull().default("ordering"),
+  softwareVersion: text("software_version"),
+  monthlyCostCentsEur: integer("monthly_cost_cents_eur").notNull(),
+  paidUntil: ts("paid_until"), nextChargeAt: ts("next_charge_at"),
+  autoRenew: boolean("auto_renew"), lastBillingSyncAt: ts("last_billing_sync_at"),
+  createdAt: created(),
+}, t => [index("dedicated_instances_server_idx").on(t.serverId)]);
+
+export const dedicatedOrders = pgTable("dedicated_orders", {
+  invoiceId: text("invoice_id").primaryKey().references(() => invoices.id),
+  serverId: serverRef(),
+  subscriptionId: text("subscription_id").references(() => subscriptions.id),
+  location: text("location").notNull(),
+  readyAt: ts("ready_at"),
+  cancelAfterReady: text("cancel_after_ready").array().notNull().default([]),
+  createdAt: created(),
+});
+
+export const dedicatedOperations = pgTable("dedicated_operations", {
+  id: dedicatedId(), serverId: serverRef(),
+  instanceId: text("instance_id").references(() => dedicatedInstances.id),
+  idempotencyKey: text("idempotency_key").unique().notNull(),
+  kind: text("kind").notNull(), status: text("status").notNull().default("queued"),
+  attempts: integer("attempts").notNull().default(0),
+  nextAttemptAt: ts("next_attempt_at").defaultNow().notNull(),
+  dispatchedAt: ts("dispatched_at"),
+  leaseUntil: ts("lease_until"), lastError: text("last_error"),
+  createdAt: created(),
+}, t => [index("dedicated_queue_idx").on(t.status, t.nextAttemptAt)]);
+
+export const dedicatedProfiles = pgTable("dedicated_profiles", {
+  id: dedicatedId(), serverId: serverRef(), label: text("label").notNull(),
+  tokenHash: text("token_hash").unique().notNull(),
+  encryptedToken: text("encrypted_token").notNull(),
+  previousHash: text("previous_hash"), previousUntil: ts("previous_until"),
+  lastSeenAt: ts("last_seen_at"), revokedAt: ts("revoked_at"), createdAt: created(),
+});
+export const dedicatedIpBindings = pgTable("dedicated_ip_bindings", {
+  id: dedicatedId(), serverId: serverRef(),
+  kind: text("kind").notNull(), ip: inet("ip"), hostname: text("hostname"),
+  pushHash: text("push_hash"), resolvedAt: ts("resolved_at"),
+  createdAt: created(),
+}, t => [uniqueIndex("dedicated_binding_ip_idx").on(t.serverId, t.ip)]);
+export const dedicatedCustomServices = pgTable("dedicated_custom_services", {
+  id: dedicatedId(), serverId: serverRef(), name: text("name").notNull(),
+  enabled: boolean("enabled").notNull().default(true),
+});
+export const dedicatedCustomDomains = pgTable("dedicated_custom_domains", {
+  serviceId: text("service_id").notNull().references(() => dedicatedCustomServices.id, { onDelete: "cascade" }),
+  domain: text("domain").notNull(),
+  status: text("status").notNull().default("pending"),
+}, t => [primaryKey({ columns: [t.serviceId, t.domain] })]);
+export const dedicatedExclusions = pgTable("dedicated_exclusions", {
+  serverId: serverRef(), domain: text("domain").notNull(),
+}, t => [primaryKey({ columns: [t.serverId, t.domain] })]);
+export const dedicatedCertificates = pgTable("dedicated_certificates", {
+  serverId: serverRef().primaryKey(),
+  fullchain: text("fullchain").notNull(), encryptedKey: text("encrypted_key").notNull(),
+  expiresAt: ts("expires_at").notNull(), appliedAt: ts("applied_at"),
+});
+export const domainBlocklistSources = pgTable("domain_blocklist_sources", {
+  id: text("id").primaryKey(), version: integer("version").notNull().default(0),
+  publishedAt: ts("published_at"),
+});
+export const domainBlocklistImports = pgTable("domain_blocklist_imports", {
+  id: dedicatedId(),
+  sourceId: text("source_id").notNull().references(() => domainBlocklistSources.id),
+  baseVersion: integer("base_version").notNull(), publishedVersion: integer("published_version"),
+  author: text("author").notNull(), digest: text("digest").notNull(),
+  mode: text("mode").notNull(), report: jsonb("report").notNull(),
+  createdAt: created(),
+}, t => [uniqueIndex("blocklist_version_idx").on(t.sourceId, t.publishedVersion)]);
+export const domainBlocklistEntries = pgTable("domain_blocklist_entries", {
+  importId: text("import_id").notNull().references(() => domainBlocklistImports.id, { onDelete: "cascade" }),
+  domain: text("domain").notNull(),
+}, t => [primaryKey({ columns: [t.importId, t.domain] })]);

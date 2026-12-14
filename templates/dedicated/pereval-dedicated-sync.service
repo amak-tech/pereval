@@ -1,0 +1,13 @@
+[Unit]
+Description=Pereval Dedicated configuration
+After=network-online.target dnsmasq.service
+Wants=network-online.target dnsmasq.service
+[Service]
+EnvironmentFile=/etc/pereval/dedicated.env
+EnvironmentFile=/etc/pereval/node.env
+UMask=0027
+ExecStart=/usr/bin/python3 -B /opt/pereval-dedicated/dedicated_config.py
+Restart=on-failure
+RestartSec=5
+[Install]
+WantedBy=multi-user.target

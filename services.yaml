@@ -1376,3 +1376,32 @@ pro:
     #   pool: default
     #   domains:
     #     - example-test.org
+
+# Продажи выключены до проверки домена и идентификаторов NetGrid.
+dedicated:
+  enabled: true
+  domain: "pereval.cc"
+  locations:
+    - {id: "gr", country: "GR", name: "Греция", dc_id: 101, enabled: true}
+    - {id: "bg", country: "BG", name: "Болгария", dc_id: 100, enabled: true}
+    - {id: "de", country: "DE", name: "Германия", dc_id: 108, enabled: true}
+    - {id: "nl", country: "NL", name: "Нидерланды", dc_id: 104, enabled: true}
+    - {id: "cz", country: "CZ", name: "Чехия", dc_id: 12, enabled: true}
+    - {id: "us", country: "US", name: "США", dc_id: 11, enabled: true}
+    - {id: "ch", country: "CH", name: "Швейцария", dc_id: 6, enabled: true}
+    - {id: "es", country: "ES", name: "Испания", dc_id: 102, enabled: true}
+    - {id: "ro", country: "RO", name: "Румыния", dc_id: 103, enabled: true}
+    - {id: "lv", country: "LV", name: "Латвия", dc_id: 105, enabled: true}
+    - {id: "ua", country: "UA", name: "Украина", dc_id: 106, enabled: false}
+    - {id: "pl", country: "PL", name: "Польша", dc_id: 107, enabled: true}
+  plans:
+    family:
+      provider: netgrid
+      provider_plan: starter
+      max_profiles: 10
+      max_bound_ips: 10
+      max_custom_services: 30
+      max_custom_domains: 200
+      max_exclusions: 30
+      qps_limit: 150
+      supercell: true

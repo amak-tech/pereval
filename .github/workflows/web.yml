@@ -6,7 +6,9 @@ on:
     paths:
       - "web/**"
       - "services.yaml"
-      - "src/generate.py"
+      - "src/*.py"
+      - "templates/dedicated/**"
+      - "templates/nginx/dedicated-nginx.conf"
       - "src/poolrouting.py"
       - "src/disable-ssh-password.sh"
       - ".github/workflows/web.yml"
@@ -14,7 +16,9 @@ on:
     paths:
       - "web/**"
       - "services.yaml"
-      - "src/generate.py"
+      - "src/*.py"
+      - "templates/dedicated/**"
+      - "templates/nginx/dedicated-nginx.conf"
       - "src/disable-ssh-password.sh"
   workflow_dispatch:
     inputs:
@@ -34,6 +38,17 @@ env:
 jobs:
   check:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: test
+        ports:
+          - 5432:5432
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DEDICATED_TEST_DATABASE_URL: postgres://postgres:test@127.0.0.1:5432/postgres
+      BLOCKLIST_TEST_DATABASE_URL: postgres://postgres:test@127.0.0.1:5432/postgres
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
@@ -60,6 +75,7 @@ jobs:
         run: |
           pnpm lint
           pnpm typecheck
+          DATABASE_URL="$DEDICATED_TEST_DATABASE_URL" pnpm exec tsx scripts/migrate.ts
           pnpm test
       - name: Build (sanity)
         working-directory: web
@@ -83,6 +99,8 @@ jobs:
         run: |
           pip install -q pyyaml
           python3 src/generate.py services.yaml -q
+          python3 src/build_dedicated.py
+          cp build/dedicated.tar.gz web/src/generated/
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
         with:
@@ -133,6 +151,22 @@ jobs:
           SYNC_ADMIN_EMAIL: ${{ secrets.ADMIN_EMAIL }}
           SYNC_ADMIN_EMAILS: ${{ secrets.ADMIN_EMAILS }}
           SYNC_LAVA_API_KEY: ${{ secrets.LAVA_API_KEY }}
+          SYNC_CF_DNS_TOKEN: ${{ secrets.CF_DNS_TOKEN }}
+          SYNC_CF_ZONE_ID: ${{ secrets.CF_ZONE_ID }}
+          SYNC_DEDICATED_ACME_EMAIL: ${{ secrets.DEDICATED_ACME_EMAIL }}
+          SYNC_DEDICATED_ACME_KEY_B64: ${{ secrets.DEDICATED_ACME_KEY_B64 }}
+          SYNC_NETGRID_API_KEY: ${{ secrets.NETGRID_API_KEY }}
+          SYNC_NETGRID_STARTER_ID: ${{ secrets.NETGRID_STARTER_ID }}
+          SYNC_DEDICATED_SSH_KEY_B64: ${{ secrets.DEDICATED_SSH_KEY_B64 }}
+          SYNC_LAVA_OFFER_ID_DEDICATED: ${{ secrets.LAVA_OFFER_ID_DEDICATED }}
+          SYNC_LAVA_PRODUCT_ID_DEDICATED: ${{ secrets.LAVA_PRODUCT_ID_DEDICATED }}
+          SYNC_DEDICATED_BETA_EMAILS: ${{ secrets.DEDICATED_BETA_EMAILS }}
+          SYNC_DEDICATED_ACME_PRODUCTION: ${{ secrets.DEDICATED_ACME_PRODUCTION }}
+          SYNC_DEDICATED_AUTOMATION: ${{ secrets.DEDICATED_AUTOMATION }}
+          SYNC_DEDICATED_SALES: ${{ secrets.DEDICATED_SALES }}
+          SYNC_NETGRID_CONTRACT_VERIFIED: ${{ secrets.NETGRID_CONTRACT_VERIFIED }}
+          SYNC_DEDICATED_ACCEPT_ACME_TERMS: ${{ secrets.DEDICATED_ACCEPT_ACME_TERMS }}
+          SYNC_DEDICATED_SALES_LIMIT: ${{ secrets.DEDICATED_SALES_LIMIT }}
           SYNC_LAVA_OFFER_ID_PRO: ${{ secrets.LAVA_OFFER_ID_PRO }}
           SYNC_LAVA_PRODUCT_ID_PRO: ${{ secrets.LAVA_PRODUCT_ID_PRO }}
           SYNC_LAVA_OFFER_ID_EXTRA_IP: ${{ secrets.LAVA_OFFER_ID_EXTRA_IP }}

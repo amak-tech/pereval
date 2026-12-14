@@ -1,5 +1,5 @@
 import { Resolver } from "node:dns/promises";
-import { and, eq, isNotNull } from "drizzle-orm";
+import { and, eq, isNotNull, sql } from "drizzle-orm";
 import { db, schema } from "@/lib/db/client";
 import { hashSecret, safeEqual } from "@/lib/crypto";
 import { isPublicIPv4 } from "@/lib/ip";
@@ -107,6 +107,7 @@ export type DynDnsOutcome = { body: "good" | "nochg" | "badauth" | "abuse" | "no
 export async function handleDynDnsUpdate(auth: DynDnsAuth, myip: string | null, requestIp: string, now: Date = new Date()): Promise<DynDnsOutcome> {
   if (!auth) return { body: "badauth", status: 401 };
   const login = auth.login.trim().toLowerCase();
+  if (/^ded-[a-f0-9-]{36}$/.test(login)) return dedicatedPush(login.slice(4),auth.password,myip?.trim() || requestIp);
   const [user] = login.includes("@")
     ? await db().select().from(schema.users).where(eq(schema.users.email, login)).limit(1)
     : await db().select().from(schema.users).where(eq(schema.users.id, login)).limit(1);
@@ -126,4 +127,42 @@ export async function handleDynDnsUpdate(auth: DynDnsAuth, myip: string | null, 
   }
   await db().update(schema.ddnsKeys).set({ lastUsedAt: now }).where(eq(schema.ddnsKeys.userId, user.id));
   return { body: changed ? "good" : "nochg", ip, status: 200 };
+}
+
+function activeDedicated() {
+  return sql`exists(select 1 from dedicated_servers ds join subscriptions sub on sub.user_id=ds.user_id
+    where ds.id=${schema.dedicatedIpBindings.serverId} and ds.status not in ('expired','suspended')
+    and sub.plan='dedicated_family' and sub.status in ('active','cancelled') and sub.period_end>now())`;
+}
+
+/** Dedicated bindings are independent of Pro and other tenants' IPs. */
+export async function refreshDedicatedHosts() {
+  const b=schema.dedicatedIpBindings;
+  const rows=await db().select().from(b).where(and(eq(b.kind,"ddns_host"),activeDedicated()));
+  for (const row of rows) {
+    if (!row.hostname) continue;
+    const ip=await resolveDdnsHostname(row.hostname);
+    if (ip===row.ip) continue;
+    try {
+      await db().update(b).set({ip,resolvedAt:new Date()}).where(and(eq(b.id,row.id),eq(b.serverId,row.serverId)));
+    } catch (err) {
+      if ((err as {cause?:{code:string}}).cause?.code!=="23505") throw err;
+      await db().update(b).set({ip:null}).where(eq(b.id,row.id));
+    }
+  }
+}
+
+async function dedicatedPush(id:string,password:string,ip:string):Promise<DynDnsOutcome> {
+  const b=schema.dedicatedIpBindings;
+  const [row]=await db().select().from(b).where(and(eq(b.id,id),eq(b.kind,"ddns_push"),activeDedicated()));
+  if (!row?.pushHash || !safeEqual(row.pushHash,hashSecret(password))) return {body:"badauth",status:401};
+  if (!isPublicIPv4(ip)) return {body:"dnserr",status:400};
+  if (ip===row.ip) return {body:"nochg",ip,status:200};
+  try {
+    const updated=await db().update(b).set({ip,resolvedAt:new Date()}).where(and(eq(b.id,id),eq(b.pushHash,row.pushHash))).returning({id:b.id});
+    return updated.length?{body:"good",ip,status:200}:{body:"nohost",status:404};
+  } catch (err) {
+    if ((err as {cause?:{code:string}}).cause?.code==="23505") return {body:"dnserr",status:409};
+    throw err;
+  }
 }

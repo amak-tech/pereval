@@ -24,8 +24,10 @@ const ERRORS: Record<string, string> = {
 
 export default async function LoginPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   const session = await auth();
-  if (session?.user) redirect("/account");
   const sp = await searchParams;
+  const dedicated = sp.product === "dedicated";
+  const redirectTo = dedicated ? "/dedicated#family" : "/account";
+  if (session?.user) redirect(redirectTo);
   const error = typeof sp.error === "string" ? (ERRORS[sp.error] ?? ERRORS.default) : null;
   const googleEnabled = !!(env().AUTH_GOOGLE_ID && env().AUTH_GOOGLE_SECRET);
   const yandexEnabled = !!(env().AUTH_YANDEX_ID && env().AUTH_YANDEX_SECRET);
@@ -34,9 +36,9 @@ export default async function LoginPage({ searchParams }: { searchParams: Promis
   return (
     <div className="wrap max-w-[520px] py-12">
       <p className="eyebrow m-0 mb-2">Личный кабинет</p>
-      <h1 className="m-0 text-[clamp(24px,5vw,32px)] font-semibold tracking-tight">Вход в {SITE.name} Pro</h1>
+      <h1 className="m-0 text-[clamp(24px,5vw,32px)] font-semibold tracking-tight">Вход в {SITE.name} {dedicated ? "Dedicated" : "Pro"}</h1>
       <p className="mt-3 text-mute">
-        Кабинет доступен после оплаты подписки. Ещё нет подписки? <Link href="/pro#buy">Оформить {SITE.name} Pro</Link>.
+        {dedicated ? "Войдите, чтобы выбрать страну и оформить подписку «Семья»." : <>Ещё нет подписки? <Link href="/pro#buy">Оформить {SITE.name} Pro</Link>.</>}
       </p>
 
       {error ? (
@@ -52,7 +54,7 @@ export default async function LoginPage({ searchParams }: { searchParams: Promis
               <form
                 action={async () => {
                   "use server";
-                  await signIn("google", { redirectTo: "/account" });
+                  await signIn("google", { redirectTo });
                 }}
               >
                 <button type="submit" className="btn-secondary w-full">
@@ -71,7 +73,7 @@ export default async function LoginPage({ searchParams }: { searchParams: Promis
               <form
                 action={async () => {
                   "use server";
-                  await signIn("yandex", { redirectTo: "/account" });
+                  await signIn("yandex", { redirectTo });
                 }}
               >
                 <button type="submit" className="btn-secondary w-full">
@@ -95,6 +97,7 @@ export default async function LoginPage({ searchParams }: { searchParams: Promis
 
         {/* Обычный POST без server action: не зависит от свежести JS во вкладке, ответ — 303 на /account/login/sent */}
         <form method="post" action="/api/account/login-link" className="grid gap-3">
+          {dedicated && <input type="hidden" name="product" value="dedicated" />}
           <label className="grid gap-1.5">
             <span className="text-sm font-semibold">Email, на который оформлена подписка</span>
             <input

@@ -1,3 +1,6 @@
+import {familyAction} from "./family-admin";
+import { manualDedicated } from "./dedicated-access";
+import { checkDomain, publishList } from "./domain-registry";
 import { z } from "zod";
 import * as admin from "@/lib/admin";
 import { fmtDate } from "@/lib/mail-templates";
@@ -10,6 +13,11 @@ import { fmtDate } from "@/lib/mail-templates";
 const id = z.string().min(1).max(64);
 
 export const adminActionSchema = z.discriminatedUnion("action", [
+  z.object({ action: z.literal("blocklist.check"), domain: z.string().max(1024) }),
+  z.object({ action: z.literal("blocklist.publish"), id, confirmLarge: z.boolean() }),
+  z.object({action:z.literal("dedicated.manage"),id,command:z.enum(["retry","resync","reboot","sync_dns","issue_cert"])}),
+  z.object({ action: z.literal("dedicated.grant"), userId:id, days:z.number().int().min(1).max(3660), location:z.string().max(64), provision:z.boolean() }),
+  z.object({ action: z.literal("dedicated.revoke"), userId:id }),
   z.object({ action: z.literal("user.grant"), userId: id, days: z.coerce.number().int().min(1).max(3660) }),
   z.object({ action: z.literal("user.revoke"), userId: id }),
   z.object({ action: z.literal("user.login_link"), userId: id }),
@@ -36,6 +44,22 @@ export type AdminActionResult = { message: string; reveal?: { label: string; val
 
 export async function runAdminAction(who: admin.Admin, input: AdminAction): Promise<AdminActionResult> {
   switch (input.action) {
+    case "blocklist.check": {
+      const result = await checkDomain(input.domain);
+      const matches = result.matches.map(m => m.source + " (" + m.domain + ")").join(", ");
+      return { message: result.name + " — " + (matches || "совпадений нет") + (result.ready ? "" : ". Загружены не все списки.") };
+    }
+    case "blocklist.publish":
+      await publishList(who, input.id, input.confirmLarge);
+      return { message: "Ограничения опубликованы." };
+    case "dedicated.manage": await familyAction(who,input.id,input.command); return {message:"Задача принята."};
+    case "dedicated.grant": {
+      const end=await manualDedicated(who,input.userId,input.days,input.location,input.provision);
+      return {message:"Dedicated активен до "+fmtDate(end)};
+    }
+    case "dedicated.revoke":
+      await manualDedicated(who,input.userId,null);
+      return {message:"Ручной доступ Dedicated отключён."};
     case "user.grant": {
       const r = await admin.grantAccess(who, input.userId, input.days);
       return { message: `Доступ для ${r.email} активен до ${fmtDate(r.periodEnd)}.`, reveal: { label: "Персональный токен", value: r.token } };

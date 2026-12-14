@@ -27,7 +27,7 @@ export function CompareTable() {
       ),
       dedicated: (
         <>
-          Каталог Pro + <strong>любые ваши собственные домены</strong>
+          Каталог Pro + <strong>до 200 разрешённых доменов</strong>
         </>
       ),
     },
@@ -51,7 +51,7 @@ export function CompareTable() {
       label: "Оплата",
       free: "—",
       pro: "Ежемесячно, автопродление, отмена в кабинете",
-      dedicated: "По договорённости",
+      dedicated: "Семья · 1 190 ₽ или 14 $ в месяц",
     },
   ];
   return (

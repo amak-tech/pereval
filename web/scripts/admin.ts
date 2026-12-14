@@ -1,3 +1,9 @@
+import { NetGrid } from "@/lib/netgrid";
+import {checkDomain,previewList,publishList,registryOverview} from "@/lib/domain-registry";
+import {createReadStream} from "node:fs";
+import {Readable} from "node:stream";
+import {familyOverview,familyAction} from "@/lib/family-admin";
+import { manualDedicated } from "@/lib/dedicated-access";
 /**
  * Админ-CLI control plane. Запуск: `pnpm admin <команда>` (локально) или
  * `docker compose exec app node dist/admin.mjs <команда>` на сервере.
@@ -47,6 +53,25 @@ async function main(argv: string[]): Promise<number> {
         .orderBy(desc(schema.subscriptions.updatedAt))
         .limit(200);
       for (const { s, email } of rows) console.log(`${email}\t${s.status}\tperiod_end=${s.periodEnd?.toISOString() ?? "-"}\tcontract=${s.parentContractId ?? "-"}`);
+      return 0;
+    }
+    case "blocklist": {
+      const [action,arg,path]=rest;
+      if(action==="status")console.log(await registryOverview());
+      else if(action==="check"&&arg)console.log(await checkDomain(arg));
+      else if(action==="preview"&&path&&(arg==="manual"||arg==="rkn"||arg==="mininform"))console.log(await previewList(CLI,arg,"replace",Readable.toWeb(createReadStream(path)) as ReadableStream<Uint8Array>));
+      else if(action==="publish"&&arg)await publishList(CLI,arg,rest.includes("--confirm-large"));
+      else throw Error("blocklist status | check <domain> | preview <source> <file> | publish <id> [--confirm-large]");
+      return 0;
+    }
+    case "dedicated": {
+      if(rest[0]==="datacenters"){console.table(await new NetGrid().datacenters());return 0;}
+      const [command,email,days,location] = rest;
+      if(command==="list"){console.log(JSON.stringify(await familyOverview(),null,2));return 0;}
+      if(email&&(command==="retry"||command==="resync"||command==="reboot"||command==="sync_dns"||command==="issue_cert")){await familyAction(CLI,email,command);return 0;}
+      if (!email || !["grant","revoke"].includes(command ?? "")) throw new Error("dedicated grant <email> <days> [location] | dedicated revoke <email>");
+      const end=await manualDedicated(CLI,await userIdByEmail(email),command==="grant"?Number(days):null,location,rest.includes("--provision"));
+      console.log("Dedicated",command,end.toISOString());
       return 0;
     }
     case "grant": {
@@ -157,7 +182,7 @@ async function main(argv: string[]): Promise<number> {
       console.log(JSON.stringify(await buildAclSnapshot(), null, 2));
       return 0;
     default:
-      console.log("команды: users | subs | grant <email> <days> | revoke <email> | node add <name> <kind> [ip] | node list | resend-link <email> | webhook replay <id> | cert names|status | supercell status|check | blockwatch status|check [ip...] | policy | acl");
+      console.log("команды: dedicated grant <email> <days> [location] [--provision] | dedicated revoke <email> | users | subs | grant <email> <days> | revoke <email> | node add <name> <kind> [ip] | node list | resend-link <email> | webhook replay <id> | cert names|status | supercell status|check | blockwatch status|check [ip...] | policy | acl");
       return cmd ? 1 : 0;
   }
 }

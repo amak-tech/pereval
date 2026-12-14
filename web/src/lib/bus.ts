@@ -43,12 +43,12 @@ export async function notify(channel: string, payload = ""): Promise<void> {
  * Будится NOTIFY'ом; на случай потери соединения LISTEN — страховочный опрос раз в 5 с.
  * Возвращает актуальную версию.
  */
-export async function waitForVersionChange(
+export async function waitForVersionChange<T extends number | string>(
   channel: string,
-  known: number,
-  getVersion: () => Promise<number>,
+  known: T,
+  getVersion: () => Promise<T>,
   timeoutMs: number,
-): Promise<number> {
+): Promise<T> {
   await ensureListening(channel);
   const deadline = Date.now() + timeoutMs;
   let current = await getVersion();

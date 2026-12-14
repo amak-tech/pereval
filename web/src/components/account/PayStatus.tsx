@@ -28,8 +28,9 @@ export function PayStatus() {
     async function poll() {
       try {
         const res = await fetch(`/api/billing/invoice/${encodeURIComponent(ref)}`, { cache: "no-store" });
-        const data = (await res.json()) as { ok: boolean; status?: string; paid?: boolean };
+        const data = (await res.json()) as { ok: boolean; status?: string; paid?: boolean; dedicated?:boolean };
         if (cancelled) return;
+        if(data.ok&&data.paid&&data.dedicated){window.location.replace("/account/dedicated");return;}
         if (data.ok && data.paid) return setStatus("paid");
         if (data.ok && (data.status === "failed" || data.status === "cancelled")) return setStatus("failed");
         if (!res.ok && res.status === 404) return setStatus("invalid");

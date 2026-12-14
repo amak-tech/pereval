@@ -10,7 +10,7 @@ export const maxDuration = 60;
 /** Long-poll политики DNS для pro_dns.py: ?version=N&wait=25 → 200 с новой версией или 304. */
 export async function GET(req: Request) {
   return handle(async () => {
-    await authenticateNode(req);
+    await authenticateNode(req, ["pro_dns"]);
     const url = new URL(req.url);
     const known = Number(url.searchParams.get("version") ?? "0") || 0;
     const wait = Math.min(Math.max(Number(url.searchParams.get("wait") ?? "0") || 0, 0), 25);

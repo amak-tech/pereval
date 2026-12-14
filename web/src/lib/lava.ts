@@ -184,7 +184,7 @@ export async function createInvoice(input: CreateInvoiceInput): Promise<InvoiceC
     const isExtra = Boolean(e.LAVA_OFFER_ID_EXTRA_IP && input.offerId === e.LAVA_OFFER_ID_EXTRA_IP);
     const isExtraTopup = Boolean(e.LAVA_OFFER_ID_EXTRA_IP_TOPUP && input.offerId === e.LAVA_OFFER_ID_EXTRA_IP_TOPUP);
     const isTopup = input.periodicity === "ONE_TIME";
-    const amount = input.currency === "RUB" ? (isExtra || isExtraTopup ? 199 : 299) : isExtra || isExtraTopup ? 2.49 : 3.99;
+    const amount = input.offerId===(e.LAVA_OFFER_ID_DEDICATED||"mock-family")?(input.currency==="RUB"?1190:14):input.currency === "RUB" ? (isExtra || isExtraTopup ? 199 : 299) : isExtra || isExtraTopup ? 2.49 : 3.99;
     mockInvoices.set(id, {
       id,
       type: isTopup ? "ONE_TIME" : "RECURRING",

@@ -1,0 +1,17 @@
+[Unit]
+Description=Pereval Dedicated DNS
+After=network-online.target
+[Service]
+User=pereval-dns
+Group=pereval-dns
+RuntimeDirectory=pereval-dedicated
+RuntimeDirectoryMode=0750
+EnvironmentFile=/etc/pereval/dedicated.env
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ExecStart=/usr/bin/python3 -B /opt/pereval-dedicated/pro_dns.py --tier dedicated --policy-map /var/lib/pereval-dedicated/current/snapshot.json --applied-file /run/pereval-dedicated/dns.json --cert /var/lib/pereval-dedicated/current/fullchain.pem --key /var/lib/pereval-dedicated/current/privkey.pem --health-out "" --upstream 127.0.0.1:53
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=3

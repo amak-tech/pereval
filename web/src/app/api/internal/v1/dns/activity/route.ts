@@ -34,7 +34,7 @@ const bodySchema = z.object({
 /** Приём отчётов pro_dns.py: новые IP для ACL, активность токенов, алерты, здоровье. */
 export async function POST(req: Request) {
   return handle(async () => {
-    const node = await authenticateNode(req);
+    const node = await authenticateNode(req, ["pro_dns"]);
     const body = await readJson(req, bodySchema);
     const now = new Date();
 

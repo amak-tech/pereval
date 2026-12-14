@@ -47,12 +47,12 @@ export function PlansSection() {
       key: "dedicated",
       eyebrow: "Для семьи и команд",
       title: `${name} Dedicated`,
-      price: <span className="text-[clamp(22px,4vw,28px)] font-semibold tracking-tight">по запросу</span>,
+      price: <span className="text-[clamp(22px,4vw,28px)] font-semibold tracking-tight">1 190 ₽ / 14 $ в месяц</span>,
       text: "Выделенный персональный DNS-прокси сервер со своим IP и доменом.",
       items: ["На домашнем роутере — для всей семьи, Smart TV и консолей", "Или изолированный узел для компании", "Каталог Pro + ваши собственные домены", "Доступ только для ваших устройств"],
       cta: (
         <Link href="/dedicated" className="btn-secondary w-full">
-          Оставить заявку
+          Подробнее о тарифе
         </Link>
       ),
       featured: false,

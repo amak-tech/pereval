@@ -30,6 +30,7 @@ COPY --from=build --chown=app:app /app/.next/static ./.next/static
 COPY --from=build --chown=app:app /app/public ./public
 # jobs / admin / migrate — бандлы esbuild с внешними зависимостями из prod node_modules
 COPY --from=build --chown=app:app /app/dist ./dist
+COPY --from=build --chown=app:app /app/src/generated/ ./src/generated/
 COPY --from=build --chown=app:app /app/src/lib/db/migrations ./migrations
 COPY --from=prod-deps --chown=app:app /app/node_modules ./node_modules
 COPY --chown=app:app deploy/docker-entrypoint.sh ./docker-entrypoint.sh
