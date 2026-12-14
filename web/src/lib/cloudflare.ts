@@ -1,5 +1,5 @@
 import { isIPv4 } from "node:net";
-import { resolveTxt } from "node:dns/promises";
+import { Resolver, resolveTxt } from "node:dns/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import { env } from "./env";
@@ -17,6 +17,32 @@ const record = z.object({
 export function serverHost(slug: string, zone = family.domain) {
   if (!zone || !/^[a-z0-9][a-z0-9-]{0,60}[a-z0-9]$/.test(slug)) throw Error("Не задан домен Dedicated или неверный slug");
   return slug + "." + zone;
+}
+
+// Docker's DNS can cache a negative answer longer than the ACME polling window.
+// Two parallel DNS-01 authorizations share the name but require different values.
+export async function challengeVisible(name: string, expected: string) {
+  const lookups = [resolveTxt(name)];
+  for (const server of ["1.1.1.1", "8.8.8.8"]) {
+    const resolver = new Resolver({ timeout: 1800, tries: 1 });
+    resolver.setServers([server]);
+    lookups.push(resolver.resolveTxt(name));
+  }
+  try {
+    return await Promise.any(lookups.map(async lookup => {
+      const records = await lookup;
+      if (!records.some(parts => parts.join("") === expected)) throw Error("TXT pending");
+      return true;
+    }));
+  } catch {
+    return false;
+  }
+}
+
+export class ChallengeTimeout extends Error {
+  constructor() {
+    super("Для выпуска TLS не удалось подтвердить TXT-запись DNS-01 за 120 секунд");
+  }
 }
 
 export class Cloudflare {
@@ -75,11 +101,11 @@ export class Cloudflare {
     };
   }
   async waitForTxt(host: string, value: string) {
-    for (let n = 0; n < 40; n++) {
-      const txt = await resolveTxt("_acme-challenge." + host).catch(() => []);
-      if (txt.some((parts) => parts.join("") === value)) return;
+    const deadline = Date.now() + 120000;
+    while (Date.now() < deadline) {
+      if (await challengeVisible("_acme-challenge." + host, value)) return;
       await delay(3000);
     }
-    throw Error("TXT не распространилась за 120 секунд");
+    throw new ChallengeTimeout();
   }
 }

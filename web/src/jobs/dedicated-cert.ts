@@ -31,6 +31,9 @@ export async function issueCertificate(id: string, slug: string, dns = new Cloud
       csr,
       email: e.DEDICATED_ACME_EMAIL || undefined,
       termsOfServiceAgreed: true,
+      // waitForTxt checks the exact DNS-01 value. Avoid a second local-only
+      // preflight on stale TXT answers. The CA still validates both challenges.
+      skipChallengeVerification: true,
       challengePriority: ["dns-01"],
       challengeCreateFn: async (auth, ch, value) => {
         if (ch.type !== "dns-01" || auth.identifier.value.replace(/^\*\./, "") !== host) throw Error("Неожиданный challenge");

@@ -9,7 +9,7 @@ import { getSetting, setSetting } from "@/lib/settings";
 import { generateSecret, hashSecret } from "@/lib/crypto";
 import { starterCost, dataCenters, forecast, hostname, NetGrid, type VPS } from "@/lib/netgrid";
 import { seal, unseal } from "@/lib/dedicated-access";
-import { Cloudflare, serverHost } from "@/lib/cloudflare";
+import { ChallengeTimeout, Cloudflare, serverHost } from "@/lib/cloudflare";
 import { issueCertificate } from "./dedicated-cert";
 import { bootstrapSSH, installNode, publicKey } from "./dedicated-install";
 import { renewableProIds } from "@/lib/family-billing";
@@ -383,7 +383,7 @@ export async function runProvisioner(provider = new NetGrid()) {
     if (await processOperation(job, provider)) status = "succeeded";
     else if (job.attempts >= 60) throw new Review("Истекло время подготовки");
   } catch (ex) {
-    error = ex instanceof Review ? ex.message : "Не удалось выполнить операцию " + job.kind;
+    error = ex instanceof Review || ex instanceof ChallengeTimeout ? ex.message : "Не удалось выполнить операцию " + job.kind;
     if (ex instanceof Review || job.attempts >= 10) status = "needs_attention";
   }
   await db()

@@ -2,7 +2,8 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AlertTriangle, Apple, Globe, Monitor, Pencil, RefreshCw, Router, Smartphone } from "lucide-react";
+import { DeviceSetup } from "./DeviceSetup";
+import { AlertTriangle, Globe, Pencil, RefreshCw } from "lucide-react";
 import { CopyField } from "@/components/CopyButton";
 import { Badge } from "@/components/Section";
 import { CHECKOUT_TIMEOUT_MS, PaymentProgress, useResetOnPageRestore, type PaymentPhase } from "@/components/billing/PaymentProgress";
@@ -282,7 +283,7 @@ export function AccountDashboard() {
       </section>
 
       {/* Настройка устройств */}
-      {data.token ? <DevicesCard data={data} /> : (
+      {data.token ? <DeviceSetup dns={data.dns} appleUrl="/api/account/dns.mobileconfig" /> : (
         <section className="card">
           <h2 className="m-0 text-lg font-semibold">Настройка устройств</h2>
           <p className="mt-2 text-mute">Персональные адреса появятся после первой оплаты.</p>
@@ -445,83 +446,6 @@ function RegionCard({ data, busy, run }: { data: Summary; busy: string | null; r
             </label>
           );
         })}
-      </div>
-    </section>
-  );
-}
-
-function DevicesCard({ data }: { data: Summary }) {
-  const [tab, setTab] = useState<"apple" | "android" | "desktop" | "router">("apple");
-  const tabs = [
-    { id: "apple" as const, label: "iPhone / iPad / Mac", icon: Apple },
-    { id: "android" as const, label: "Android", icon: Smartphone },
-    { id: "desktop" as const, label: "Windows / браузеры", icon: Monitor },
-    { id: "router" as const, label: "Роутер / ПК", icon: Router },
-  ];
-  return (
-    <section className="card" aria-labelledby="dev-h">
-      <h2 id="dev-h" className="m-0 text-lg font-semibold">
-        Настройка устройств
-      </h2>
-      <p className="mt-1 text-sm text-mute">Персональные адреса — ваш ключ доступа. Не публикуйте их.</p>
-      <div className="mt-4 flex flex-wrap gap-2" role="tablist" aria-label="Тип устройства">
-        {tabs.map((t) => (
-          <button
-            key={t.id}
-            role="tab"
-            aria-selected={tab === t.id}
-            type="button"
-            onClick={() => setTab(t.id)}
-            className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-sm ${tab === t.id ? "border-accent bg-accent-soft text-accent font-semibold" : "border-line text-mute"}`}
-          >
-            <t.icon className="h-4 w-4" aria-hidden /> {t.label}
-          </button>
-        ))}
-      </div>
-      <div className="mt-4 grid gap-3" role="tabpanel">
-        {tab === "apple" ? (
-          <>
-            <ol className="prose-pereval m-0 grid gap-1.5 text-sm text-mute">
-              <li>Скачайте профиль и откройте его. На iPhone: Настройки → Профиль загружен → Установить.</li>
-              <li>На Mac: Системные настройки → Конфиденциальность и безопасность → Профили → Установить.</li>
-              <li>Готово: DNS-over-HTTPS работает в Wi-Fi и сотовой сети.</li>
-            </ol>
-            <a href="/api/account/dns.mobileconfig" className="btn-primary w-fit">
-              Скачать профиль для Apple
-            </a>
-            {data.dns.dohUrl ? <CopyField label="DoH URL (если настраиваете вручную)" value={data.dns.dohUrl} /> : null}
-          </>
-        ) : null}
-        {tab === "android" ? (
-          <>
-            <ol className="prose-pereval m-0 grid gap-1.5 text-sm text-mute">
-              <li>Настройки → Сеть и интернет → Частный DNS (Private DNS).</li>
-              <li>Выберите «Имя хоста поставщика частного DNS» и вставьте адрес ниже.</li>
-              <li>Сохраните. Работает во всех сетях без приложений.</li>
-            </ol>
-            {data.dns.dotHost ? <CopyField label="Имя хоста частного DNS (DoT)" value={data.dns.dotHost} /> : null}
-          </>
-        ) : null}
-        {tab === "desktop" ? (
-          <>
-            <ol className="prose-pereval m-0 grid gap-1.5 text-sm text-mute">
-              <li>Windows 11: Параметры → Сеть и интернет → Wi-Fi/Ethernet → Назначение DNS-сервера → Вручную → IPv4, укажите IP ниже, шифрование «Только зашифрованные» и шаблон DoH.</li>
-              <li>Chrome / Edge / Яндекс / Firefox: в настройках безопасности включите DNS-over-HTTPS с «своим провайдером» и вставьте DoH URL.</li>
-            </ol>
-            {data.dns.dohUrl ? <CopyField label="DoH URL" value={data.dns.dohUrl} /> : null}
-            <CopyField label="IP DNS-сервера" value={data.dns.dnsIp || "—"} />
-          </>
-        ) : null}
-        {tab === "router" ? (
-          <>
-            <ol className="prose-pereval m-0 grid gap-1.5 text-sm text-mute">
-              <li>Привяжите внешний IP вашей сети в блоке «IP-адреса и DDNS» ниже (или настройте DDNS, если IP меняется).</li>
-              <li>В роутере или ПК укажите IP DNS-сервера ниже как единственный DNS.</li>
-              <li>Все устройства сети получат доступ без настройки каждого.</li>
-            </ol>
-            <CopyField label="IP DNS-сервера" value={data.dns.dnsIp || "—"} />
-          </>
-        ) : null}
       </div>
     </section>
   );

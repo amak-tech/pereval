@@ -15,7 +15,8 @@ vi.mock("../db/client", async (original) => ({
 }));
 vi.mock("@/jobs/dedicated-install", () => ({ publicKey: () => "test", installNode: vi.fn() }));
 const sync = vi.hoisted(() => vi.fn());
-vi.mock("../cloudflare", () => ({
+vi.mock("../cloudflare", async (original) => ({
+  ...await original<typeof import("../cloudflare")>(),
   Cloudflare: class {
     sync = sync;
   },

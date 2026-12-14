@@ -2,6 +2,7 @@
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import type { Action, dedicatedAccount } from "@/lib/dedicated-account";
+import { DeviceSetup } from "@/components/account/DeviceSetup";
 import { CopyField } from "@/components/CopyButton";
 
 type Server = NonNullable<Awaited<ReturnType<typeof dedicatedAccount>>>;
@@ -201,8 +202,8 @@ export function Dashboard({ server: s, locations, limits }: Props) {
                 </form>
                 <div className={row}>
                   {s.secureReady && (
-                    <button className={button} onClick={() => show(p.id)}>
-                      Подключение
+                    <button type="button" className={button} aria-expanded={addresses?.id === p.id} onClick={() => show(p.id)}>
+                      {addresses?.id === p.id ? "Скрыть настройки" : "Настроить устройство"}
                     </button>
                   )}
                   <button
@@ -227,11 +228,11 @@ export function Dashboard({ server: s, locations, limits }: Props) {
                   <small>Активность {new Date(p.lastSeen).toLocaleString("ru-RU", { timeZone: "Europe/Minsk" })}</small>
                 )}
                 {s.secureReady && addresses?.id === p.id && (
-                  <>
-                    <CopyField label="DoH" value={addresses.doh} />
-                    <CopyField label="DoT" value={addresses.dot} />
-                    <a href={api + "mobileconfig?id=" + encodeURIComponent(p.id)}>Скачать профиль Apple</a>
-                  </>
+                  <DeviceSetup
+                    profile={p.label}
+                    dns={{ dohUrl: addresses.doh, dotHost: addresses.dot, dnsIp: s.ip }}
+                    appleUrl={api + "mobileconfig?id=" + encodeURIComponent(p.id)}
+                  />
                 )}
               </div>
             ))}
