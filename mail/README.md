@@ -27,11 +27,9 @@ Workflow `Mail (pereval.top)` запускается при изменениях
 - Добавьте `MX 10 mail.pereval.top.`
   для `pereval.top`. Проверьте доступность TCP/25 снаружи и исходящий TCP/25
   на CP. У провайдера CP задайте PTR на `mail.pereval.top`.
-- Для DKIM выполните на CP из `/opt/pereval-mail` команду
-  `docker exec "$(docker ps -q --filter label=com.docker.compose.project=pereval-mail --filter label=com.docker.compose.service=mailserver)" setup config dkim keysize 2048 domain pereval.top`.
-  Опубликуйте TXT из `config/opendkim/keys/pereval.top/mail.txt` как
-  `mail._domainkey.pereval.top` и перезапустите контейнер, чтобы он прочитал
-  ключ. Закрытый ключ остаётся на CP в каталоге конфигурации.
+- DKIM использует RSA-ключ из секрета GitHub Actions `MAIL_DKIM_PRIVATE_KEY`
+  в формате PEM. Опубликуйте производный публичный ключ как TXT
+  `mail._domainkey.pereval.top` со значением `v=DKIM1; k=rsa; p=<base64>`.
 - Опубликуйте одну SPF-запись TXT для `pereval.top`, включив CP и
   действующие источники почты домена. Для отправки только с опубликованного
   MX подойдёт `v=spf1 mx ~all`.

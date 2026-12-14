@@ -2,6 +2,7 @@
 
 import json
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -45,9 +46,30 @@ def main():
         )
         hashes[address] = "{SHA512-CRYPT}" + result.stdout.strip()
 
+    private_key = passwords.get("dkim", "")
+    subprocess.run(
+        ["openssl", "rsa", "-check", "-noout"],
+        input=private_key,
+        text=True,
+        stdout=subprocess.DEVNULL,
+        check=True,
+    )
+
     os.umask(0o077)
     config = Path("config")
     config.mkdir(exist_ok=True)
+    opendkim = config / "opendkim"
+    shutil.copytree("opendkim", opendkim, dirs_exist_ok=True)
+    key_dir = opendkim / "keys" / "pereval.top"
+    key_dir.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(mode="w", dir=key_dir, delete=False) as output:
+        key_path = Path(output.name)
+        try:
+            output.write(private_key.rstrip() + "\n")
+            output.close()
+            key_path.replace(key_dir / "mail.private")
+        finally:
+            key_path.unlink(missing_ok=True)
     update_map(config / "postfix-accounts.cf", "|", hashes)
     update_map(config / "postfix-virtual.cf", None, {
         "abuse@pereval.top": "support@pereval.top",

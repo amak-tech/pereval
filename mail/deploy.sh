@@ -8,7 +8,10 @@ if [[ $(id -u) != 0 ]]; then
 fi
 "${as_root[@]}" install -m 0644 pereval-mail-cert.{service,timer} /etc/systemd/system/
 "${as_root[@]}" systemctl daemon-reload
-"${as_root[@]}" systemctl start pereval-mail-cert.service
+if ! "${as_root[@]}" systemctl start pereval-mail-cert.service; then
+  "${as_root[@]}" journalctl -u pereval-mail-cert.service -n 70 --no-pager
+  exit 1
+fi
 "${as_root[@]}" systemctl enable --now pereval-mail-cert.timer
 "${as_root[@]}" systemctl is-active --quiet pereval-mail-cert.timer
 
@@ -18,3 +21,4 @@ docker compose up -d --force-recreate --wait --wait-timeout 180
 docker compose exec -T mailserver doveadm user admin@pereval.top
 docker compose exec -T mailserver doveadm user support@pereval.top
 test "$(docker compose exec -T mailserver postmap -q abuse@pereval.top texthash:/etc/postfix/virtual)" = support@pereval.top
+docker compose exec -T mailserver opendkim -n
