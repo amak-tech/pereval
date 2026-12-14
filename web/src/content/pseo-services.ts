@@ -450,6 +450,16 @@ const OVERRIDES: Record<string, ServiceOverride> = {
     recommendedDevices: ["windows-11", "macos", "browsers", "corporate-vpn", "linux"],
     priority: 0.74,
   },
+  pendo: {
+    shortName: "Pendo",
+    title: `Pendo (pendo.io) без VPN в России и Беларуси — Smart DNS ${SITE.name}`,
+    description: `Доступ к платформе продуктовой аналитики, онбординга и обратной связи Pendo (pendo.io) из России и Беларуси без VPN через бесплатный Smart DNS ${SITE.name}.`,
+    h1: "Как открыть Pendo (pendo.io) без VPN в России и Беларуси",
+    errorBadge: "Ограничение доступа по IP",
+    lead: "Платформа продуктовой аналитики, подсказок в интерфейсе и обратной связи Pendo (pendo.io) ограничивает доступ к сайту, рабочей панели и SDK при прямом подключении с российских и белорусских IP-адресов. Бесплатный Smart DNS направляет домены Pendo через зарубежный узел без установки VPN-клиента и разрыва корпоративной сети.",
+    recommendedDevices: ["macos", "windows-11", "browsers", "corporate-vpn", "linux"],
+    priority: 0.74,
+  },
   notion: {
     shortName: "Notion",
     title: `Как открыть Notion в России без VPN в 2026 году (ошибка 403) — ${SITE.name} Pro`,
