@@ -3,6 +3,7 @@
 фейковый upstream (UDP+TCP на 127.0.0.1), самоподписанный сертификат через openssl."""
 
 import asyncio
+import errno
 import shutil
 import socket
 import struct
@@ -124,11 +125,23 @@ class FakeUpstream:
 
     async def start(self):
         loop = asyncio.get_running_loop()
-        self.port = free_port(socket.SOCK_DGRAM)
-        self.udp_transport, _ = await loop.create_datagram_endpoint(
-            lambda: FakeUpstream._Udp(self), local_addr=(self.host, self.port))
-        self.tcp_server = await asyncio.start_server(self._tcp_client, self.host, self.port)
-        return self
+        # UDP и TCP используют независимые пространства портов. Держим UDP
+        # открытым до привязки TCP и при конфликте запрашиваем новую пару.
+        for attempt in range(10):
+            udp, _ = await loop.create_datagram_endpoint(
+                lambda: FakeUpstream._Udp(self), local_addr=(self.host, 0))
+            port = udp.get_extra_info("sockname")[1]
+            try:
+                tcp = await asyncio.start_server(self._tcp_client, self.host, port)
+            except OSError as exc:
+                if exc.errno != errno.EADDRINUSE or attempt == 9:
+                    raise
+            else:
+                self.port, self.udp_transport, self.tcp_server = port, udp, tcp
+                return self
+            finally:
+                if self.udp_transport is not udp:
+                    udp.close()
 
     async def stop(self):
         if self.udp_transport:
