@@ -1,0 +1,35 @@
+name: pereval-mail
+
+services:
+  mailserver:
+    image: ghcr.io/docker-mailserver/docker-mailserver:17.0.0
+    hostname: mail.pereval.top
+    env_file: mailserver.env
+    ports:
+      - "25:25"
+      - "587:587"
+      - "993:993"
+    volumes:
+      - mail-data:/var/mail
+      - mail-state:/var/mail-state
+      - ./config:/tmp/docker-mailserver
+      - cp-certificates:/etc/letsencrypt:ro
+    restart: unless-stopped
+    stop_grace_period: 1m
+    healthcheck:
+      test: ["CMD-SHELL", "postfix status && doveadm service status imap-login >/dev/null"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+    logging:
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  mail-data:
+  mail-state:
+  cp-certificates:
+    external: true
+    name: ${CP_CERT_VOLUME:?CP certificate volume is required}

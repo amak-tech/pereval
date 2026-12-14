@@ -1,0 +1,47 @@
+name: Mail (pereval.top)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "mail/**"
+      - ".github/workflows/mail.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: pereval-mail-deploy
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: pereval-top
+    steps:
+      - uses: actions/checkout@v5
+      - name: Deploy Docker Mailserver on CP
+        env:
+          CP_HOST: ${{ secrets.CP_HOST }}
+          CP_SSH_USER: ${{ secrets.CP_SSH_USER }}
+          CP_SSH_KEY: ${{ secrets.CP_SSH_KEY }}
+          MAIL_ADMIN_PASSWORD: ${{ secrets.MAIL_ADMIN_PASSWORD }}
+          MAIL_SUPPORT_PASSWORD: ${{ secrets.MAIL_SUPPORT_PASSWORD }}
+        run: |
+          set -euo pipefail
+          : "${MAIL_ADMIN_PASSWORD:?Set GitHub secret MAIL_ADMIN_PASSWORD}"
+          : "${MAIL_SUPPORT_PASSWORD:?Set GitHub secret MAIL_SUPPORT_PASSWORD}"
+          ssh_dir=$(mktemp -d)
+          trap 'rm -rf "$ssh_dir"' EXIT
+          umask 077
+          printf '%s\n' "$CP_SSH_KEY" > "$ssh_dir/key"
+          opts=(-i "$ssh_dir/key" -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o "UserKnownHostsFile=$ssh_dir/known_hosts")
+          target="${CP_SSH_USER}@${CP_HOST}"
+          ssh "${opts[@]}" "$target" 'umask 077; mkdir -p /opt/pereval-mail'
+          scp "${opts[@]}" mail/{compose.yaml,mailserver.env,deploy.sh,sync-accounts.py} "$target:/opt/pereval-mail/"
+          jq -n '{
+            "admin@pereval.top": env.MAIL_ADMIN_PASSWORD,
+            "support@pereval.top": env.MAIL_SUPPORT_PASSWORD
+          }' | ssh "${opts[@]}" "$target" 'bash /opt/pereval-mail/deploy.sh'
