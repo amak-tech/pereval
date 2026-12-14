@@ -116,6 +116,10 @@ nodes:
       name: fweu-ai-7
       pools: [ ai ]
 
+    - ip: 144.31.159.55
+      name: fweu-ai-8
+      pools: [ ai ]
+
 
 dnsmasq_options:
   - listen-address=0.0.0.0
