@@ -2,20 +2,15 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-nginx=$(docker compose --project-directory /opt/pereval --env-file /opt/pereval/.env --env-file /opt/pereval/.image.env ps -q nginx)
-test -n "$nginx"
-CP_CERT_VOLUME=$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/etc/letsencrypt"}}{{.Name}}{{end}}{{end}}' "$nginx")
-test -n "$CP_CERT_VOLUME"
-export CP_CERT_VOLUME
-
-# Check the published CP certificate before starting the mail service.
-docker exec "$nginx" sh -ec '
-  cd /etc/letsencrypt/pereval
-  test ! -e .selfsigned
-  openssl x509 -in fullchain.pem -noout -checkend 86400
-  openssl x509 -in fullchain.pem -noout -checkhost mail.pereval.top |
-    grep -q "does match certificate"
-'
+as_root=()
+if [[ $(id -u) != 0 ]]; then
+  as_root=(sudo -n)
+fi
+"${as_root[@]}" install -m 0644 pereval-mail-cert.{service,timer} /etc/systemd/system/
+"${as_root[@]}" systemctl daemon-reload
+"${as_root[@]}" systemctl start pereval-mail-cert.service
+"${as_root[@]}" systemctl enable --now pereval-mail-cert.timer
+"${as_root[@]}" systemctl is-active --quiet pereval-mail-cert.timer
 
 docker compose pull
 python3 sync-accounts.py

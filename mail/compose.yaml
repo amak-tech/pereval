@@ -13,7 +13,7 @@ services:
       - mail-data:/var/mail
       - mail-state:/var/mail-state
       - ./config:/tmp/docker-mailserver
-      - cp-certificates:/etc/letsencrypt:ro
+      - mail-certificates:/etc/letsencrypt:ro
     restart: unless-stopped
     stop_grace_period: 1m
     healthcheck:
@@ -27,9 +27,17 @@ services:
         max-size: "10m"
         max-file: "3"
 
+  certbot:
+    image: certbot/certbot:v5.4.0
+    profiles: ["tools"]
+    volumes:
+      - mail-certificates:/etc/letsencrypt
+      - acme-webroot:/var/www/certbot
+
 volumes:
   mail-data:
   mail-state:
-  cp-certificates:
+  mail-certificates:
+  acme-webroot:
     external: true
-    name: ${CP_CERT_VOLUME:?CP certificate volume is required}
+    name: pereval_certbot-www

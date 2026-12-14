@@ -40,7 +40,7 @@ jobs:
           opts=(-i "$ssh_dir/key" -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o "UserKnownHostsFile=$ssh_dir/known_hosts")
           target="${CP_SSH_USER}@${CP_HOST}"
           ssh "${opts[@]}" "$target" 'umask 077; mkdir -p /opt/pereval-mail'
-          scp "${opts[@]}" mail/{compose.yaml,mailserver.env,deploy.sh,sync-accounts.py} "$target:/opt/pereval-mail/"
+          scp "${opts[@]}" mail/{compose.yaml,mailserver.env,deploy.sh,renew-cert.sh,sync-accounts.py,pereval-mail-cert.service,pereval-mail-cert.timer} "$target:/opt/pereval-mail/"
           jq -n '{
             "admin@pereval.top": env.MAIL_ADMIN_PASSWORD,
             "support@pereval.top": env.MAIL_SUPPORT_PASSWORD
