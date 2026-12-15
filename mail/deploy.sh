@@ -22,3 +22,7 @@ docker compose exec -T mailserver doveadm user admin@pereval.top
 docker compose exec -T mailserver doveadm user support@pereval.top
 test "$(docker compose exec -T mailserver postmap -q abuse@pereval.top texthash:/etc/postfix/virtual)" = support@pereval.top
 docker compose exec -T mailserver opendkim -n
+
+test "$(docker compose exec -T mailserver postconf -h relayhost)" = '[smtp-pulse.com]:2525'
+test "$(docker compose exec -T mailserver postconf -h smtp_sasl_auth_enable)" = yes
+test "$(docker compose exec -T mailserver postconf -h smtp_tls_security_level)" = secure

@@ -39,3 +39,9 @@ Workflow `Mail (pereval.top)` запускается при изменениях
   получателю.
 
 SMTP сайта и фоновых задач по-прежнему управляется секретами workflow Web.
+
+Исходящая почта Docker Mailserver передаётся в SendPulse
+(`smtp-pulse.com:2525`, STARTTLS с проверкой сертификата). Задайте логин
+и пароль SMTP в GitHub Actions Secrets `MAIL_RELAY_USERNAME` и
+`MAIL_RELAY_PASSWORD`. Деплой проверяет вход в SendPulse до применения
+конфигурации и загружает учётные данные в закрытую карту Postfix на CP.

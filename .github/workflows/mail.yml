@@ -28,6 +28,8 @@ jobs:
           CP_SSH_USER: ${{ secrets.CP_SSH_USER }}
           CP_SSH_KEY: ${{ secrets.CP_SSH_KEY }}
           MAIL_DKIM_PRIVATE_KEY: ${{ secrets.MAIL_DKIM_PRIVATE_KEY }}
+          MAIL_RELAY_USERNAME: ${{ secrets.MAIL_RELAY_USERNAME }}
+          MAIL_RELAY_PASSWORD: ${{ secrets.MAIL_RELAY_PASSWORD }}
           MAIL_ADMIN_PASSWORD: ${{ secrets.MAIL_ADMIN_PASSWORD }}
           MAIL_SUPPORT_PASSWORD: ${{ secrets.MAIL_SUPPORT_PASSWORD }}
         run: |
@@ -35,6 +37,8 @@ jobs:
           : "${MAIL_ADMIN_PASSWORD:?Set GitHub secret MAIL_ADMIN_PASSWORD}"
           : "${MAIL_SUPPORT_PASSWORD:?Set GitHub secret MAIL_SUPPORT_PASSWORD}"
           : "${MAIL_DKIM_PRIVATE_KEY:?Set GitHub secret MAIL_DKIM_PRIVATE_KEY}"
+          : "${MAIL_RELAY_USERNAME:?Set GitHub secret MAIL_RELAY_USERNAME}"
+          : "${MAIL_RELAY_PASSWORD:?Set GitHub secret MAIL_RELAY_PASSWORD}"
           ssh_dir=$(mktemp -d)
           trap 'rm -rf "$ssh_dir"' EXIT
           umask 077
@@ -42,10 +46,12 @@ jobs:
           opts=(-i "$ssh_dir/key" -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=4 -o StrictHostKeyChecking=accept-new -o "UserKnownHostsFile=$ssh_dir/known_hosts")
           target="${CP_SSH_USER}@${CP_HOST}"
           ssh "${opts[@]}" "$target" 'umask 077; mkdir -p /opt/pereval-mail'
-          scp "${opts[@]}" mail/{compose.yaml,mailserver.env,deploy.sh,renew-cert.sh,sync-accounts.py,pereval-mail-cert.service,pereval-mail-cert.timer} "$target:/opt/pereval-mail/"
+          scp "${opts[@]}" mail/{compose.yaml,mailserver.env,postfix-main.cf,deploy.sh,renew-cert.sh,sync-accounts.py,pereval-mail-cert.service,pereval-mail-cert.timer} "$target:/opt/pereval-mail/"
           scp "${opts[@]}" -r mail/opendkim "$target:/opt/pereval-mail/"
           jq -n '{
             "admin@pereval.top": env.MAIL_ADMIN_PASSWORD,
             "support@pereval.top": env.MAIL_SUPPORT_PASSWORD,
-            "dkim": env.MAIL_DKIM_PRIVATE_KEY
+            "dkim": env.MAIL_DKIM_PRIVATE_KEY,
+            "relay_username": env.MAIL_RELAY_USERNAME,
+            "relay_password": env.MAIL_RELAY_PASSWORD
           }' | ssh "${opts[@]}" "$target" 'bash /opt/pereval-mail/deploy.sh'

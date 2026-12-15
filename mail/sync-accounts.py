@@ -1,8 +1,10 @@
-"""Read the two passwords from stdin and reconcile Docker Mailserver maps."""
+"""Read deployment secrets from stdin and reconcile Docker Mailserver maps."""
 
 import json
 import os
 import shutil
+import smtplib
+import ssl
 from pathlib import Path
 import subprocess
 import sys
@@ -29,8 +31,30 @@ def update_map(path, separator, entries):
             temporary.unlink(missing_ok=True)
 
 
+def check_relay(username, password):
+    if (
+        not username
+        or any(character.isspace() or character in ":\0" for character in username)
+        or not password
+        or any(character.isspace() or character == "\0" for character in password)
+    ):
+        sys.exit("Missing or invalid SendPulse SMTP credentials")
+
+    try:
+        with smtplib.SMTP("smtp-pulse.com", 2525, timeout=15) as smtp:
+            smtp.starttls(context=ssl.create_default_context())
+            smtp.login(username, password)
+    except smtplib.SMTPResponseException as error:
+        sys.exit(f"SendPulse SMTP check failed (SMTP {error.smtp_code})")
+    print("SendPulse SMTP authentication over TLS succeeded")
+
+
 def main():
     passwords = json.load(sys.stdin)
+    relay_user = passwords.get("relay_username", "")
+    relay_password = passwords.get("relay_password", "")
+    check_relay(relay_user, relay_password)
+
     addresses = ("admin@pereval.top", "support@pereval.top")
     hashes = {}
     for address in addresses:
@@ -58,6 +82,10 @@ def main():
     os.umask(0o077)
     config = Path("config")
     config.mkdir(exist_ok=True)
+    shutil.copyfile("postfix-main.cf", config / "postfix-main.cf")
+    update_map(config / "postfix-sasl-password.cf", None, {
+        "[smtp-pulse.com]:2525": f"{relay_user}:{relay_password}",
+    })
     opendkim = config / "opendkim"
     shutil.copytree("opendkim", opendkim, dirs_exist_ok=True)
     key_dir = opendkim / "keys" / "pereval.top"
