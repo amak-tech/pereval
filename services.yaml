@@ -531,6 +531,13 @@ categories:
           - diabrowser.com
           - diabrowser.engineering
           - thebrowser.company
+          # Явные адреса входа, обновлений и ИИ нужны для /etc/hosts.
+          - auth.diabrowser.com
+          - releases.diabrowser.com
+          - ai-service.diabrowser.engineering
+          - artifactcdn.diabrowser.engineering
+          # Dia загружает отсюда конфигурацию панели команд, памяти и работы с веб-контентом.
+          - content.arc.net
       - name: Command Code
         slug: command-code
         note: "Терминальный ИИ-агент для разработки Command Code (commandcode.ai) и облачные модели/API ограничивают прямые подключения с IP-адресов РФ и РБ."
