@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" version="1.2" baseProfile="tiny-ps" viewBox="0 0 640 640">
+  <title>Перевал</title>
+  <rect width="640" height="640" fill="#171c2a"/>
+  <g transform="translate(64 64)">
+    <path d="M44 404 152 150V404Z M360 124 468 404H360Z" fill="#f3f5fa"/>
+    <path d="M152 150 228 270 166 404H152Z M360 124 284 270 346 404H360Z" fill="#8396ba"/>
+    <path d="M245 244Q256 233 267 244L332 390Q338 404 323 404H189Q174 404 180 390Z" fill="#4585ff"/>
+    <path d="M256 264V300 M256 328V380" fill="none" stroke="#ffffff" stroke-width="10" stroke-linecap="round"/>
+    <path d="M256 72Q256 142 326 142Q256 142 256 212Q256 142 186 142Q256 142 256 72Z" fill="#9ec0ff"/>
+  </g>
+</svg>
