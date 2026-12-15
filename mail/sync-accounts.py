@@ -55,7 +55,7 @@ def main():
     relay_password = passwords.get("relay_password", "")
     check_relay(relay_user, relay_password)
 
-    addresses = ("admin@pereval.top", "support@pereval.top")
+    addresses = ("admin@pereval.top", "support@pereval.top", "no-reply@pereval.top")
     hashes = {}
     for address in addresses:
         password = passwords.get(address)

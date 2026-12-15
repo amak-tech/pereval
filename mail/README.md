@@ -13,8 +13,8 @@ Certbot выпускает отдельный сертификат Let's Encrypt
 Workflow `Mail (pereval.top)` запускается при изменениях в этой папке в
 `main` и вручную. Он использует существующие `CP_HOST`, `CP_SSH_USER` и
 `CP_SSH_KEY`. В GitHub Actions Secrets задаются однострочные пароли
-`MAIL_ADMIN_PASSWORD` и `MAIL_SUPPORT_PASSWORD`. После ротации секретов
-запустите workflow вручную. Деплой обновляет оба ящика и алиас
+`MAIL_ADMIN_PASSWORD`, `MAIL_SUPPORT_PASSWORD` и `MAIL_NO_REPLY_PASSWORD`.
+После ротации секретов запустите workflow вручную. Деплой обновляет три ящика и алиас
 `abuse@pereval.top → support@pereval.top`, затем проверяет их в контейнере.
 
 Почта и состояние хранятся в именованных томах `pereval-mail_mail-data` и
@@ -38,7 +38,11 @@ Workflow `Mail (pereval.top)` запускается при изменениях
   Проверьте SPF, DKIM и DMARC по заголовкам письма, доставленного внешнему
   получателю.
 
-SMTP сайта и фоновых задач по-прежнему управляется секретами workflow Web.
+Сайт и фоновые задачи отправляют письма через `mail.pereval.top:587` (STARTTLS).
+В секретах workflow Web задайте `SMTP_HOST=mail.pereval.top`, `SMTP_PORT=587`
+и `SMTP_USERNAME=MAIL_FROM=no-reply@pereval.top` (два отдельных секрета).
+Значение `SMTP_PASSWORD` должно совпадать с `MAIL_NO_REPLY_PASSWORD`.
+При ротации сначала запустите workflow Mail, затем примените настройки workflow Web.
 
 Исходящая почта Docker Mailserver передаётся в SendPulse
 (`smtp-pulse.com:2525`, STARTTLS с проверкой сертификата). Задайте логин
