@@ -1201,6 +1201,8 @@ pro:
             - xbox.com
             - xboxlive.com
             - xboxservices.com
+            # Каталог Microsoft Store на Xbox. В части сетей РФ прямой TLS к нему зависает.
+            - displaycatalog.mp.microsoft.com
         - name: PlayStation Network
           slug: playstation
           note: "Вход в учётную запись PSN, работа PlayStation Store и сетевых служб консолей PS4/PS5 ограничены для прямых подключений из региона."
