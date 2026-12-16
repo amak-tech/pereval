@@ -9,7 +9,8 @@ import { normalizeDomain, parents } from "./domain-list";
 
 type Node = typeof schema.nodes.$inferSelect;
 const cfg = raw.dedicated;
-const revision = sha256Hex(JSON.stringify([cfg, catalog.categories, catalog.passthrough]));
+const checkDomain = catalog.meta.check_domain;
+const revision = sha256Hex(JSON.stringify([cfg, catalog.categories, catalog.passthrough, checkDomain]));
 export const CONFIG_CHANNEL = "pereval_node_config";
 
 // Recheck the assignment even when a long poll was authenticated before a reassignment.
@@ -59,6 +60,8 @@ export async function dedicatedSnapshot(node: Node) {
       where c.server_id=${row.id} and c.enabled and d.status in ('pending','active','applied')` : [];
     const exclusions = await tx`select domain from dedicated_exclusions where server_id=${row.id}`;
     const names = extra.map(r => String(r.domain));
+    // Existing nodes already proxy these domains with their normal DNS and SNI ACL.
+    if (mode === "proxy" && checkDomain) names.push(checkDomain);
     const base = buildDomains(row.disabled_categories,names,exclusions.map(r => r.domain),[]);
     // Only send relevant restrictions, including forbidden children of allowed domains.
     const suffixes = [...new Set(base.allowed.flatMap(parents))];

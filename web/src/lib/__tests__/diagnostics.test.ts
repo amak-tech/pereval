@@ -3,6 +3,7 @@ import type { Catalog } from "@/lib/catalog";
 import {
   buildSupportReport,
   computeVerdict,
+  decodeBeacon,
   lookupDomainInCatalog,
   type BeaconResult,
   type CheckAccountContext,
@@ -172,6 +173,24 @@ describe("computeVerdict", () => {
     expect(v.tone).toBe("ok");
   });
 
+  it("confirms Dedicated independently of the control service responses", () => {
+    const beacon = decodeBeacon({ pereval: true, tier: "dedicated", mode: "proxy" }, 30);
+    const connected = computeVerdict({ beacon, probes: ALL_OK_PROBES, account: null });
+    expect(connected.kind).toBe("ok");
+    expect(connected.title).toContain("Dedicated");
+    const partial = computeVerdict({ beacon, probes: ALL_FAIL_PROBES, account: null });
+    expect(partial.kind).toBe("partial");
+    expect(partial.title).toContain("Dedicated");
+  });
+
+  it("uses Dedicated setup guidance when its owner reaches the beacon directly", () => {
+    const beacon = decodeBeacon({ pereval: false, tier: "none", mode: "none" }, 30);
+    const verdict = computeVerdict({
+      beacon, probes: ALL_OK_PROBES, account: null, dedicated: { dnsIp: "192.0.2.1", disabledCategories: [] },
+    });
+    expect(verdict.steps[0]?.href).toBe("/account/dedicated");
+  });
+
   it("returns tspu_or_network when DNS is active but all probes fail", () => {
     const beacon: BeaconResult = { state: "ok", pereval: true, tier: "free", mode: "proxy", ms: 35 };
     const v = computeVerdict({ beacon, probes: ALL_FAIL_PROBES, account: null });
@@ -273,6 +292,7 @@ describe("GET /api/check/context", () => {
     expect(body.checkUrl).toMatch(/^https:\/\/check\..+\/ping$/);
     expect(body.ipv6CheckUrl).toBeNull();
     expect(body.account).toBeNull();
+    expect(body.dedicated).toBeNull();
     expect(body.free.dnsIp).toBeTruthy();
   });
 });

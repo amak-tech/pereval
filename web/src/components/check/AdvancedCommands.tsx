@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useState } from "react";
 import { ChevronDown, Terminal } from "lucide-react";
 import { CopyButton } from "@/components/CopyButton";
@@ -32,7 +33,7 @@ function buildCommands(
   os: OsKey,
   domain: string,
   checkDomain: string,
-  dnsIp: string,
+  dnsIp: string | null,
 ): CommandCard[] {
   if (os === "windows") {
     return [
@@ -41,11 +42,11 @@ function buildCommands(
         hint: "Проверяет, через какой DNS резолвятся домены прямо сейчас (запускайте в PowerShell или cmd).",
         command: `nslookup ${checkDomain}\nnslookup ${domain}`,
       },
-      {
+      ...(dnsIp ? [{
         title: "2. Прямой запрос к DNS Перевала (проверка перехвата UDP/53)",
         hint: "Если системный nslookup даёт чужой IP, а эта команда даёт IP Перевала — DNS просто не применился. Если и здесь чужой IP или таймаут — провайдер перехватывает порт 53 (нужен DoH/DoT).",
         command: `nslookup ${domain} ${dnsIp}`,
-      },
+      }] : []),
       {
         title: "3. Проверка утечки IPv6 (запись AAAA)",
         hint: "В ответе не должно быть IPv6-адресов. Если вернулся адрес с двоеточиями — отключите IPv6 в свойствах адаптера.",
@@ -65,11 +66,11 @@ function buildCommands(
       hint: "Проверяет, какие IPv4-адреса возвращает текущий системный резолвер.",
       command: `dig +short A ${checkDomain}\ndig +short A ${domain}`,
     },
-    {
+    ...(dnsIp ? [{
       title: "2. Прямой запрос к DNS Перевала (проверка перехвата UDP/53)",
       hint: "Сравнивает ответ напрямую от DNS Перевала. Если ответ чужой или таймаут — провайдер перехватывает UDP/53, используйте DoH/DoT.",
       command: `dig +short A ${domain} @${dnsIp}`,
-    },
+    }] : []),
     {
       title: "3. Проверка утечки IPv6 (запись AAAA)",
       hint: "Вывод должен быть пустым. Если вернулся IPv6-адрес — трафик уходит мимо IPv4-прокси Перевала.",
@@ -139,16 +140,15 @@ export function AdvancedCommands({
   const [os, setOs] = useState<OsKey>(() => detectInitialOs());
 
   const checkDomain = context?.checkDomain || catalog.meta.check_domain || "check.pereval.top";
-  const usePro =
-    beacon?.state === "ok" && beacon.tier === "pro"
-      ? true
-      : Boolean(context?.account && context.pro?.dnsIp);
-  const dnsIp =
-    (usePro && context?.pro?.dnsIp) ||
-    context?.free.dnsIp ||
-    catalog.free.dns_ip;
+  const tier = beacon?.state === "ok" ? beacon.tier : "none";
+  let dnsIp = context?.free.dnsIp || catalog.free.dns_ip;
+  if (tier === "dedicated" || (tier === "none" && context?.dedicated)) {
+    dnsIp = context?.dedicated?.dnsIp ?? "";
+  } else if (tier === "pro" || (tier === "none" && context?.account)) {
+    dnsIp = context?.pro?.dnsIp || catalog.pro?.dns_ip || dnsIp;
+  }
 
-  const commands = buildCommands(os, targetDomain, checkDomain, dnsIp);
+  const commands = buildCommands(os, targetDomain, checkDomain, dnsIp || null);
   const freeIps = context?.free.workerIps ?? [catalog.free.dns_ip, ...catalog.free.workers.map((w) => w.ip)];
   const proIps = context?.pro?.workerIps ?? (catalog.pro ? catalog.pro.workers.map((w) => w.ip) : []);
 
@@ -198,8 +198,8 @@ export function AdvancedCommands({
             })}
           </div>
           <p className="m-0 text-xs text-mute">
-            Тестируемый домен: <code className="font-semibold text-ink">{targetDomain}</code> · DNS-сервер:{" "}
-            <code className="font-semibold text-ink">{dnsIp}</code>
+            Тестируемый домен: <code className="font-semibold text-ink">{targetDomain}</code>
+            {dnsIp && <>{" · "}DNS-сервер: <code className="font-semibold text-ink">{dnsIp}</code></>}
           </p>
         </div>
 
@@ -212,6 +212,12 @@ export function AdvancedCommands({
               {" · "}Pro-узлы: <code className="text-ink">{Array.from(new Set(proIps)).join(", ")}</code>
             </>
           ) : null}
+          {context?.dedicated && (
+            <>{" · "}Dedicated: <code className="text-ink">{context.dedicated.dnsIp}</code></>
+          )}
+          {tier === "dedicated" && !context?.dedicated && (
+            <>{" · "}IP Dedicated указан в <Link href="/account/dedicated" className="underline">личном кабинете</Link></>
+          )}
           .
         </div>
 

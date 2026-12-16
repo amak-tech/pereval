@@ -2,6 +2,8 @@ import { expect, it, vi } from "vitest";
 import postgres from "postgres";
 import { sql, type schema } from "../db/client";
 import { buildDomains, dedicatedReport, dedicatedSnapshot, dedicatedVersion } from "../dedicated-config";
+import { catalog } from "../catalog";
+import { GET as ping } from "@/app/api/check/ping/route";
 
 vi.mock("../db/client", () => ({ sql: vi.fn() }));
 
@@ -29,12 +31,25 @@ it.skipIf(!process.env.DEDICATED_TEST_DATABASE_URL)("isolates tenants and reject
         await tx`insert into nodes (id,name,kind,secret_hash,tenant_user_id) values (${n},${n},'dedicated',${n},${n})`;
         await tx`insert into dedicated_servers (id,user_id,slug,location,status) values (${n},${n},${n},'nl','ready')`;
         await tx`insert into dedicated_instances (id,server_id,node_id,ip,dc_id,status,monthly_cost_cents_eur)
-            values (${n},${n},${n},'192.0.2.1',1,'ready',298)`;
+            values (${n},${n},${n},${n === "one" ? "192.0.2.1" : "192.0.2.2"},1,'ready',298)`;
         await tx`insert into dedicated_custom_services (id,server_id,name) values (${n},${n},'custom')`;
         await tx`insert into dedicated_custom_domains (service_id,domain) values (${n},${n+".example.org"})`;
       }
       const node = {id:"one",kind:"dedicated",tenantUserId:"one",secretHash:"one"} as typeof schema.nodes.$inferSelect;
+      async function beaconTier(ip: string) {
+        const response = await ping(new Request("https://check.pereval.top/ping", { headers: { "X-Real-IP": ip } }));
+        expect(response.status).toBe(200);
+        expect(response.headers.get("cache-control")).toBe("no-store");
+        return (await response.json()).tier;
+      }
+      expect(await beaconTier("192.0.2.1")).toBe("none");
+      expect((await dedicatedSnapshot(node)).allowed).not.toContain(catalog.meta.check_domain);
+      await tx`insert into subscriptions (id,user_id,plan,status,period_end)
+        values ('active-family','one','dedicated_family','active',now()+interval '1 day')`;
+      expect(await beaconTier("192.0.2.1")).toBe("dedicated");
+      expect(await beaconTier("192.0.2.2")).toBe("none");
       expect((await dedicatedSnapshot(node)).allowed).not.toContain("one.example.org");
+      expect((await dedicatedSnapshot(node)).allowed).toContain(catalog.meta.check_domain);
       await tx`insert into domain_blocklist_sources (id,version) values ('rkn',1),('mininform',1)`;
       await tx`insert into domain_blocklist_imports(id,source_id,base_version,published_version,author,digest,mode,report)
         values ('a','rkn',0,1,'a','a','replace','{}'),('b','mininform',0,1,'a','b','replace','{}')`;
@@ -50,6 +65,7 @@ it.skipIf(!process.env.DEDICATED_TEST_DATABASE_URL)("isolates tenants and reject
       await dedicatedReport(node,report);
       await tx`update dedicated_servers set status='suspended' where id='one'`;
       expect((await dedicatedSnapshot(node)).mode).toBe("plain");
+      expect(await beaconTier("192.0.2.1")).toBe("none");
       await expect(dedicatedReport(node,report)).rejects.toMatchObject({status:409});
       await tx`update nodes set enabled=false where id='one'`;
       await expect(dedicatedVersion(node)).rejects.toMatchObject({status:403});

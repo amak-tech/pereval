@@ -22,9 +22,11 @@ import { AdvancedCommands } from "@/components/check/AdvancedCommands";
 import { catalog } from "@/lib/catalog";
 import { SITE } from "@/content/site";
 import {
+  BEACON_TIER_NAMES,
   buildSupportReport,
   computeVerdict,
   CONTROL_PROBES,
+  decodeBeacon,
   lookupDomainInCatalog,
   type BeaconResult,
   type CheckContextResponse,
@@ -76,15 +78,7 @@ async function runBeaconProbe(checkUrl: string): Promise<BeaconResult> {
       tier?: unknown;
       mode?: unknown;
     };
-    const tier = data.tier === "free" || data.tier === "pro" || data.tier === "none" ? data.tier : "none";
-    const mode = data.mode === "proxy" || data.mode === "none" ? data.mode : "none";
-    return {
-      state: "ok",
-      pereval: Boolean(data.pereval),
-      tier,
-      mode,
-      ms,
-    };
+    return decodeBeacon(data, ms);
   } catch (err) {
     const ms = Math.round(performance.now() - started);
     const name = err instanceof Error ? err.name : "error";
@@ -177,7 +171,7 @@ export function DiagnosticsClient() {
       ctx = null;
     }
     if (runIdRef.current !== myRun) return;
-    if (ctx) setContext(ctx);
+    setContext(ctx);
 
     const checkUrl = ctx?.checkUrl || defaultCheckUrl;
     const freeHost = ctx?.free.domain || catalog.free.domain;
@@ -257,10 +251,15 @@ export function DiagnosticsClient() {
     [nodeProbes],
   );
 
+  const dedicatedActive = beacon?.state === "ok" && beacon.tier === "dedicated";
+  const proAccount = dedicatedActive || (beacon?.state === "ok" && beacon.tier === "none" && context?.dedicated)
+    ? null
+    : context?.account ?? null;
+  const disabledCategories = dedicatedActive ? context?.dedicated?.disabledCategories : proAccount?.disabledCategories;
   const domainCheck = useMemo(() => {
     if (!domainInput.trim()) return null;
-    return lookupDomainInCatalog(domainInput, catalog, context?.account?.disabledCategories ?? []);
-  }, [domainInput, context?.account?.disabledCategories]);
+    return lookupDomainInCatalog(domainInput, catalog, disabledCategories);
+  }, [domainInput, disabledCategories]);
 
   const targetDomain =
     domainCheck && domainCheck.status !== "invalid" ? domainCheck.normalizedHost : "claude.ai";
@@ -270,11 +269,12 @@ export function DiagnosticsClient() {
     return computeVerdict({
       beacon,
       probes: completedProbes,
-      account: context?.account ?? null,
+      account: proAccount,
+      dedicated: context?.dedicated,
       ipv6,
       domainCheck,
     });
-  }, [beacon, running, completedProbes, context?.account, ipv6, domainCheck]);
+  }, [beacon, running, completedProbes, proAccount, context?.dedicated, ipv6, domainCheck]);
 
   const supportReport = useMemo(() => {
     if (!verdict || !beacon) return "";
@@ -287,9 +287,9 @@ export function DiagnosticsClient() {
       probes: completedProbes,
       ipv6,
       domainCheck,
-      account: context?.account ?? null,
+      account: proAccount,
     });
-  }, [verdict, beacon, lastRunAt, completedNodes, completedProbes, ipv6, domainCheck, context?.account]);
+  }, [verdict, beacon, lastRunAt, completedNodes, completedProbes, ipv6, domainCheck, proAccount]);
 
   const toneClasses =
     verdict?.tone === "ok"
@@ -418,11 +418,9 @@ export function DiagnosticsClient() {
                 ? "Проверяем…"
                 : beacon.state === "error"
                   ? "Нет ответа от маячка"
-                  : beacon.tier === "pro"
-                    ? "Перевал Pro DNS"
-                    : beacon.tier === "free"
-                      ? "Перевал Free DNS"
-                      : "DNS Перевала не используется"}
+                  : beacon.tier === "none"
+                    ? "DNS Перевала не обнаружен"
+                    : `Перевал ${BEACON_TIER_NAMES[beacon.tier]} DNS`}
             </p>
             <p className="m-0 mt-1 font-mono text-xs text-mute">
               {beaconRunning || !beacon
@@ -491,7 +489,7 @@ export function DiagnosticsClient() {
         </div>
 
         {/* Состояние Pro-аккаунта (если авторизован) */}
-        {context?.account ? (
+        {proAccount ? (
           <div className="card p-4 sm:p-5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="m-0 text-[15px] font-semibold">Состояние вашего Pro-аккаунта</h3>
@@ -507,9 +505,9 @@ export function DiagnosticsClient() {
               <div className="rounded-lg border border-line bg-bg px-3 py-2">
                 <dt className="text-xs text-mute">Режим DNS</dt>
                 <dd className="m-0 mt-0.5 font-mono text-[13px] font-semibold">
-                  {context.account.mode === "proxy" ? (
+                  {proAccount.mode === "proxy" ? (
                     <span className="text-ok">proxy (активен)</span>
-                  ) : context.account.mode === "plain" ? (
+                  ) : proAccount.mode === "plain" ? (
                     <span className="text-warn">plain (без прокси)</span>
                   ) : (
                     <span className="text-err">deny (отключён)</span>
@@ -519,11 +517,11 @@ export function DiagnosticsClient() {
               <div className="rounded-lg border border-line bg-bg px-3 py-2">
                 <dt className="text-xs text-mute">Текущий IP в ACL</dt>
                 <dd className="m-0 mt-0.5 text-[13px] font-medium">
-                  {context.account.ipBound ? (
+                  {proAccount.ipBound ? (
                     <span className="text-ok">Привязан вручную</span>
-                  ) : context.account.ipInDynamicAcl ? (
+                  ) : proAccount.ipInDynamicAcl ? (
                     <span className="text-ok">
-                      В динамическом ACL до {formatDateTime(context.account.dynamicAclExpiresAt)}
+                      В динамическом ACL до {formatDateTime(proAccount.dynamicAclExpiresAt)}
                     </span>
                   ) : (
                     <span className="text-warn">Не найден в ACL</span>
@@ -533,14 +531,14 @@ export function DiagnosticsClient() {
               <div className="rounded-lg border border-line bg-bg px-3 py-2">
                 <dt className="text-xs text-mute">Последний DNS-запрос</dt>
                 <dd className="m-0 mt-0.5 font-mono text-[13px]">
-                  {formatDateTime(context.account.lastDnsSeenAt)}
+                  {formatDateTime(proAccount.lastDnsSeenAt)}
                 </dd>
               </div>
               <div className="rounded-lg border border-line bg-bg px-3 py-2">
                 <dt className="text-xs text-mute">Отключённые категории</dt>
                 <dd className="m-0 mt-0.5 text-[13px]">
-                  {context.account.disabledCategories.length > 0 ? (
-                    <span className="font-mono text-warn">{context.account.disabledCategories.join(", ")}</span>
+                  {proAccount.disabledCategories.length > 0 ? (
+                    <span className="font-mono text-warn">{proAccount.disabledCategories.join(", ")}</span>
                   ) : (
                     <span className="text-ok">Все включены</span>
                   )}
@@ -655,7 +653,7 @@ export function DiagnosticsClient() {
                         : "bg-accent/15 text-accent"
                     }`}
                   >
-                    {domainCheck.status === "free" ? "Входит в Free и Pro" : "Только в Pro"}
+                    {dedicatedActive ? "В каталоге Dedicated" : domainCheck.status === "free" ? "Входит в Free и Pro" : "Входит в Pro и Dedicated"}
                   </span>
                   <span className="font-semibold text-ink">{domainCheck.serviceName}</span>
                   <span className="font-mono text-xs text-mute">({domainCheck.matchedDomain})</span>
@@ -668,8 +666,8 @@ export function DiagnosticsClient() {
 
                 {domainCheck.categoryDisabled ? (
                   <p className="m-0 rounded-lg bg-warn-bg px-3 py-2 text-warn">
-                    Категория «{domainCheck.categoryName}» сейчас отключена в вашем Pro-аккаунте.{" "}
-                    <Link href="/account" className="font-medium text-warn underline">
+                    Категория «{domainCheck.categoryName}» сейчас отключена.{" "}
+                    <Link href={dedicatedActive ? "/account/dedicated" : "/account"} className="font-medium text-warn underline">
                       Включить в кабинете
                     </Link>
                   </p>

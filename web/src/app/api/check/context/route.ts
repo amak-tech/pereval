@@ -2,7 +2,7 @@ import { and, desc, eq, gt, sql as dsql } from "drizzle-orm";
 import { auth } from "@/lib/auth";
 import { catalog } from "@/lib/catalog";
 import { db, schema } from "@/lib/db/client";
-import { type CheckAccountContext, type CheckContextResponse } from "@/lib/diagnostics";
+import { type CheckAccountContext, type CheckContextResponse, type CheckDedicatedContext } from "@/lib/diagnostics";
 import { env } from "@/lib/env";
 import { handle, json } from "@/lib/http";
 import { clientIp, isPublicIPv4 } from "@/lib/ip";
@@ -18,7 +18,7 @@ async function loadAccountContext(userId: string, detectedIp: string | null): Pr
   const subs = await db()
     .select()
     .from(schema.subscriptions)
-    .where(eq(schema.subscriptions.userId, userId))
+    .where(and(eq(schema.subscriptions.userId, userId), eq(schema.subscriptions.plan, "pro")))
     .orderBy(desc(schema.subscriptions.updatedAt));
   const rank: Record<string, number> = { active: 5, past_due: 4, cancelled: 3, pending: 2, expired: 1 };
   const sub = subs.sort((a, b) => (rank[b.status] ?? 0) - (rank[a.status] ?? 0))[0] ?? null;
@@ -84,6 +84,20 @@ async function loadAccountContext(userId: string, detectedIp: string | null): Pr
   };
 }
 
+async function loadDedicatedContext(userId: string): Promise<CheckDedicatedContext | null> {
+  const { dedicatedServers: servers, dedicatedInstances: instances, nodes } = schema;
+  const [row] = await db()
+    .select({ dnsIp: dsql<string>`host(${instances.ip})`, disabledCategories: servers.disabledCategories })
+    .from(servers)
+    .innerJoin(instances, eq(instances.serverId, servers.id))
+    .innerJoin(nodes, eq(nodes.id, instances.nodeId))
+    .where(and(eq(servers.userId, userId), eq(servers.status, "ready"), eq(instances.status, "ready"),
+      eq(nodes.tenantUserId, userId), eq(nodes.enabled, true), eq(nodes.kind, "dedicated")))
+    .orderBy(desc(instances.createdAt))
+    .limit(1);
+  return row && isPublicIPv4(row.dnsIp) ? row : null;
+}
+
 export async function GET(req: Request) {
   return handle(async () => {
     const e = env();
@@ -102,10 +116,15 @@ export async function GET(req: Request) {
     const ipv6CheckUrl = e.IPV6_CHECK_URL.trim() || null;
 
     let account: CheckAccountContext | null = null;
+    let dedicated: CheckDedicatedContext | null = null;
     try {
       const session = await auth();
       if (session?.user?.id) {
-        account = await loadAccountContext(session.user.id, detectedIp);
+        const userId = session.user.id;
+        [account, dedicated] = await Promise.all([
+          loadAccountContext(userId, detectedIp).catch(() => null),
+          loadDedicatedContext(userId).catch(() => null),
+        ]);
       }
     } catch {
       // Неавторизованный запрос или недоступность сессии не должны ломать диагностику
@@ -139,6 +158,7 @@ export async function GET(req: Request) {
           }
         : null,
       account,
+      dedicated,
     };
 
     return json(payload);

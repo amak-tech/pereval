@@ -30,6 +30,11 @@ export type CheckAccountContext = {
   dotHost: string | null;
 };
 
+export type CheckDedicatedContext = {
+  dnsIp: string;
+  disabledCategories: string[];
+};
+
 export type CheckContextResponse = {
   detectedIp: string | null;
   checkDomain: string;
@@ -47,14 +52,17 @@ export type CheckContextResponse = {
     dnsIp: string;
     workerIps: string[];
   } | null;
+  dedicated: CheckDedicatedContext | null;
   account: CheckAccountContext | null;
 };
+
+export const BEACON_TIER_NAMES = { free: "Free", pro: "Pro", dedicated: "Dedicated" } as const;
 
 export type BeaconResult =
   | {
       state: "ok";
       pereval: boolean;
-      tier: "free" | "pro" | "none";
+      tier: keyof typeof BEACON_TIER_NAMES | "none";
       mode: "proxy" | "none";
       ms: number;
     }
@@ -63,6 +71,14 @@ export type BeaconResult =
       error: string;
       ms: number;
     };
+
+export function decodeBeacon(data: { pereval?: unknown; tier?: unknown; mode?: unknown }, ms: number): BeaconResult {
+  const { tier, mode } = data;
+  if (data.pereval === true && mode === "proxy" && (tier === "free" || tier === "pro" || tier === "dedicated")) {
+    return { state: "ok", pereval: true, tier, mode, ms };
+  }
+  return { state: "ok", pereval: false, tier: "none", mode: "none", ms };
+}
 
 export type NodeHealthResult = {
   id: "free" | "pro";
@@ -280,13 +296,14 @@ export type VerdictInput = {
   beacon: BeaconResult;
   probes: readonly ServiceProbeResult[];
   account: CheckAccountContext | null;
+  dedicated?: CheckDedicatedContext | null;
   ipv6?: Ipv6ProbeResult;
   domainCheck?: DomainLookupResult | null;
 };
 
 /** Вычисляет главный вердикт диагностики («Проблема в DNS» vs «Блокировка ТСПУ / сети» vs «Pro-доступ» vs «Всё работает»). */
 export function computeVerdict(input: VerdictInput): VerdictResult {
-  const { beacon, probes, account, ipv6, domainCheck } = input;
+  const { beacon, probes, account, dedicated, ipv6, domainCheck } = input;
   const total = probes.length;
   const okCount = probes.filter((p) => p.ok).length;
 
@@ -309,6 +326,16 @@ export function computeVerdict(input: VerdictInput): VerdictResult {
 
   // 2. Маячок ответил от Control Plane -> DNS Перевала НЕ применяется
   if (beacon.tier === "none" || !beacon.pereval) {
+    if (dedicated) {
+      return {
+        kind: "dns_not_configured",
+        tone: "warn",
+        causeLabel: "Подключение через Dedicated не подтверждено",
+        title: "Маячок ответил напрямую",
+        summary: "Браузер не направил запрос к маячку через ваш Dedicated-сервер. Проверьте, какой DNS использует браузер, и настройки подключения в кабинете.",
+        steps: [{ text: "Сверьте настройки подключения к серверу.", href: "/account/dedicated", linkLabel: "Настройки Dedicated" }],
+      };
+    }
     if (account && (account.mode === "plain" || account.mode === "deny")) {
       return {
         kind: "pro_access_issue",
@@ -351,8 +378,18 @@ export function computeVerdict(input: VerdictInput): VerdictResult {
     };
   }
 
-  // 3. DNS Перевала активен (free или pro)
-  const tierName = beacon.tier === "pro" ? "Перевал Pro DNS" : "Перевал Free DNS";
+  const tierName = `Перевал ${BEACON_TIER_NAMES[beacon.tier]} DNS`;
+
+  if (beacon.tier === "dedicated" && okCount < total) {
+    return {
+      kind: "partial",
+      tone: "warn",
+      causeLabel: "Dedicated подключён",
+      title: `${tierName} работает, ответили ${okCount} из ${total} контрольных сервисов`,
+      summary: "Маячок подтвердил, что DNS и HTTPS-прокси Dedicated работают. Доступность отдельных сервисов зависит от настроек сервера и сети.",
+      steps: [{ text: "Проверьте категории и исключения на сервере.", href: "/account/dedicated", linkLabel: "Настройки Dedicated" }],
+    };
+  }
 
   // 3a. Pro DNS активен, но контрольные сервисы падают и IP не в bound_ips / acl_dynamic
   if (
@@ -432,8 +469,8 @@ export function computeVerdict(input: VerdictInput): VerdictResult {
     });
   } else if (domainCheck && (domainCheck.status === "free" || domainCheck.status === "pro") && domainCheck.categoryDisabled) {
     steps.push({
-      text: `Категория «${domainCheck.categoryName}» сейчас выключена в настройках вашего Pro-аккаунта — включите её в кабинете.`,
-      href: "/account",
+      text: `Категория «${domainCheck.categoryName}» сейчас выключена — включите её в кабинете.`,
+      href: beacon.tier === "dedicated" ? "/account/dedicated" : "/account",
       linkLabel: "Настройки категорий",
     });
   }

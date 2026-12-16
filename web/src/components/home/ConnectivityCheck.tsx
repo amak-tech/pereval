@@ -5,7 +5,7 @@ import { useState } from "react";
 import { ArrowRight, CircleCheck, CircleX, LoaderCircle, RefreshCw } from "lucide-react";
 import { MouseTrailCanvas } from "@/components/MouseTrailCanvas";
 import { catalog } from "@/lib/catalog";
-import { CONTROL_PROBES, type BeaconResult } from "@/lib/diagnostics";
+import { BEACON_TIER_NAMES, CONTROL_PROBES, decodeBeacon, type BeaconResult } from "@/lib/diagnostics";
 
 type ProbeState = "idle" | "running" | "ok" | "fail";
 type Probe = { name: string; host: string; url: string; state: ProbeState; ms: number | null };
@@ -49,9 +49,7 @@ export function ConnectivityCheck() {
           setBeacon({ state: "error", error: `HTTP ${res.status}`, ms });
         } else {
           const data = (await res.json()) as { pereval?: unknown; tier?: unknown; mode?: unknown };
-          const tier = data.tier === "free" || data.tier === "pro" || data.tier === "none" ? data.tier : "none";
-          const mode = data.mode === "proxy" || data.mode === "none" ? data.mode : "none";
-          setBeacon({ state: "ok", pereval: Boolean(data.pereval), tier, mode, ms });
+          setBeacon(decodeBeacon(data, ms));
         }
       } catch {
         setBeacon({ state: "error", error: "нет ответа", ms: Math.round(performance.now() - started) });
@@ -87,23 +85,23 @@ export function ConnectivityCheck() {
   let summaryTone: "ok" | "warn" | "err" = "ok";
   let summaryText = "";
   if (done && beacon) {
-    if (beacon.state === "ok" && (!beacon.pereval || beacon.tier === "none")) {
-      summaryTone = "err";
-      summaryText =
-        "DNS Перевала сейчас не используется в этом браузере (возможен сторонний «Безопасный DNS» или кэш). Откройте подробную диагностику для пошагового решения.";
-    } else if (beacon.state === "error") {
+    if (beacon.state === "error") {
       summaryTone = "err";
       summaryText =
         "Не удалось связаться с проверочным узлом check.pereval.top — возможна блокировка сети/ТСПУ или временный сбой.";
-    } else if (okCount === 0) {
+    } else if (beacon.tier === "none") {
       summaryTone = "err";
-      summaryText = `DNS Перевала (${beacon.tier === "pro" ? "Pro" : "Free"}) активен, но контрольные сервисы не ответили — похоже на блокировку ТСПУ или закрытый порт 443.`;
+      summaryText =
+        "DNS Перевала сейчас не используется в этом браузере (возможен сторонний «Безопасный DNS» или кэш). Откройте подробную диагностику для пошагового решения.";
+    } else if (okCount === 0 && beacon.tier !== "dedicated") {
+      summaryTone = "err";
+      summaryText = `DNS Перевала (${BEACON_TIER_NAMES[beacon.tier]}) активен, но контрольные сервисы не ответили — похоже на блокировку ТСПУ или закрытый порт 443.`;
     } else if (okCount < probes.length) {
       summaryTone = "warn";
-      summaryText = `DNS Перевала (${beacon.tier === "pro" ? "Pro" : "Free"}) активен, ответили ${okCount} из ${probes.length} сервисов. Проверьте детали на странице диагностики.`;
+      summaryText = `DNS Перевала (${BEACON_TIER_NAMES[beacon.tier]}) активен, ответили ${okCount} из ${probes.length} сервисов. Проверьте детали на странице диагностики.`;
     } else {
       summaryTone = "ok";
-      summaryText = `DNS Перевала (${beacon.tier === "pro" ? "Pro" : "Free"}) активен и все контрольные сервисы отвечают.`;
+      summaryText = `DNS Перевала (${BEACON_TIER_NAMES[beacon.tier]}) активен и все контрольные сервисы отвечают.`;
     }
   }
 
