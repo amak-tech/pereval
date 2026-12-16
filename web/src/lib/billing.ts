@@ -569,7 +569,7 @@ export async function handleRenewalSuccess(d: lava.WebhookFlat): Promise<void> {
     const tpl = renewedMail(accessUntil("active", periodEnd, e.GRACE_DAYS));
     await enqueueMail({ to: user.email, subject: tpl.subject, text: tpl.text, html: tpl.html });
   }
-  const planLabel = sub.plan==="dedicated_family"?"Dedicated Семья":sub.plan === "extra_ip" ? "доп. IP / extra_ip" : "Pro";
+  const planLabel = sub.plan==="dedicated_family"?"Перевал Dedicated":sub.plan === "extra_ip" ? "доп. IP / extra_ip" : "Pro";
   await adminPayment(d, true, `Продление (${planLabel})`, before, "active");
 }
 
@@ -629,7 +629,7 @@ export async function handleCancelled(d: lava.WebhookFlat): Promise<void> {
       await enqueueMail({ to: user.email, subject: tpl.subject, text: tpl.text, html: tpl.html });
     }
   }
-  const planLabel = sub.plan==="dedicated_family"?"Dedicated Семья":sub.plan === "extra_ip" ? "доп. IP / extra_ip" : "Pro";
+  const planLabel = sub.plan==="dedicated_family"?"Перевал Dedicated":sub.plan === "extra_ip" ? "доп. IP / extra_ip" : "Pro";
   await adminPayment(d, true, `Отмена подписки (${planLabel})`, before, "cancelled", `plan=${sub.plan}`);
 }
 
@@ -791,7 +791,7 @@ export async function cancelUserSubscription(userId: string, email: string, subs
     const tpl = cancelledMail(accessUntil("cancelled", sub.periodEnd, env().GRACE_DAYS));
     await enqueueMail({ to: email, subject: tpl.subject, text: tpl.text, html: tpl.html });
   }
-  const planLabel = sub.plan==="dedicated_family"?"Dedicated Семья":sub.plan === "extra_ip" ? "доп. IP / extra_ip" : "Pro";
+  const planLabel = sub.plan==="dedicated_family"?"Перевал Dedicated":sub.plan === "extra_ip" ? "доп. IP / extra_ip" : "Pro";
   const t = adminPaymentMail({
     ok: true,
     title: `Отмена из кабинета (${planLabel})`,

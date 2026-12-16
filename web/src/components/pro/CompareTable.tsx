@@ -9,7 +9,7 @@ export function CompareTable() {
       label: "Цена",
       free: <strong>0 ₽</strong>,
       pro: <ProPrice suffix="/мес" />,
-      dedicated: "по запросу",
+      dedicated: "1 190 ₽ или 14 $ в месяц",
     },
     {
       label: "Серверы и скорость",
@@ -45,13 +45,13 @@ export function CompareTable() {
       label: "Кому подходит",
       free: "Базовая работа с текстовыми ИИ",
       pro: <strong>На каждый день для себя: смартфон, ноутбук, ПК</strong>,
-      dedicated: "Вся семья (роутер, Smart TV) или компания и команда",
+      dedicated: "Разработчики с Claude Code и другими ИИ-агентами, команды и семьи",
     },
     {
       label: "Оплата",
       free: "—",
       pro: "Ежемесячно, автопродление, отмена в кабинете",
-      dedicated: "Семья · 1 190 ₽ или 14 $ в месяц",
+      dedicated: "Ежемесячно, автопродление, отмена в кабинете",
     },
   ];
   return (

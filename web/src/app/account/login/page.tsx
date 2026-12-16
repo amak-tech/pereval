@@ -7,7 +7,7 @@ import { SITE } from "@/content/site";
 
 export const metadata: Metadata = {
   title: "Вход в кабинет",
-  description: "Вход в личный кабинет Перевал Pro по ссылке на email, через Google или Яндекс.",
+  description: "Вход в личный кабинет Перевала по ссылке на email, через Google или Яндекс.",
   robots: { index: false, follow: false },
 };
 
@@ -38,7 +38,7 @@ export default async function LoginPage({ searchParams }: { searchParams: Promis
       <p className="eyebrow m-0 mb-2">Личный кабинет</p>
       <h1 className="m-0 text-[clamp(24px,5vw,32px)] font-semibold tracking-tight">Вход в {SITE.name} {dedicated ? "Dedicated" : "Pro"}</h1>
       <p className="mt-3 text-mute">
-        {dedicated ? "Войдите, чтобы выбрать страну и оформить подписку «Семья»." : <>Ещё нет подписки? <Link href="/pro#buy">Оформить {SITE.name} Pro</Link>.</>}
+        {dedicated ? "Войдите, чтобы выбрать страну и оформить подписку Dedicated." : <>Ещё нет подписки? <Link href="/pro#buy">Оформить {SITE.name} Pro</Link>.</>}
       </p>
 
       {error ? (

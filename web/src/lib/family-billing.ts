@@ -219,7 +219,7 @@ export async function familyPayment(d: lava.WebhookFlat, parent = d.contractId) 
     await tx.execute(sql`update dedicated_servers set config_version=config_version+1 where user_id=${uid}`);
     await tx.insert(s.mailOutbox).values({
       to: inv.email,
-      subject: "Dedicated Семья · оплата получена",
+      subject: "Перевал Dedicated · оплата получена",
       text: "Статус сервера и настройки доступны в кабинете " + env().PUBLIC_ORIGIN + "/account/dedicated",
     });
   });

@@ -1,3 +1,5 @@
+import { posts } from "@/content/blog";
+import { DedicatedLink } from "@/components/dedicated/DedicatedLink";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
@@ -42,6 +44,7 @@ export default async function ServiceSeoPage({ params }: { params: Promise<{ slu
   if (!entry) notFound();
 
   const { name, free, pro } = SITE;
+  const post = posts.find(p => p.service === slug);
   const isFree = entry.tier === "free";
 
   const setupTabs = isFree
@@ -322,6 +325,14 @@ export default async function ServiceSeoPage({ params }: { params: Promise<{ slu
         </Section>
       ) : null}
 
+      {post && (
+        <Section id="dedicated" eyebrow="Персональный сервер" title={post.title} lead={post.description}>
+          <div className="flex flex-wrap gap-3">
+            <Link href={"/blog/" + post.slug} className="btn-secondary">Читать статью</Link>
+            <DedicatedLink source={"services/" + slug}>Свой IP с Dedicated</DedicatedLink>
+          </div>
+        </Section>
+      )}
       <Faq items={entry.faq} title={`Частые вопросы о доступе к ${entry.shortName}`} />
       <JsonLd data={breadcrumbJsonLd} />
     </div>

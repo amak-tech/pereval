@@ -144,7 +144,7 @@ export default function HomePage() {
         </div>
       </Section>
 
-      <Section id="plans" eyebrow="Тарифы" title="Free, Pro и выделенный сервер" lead={`Базовый сервер «${name}» бесплатен и рассчитан на текстовые нейросети и инструменты разработки. Нужна стабильная скорость вечером, рабочие инструменты вроде Notion, Miro, Coda и Adobe, Spotify, умный дом и игры — это Pro. Свой сервер на роутер для семьи или команды — Dedicated.`}>
+      <Section id="plans" eyebrow="Тарифы" title="Free, Pro и выделенный сервер" lead={`Базовый сервер «${name}» бесплатен и рассчитан на текстовые нейросети и инструменты разработки. Нужна стабильная скорость вечером, рабочие инструменты вроде Notion, Miro, Coda и Adobe, Spotify, умный дом и игры — это Pro. Если нужен свой IP для Claude Code, других ИИ-агентов или всей команды, выбирайте Dedicated.`}>
         <PlansSection />
       </Section>
 

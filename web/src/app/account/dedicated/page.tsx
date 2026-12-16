@@ -9,7 +9,7 @@ import { dedicatedAccount } from "@/lib/dedicated-account";
 import { family, familySalesOpen } from "@/lib/dedicated-access";
 import { Dashboard } from "./Dashboard";
 
-export const metadata = { title: "Dedicated Семья", robots: { index: false, follow: false } };
+export const metadata = { title: "Dedicated", robots: { index: false, follow: false } };
 export const dynamic = "force-dynamic";
 
 export default async function DedicatedPage() {
@@ -20,7 +20,7 @@ export default async function DedicatedPage() {
   const account = await dedicatedAccount(session.user.id);
   return (
     <AccountShell active="dedicated" email={session.user.email}>
-      <h2 className="mb-5 mt-4 text-2xl">Dedicated «Семья»</h2>
+      <h2 className="mb-5 mt-4 text-2xl">Перевал Dedicated</h2>
       {subs.map((s) => (
         <FamilyForm key={s.id} subscriptionId={s.id} />
       ))}

@@ -28,6 +28,7 @@ export const NAV = [
   { href: "/pro", label: "Pro" },
   { href: "/dedicated", label: "Dedicated" },
   { href: "/check", label: "Диагностика" },
+  { href: "/blog", label: "Блог" },
   { href: "/stats", label: "Статистика" },
 ] as const;
 

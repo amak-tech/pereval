@@ -1,4 +1,5 @@
 "use client";
+import { track } from "@/components/track";
 import { useState, type SelectHTMLAttributes } from "react";
 import { ChevronDown } from "lucide-react";
 import { useRouter } from "next/navigation";
@@ -45,6 +46,7 @@ export function FamilyForm({
         const form = new FormData(event.currentTarget);
         if (subscriptionId && !confirm("Отключить автопродление Dedicated? Доступ сохранится до конца оплаченного периода."))
           return;
+        if (!subscriptionId) track("dedicated_checkout_start", { source: window.location.pathname === "/dedicated" ? "dedicated" : "account" });
         setBusy(true);
         setMessage("");
         try {

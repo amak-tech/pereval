@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import Link from "next/link";
+import { DedicatedLink } from "@/components/dedicated/DedicatedLink";
 import { ArrowDown, Gauge, KeyRound, Mail, Sparkles, UserRound, Zap } from "lucide-react";
 import { Faq } from "@/components/Faq";
 import { JsonLd } from "@/components/JsonLd";
@@ -100,9 +100,9 @@ export default async function ProPage() {
             <a href="#buy" className="btn-primary text-[16px]">
               Оформить подписку <ArrowDown className="h-4 w-4" aria-hidden />
             </a>
-            <Link href="/dedicated" className="btn-secondary">
-              Нужно для семьи или компании? Dedicated
-            </Link>
+            <DedicatedLink source="pro" className="btn-secondary">
+              Свой IP для ИИ-агентов с Dedicated
+            </DedicatedLink>
           </div>
         </div>
       </section>

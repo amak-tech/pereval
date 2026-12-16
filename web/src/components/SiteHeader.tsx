@@ -19,7 +19,7 @@ export function SiteHeader() {
           <span className="text-[15.5px] font-semibold tracking-[-0.02em]">{SITE.name}</span>
           <span className="hidden rounded-md border border-line bg-panel px-2 py-0.5 font-mono text-[11px] text-mute sm:inline">Smart DNS</span>
         </Link>
-        <nav className="hidden items-center gap-1 md:flex" aria-label="Основная навигация">
+        <nav className="hidden items-center gap-1 lg:flex" aria-label="Основная навигация">
           {NAV.map((n) => (
             <Link
               key={n.href}
@@ -38,7 +38,7 @@ export function SiteHeader() {
         </nav>
         <button
           type="button"
-          className="md:hidden rounded-lg border border-line bg-panel p-2 text-ink transition-colors hover:border-line-strong"
+          className="lg:hidden rounded-lg border border-line bg-panel p-2 text-ink transition-colors hover:border-line-strong"
           aria-expanded={open}
           aria-controls="mobile-nav"
           aria-label={open ? "Закрыть меню" : "Открыть меню"}
@@ -48,7 +48,7 @@ export function SiteHeader() {
         </button>
       </div>
       {open ? (
-        <nav id="mobile-nav" className="wrap flex flex-col gap-1 border-t border-line bg-bg/95 py-4 md:hidden" aria-label="Мобильная навигация">
+        <nav id="mobile-nav" className="wrap flex flex-col gap-1 border-t border-line bg-bg/95 py-4 lg:hidden" aria-label="Мобильная навигация">
           {NAV.map((n) => (
             <Link
               key={n.href}
