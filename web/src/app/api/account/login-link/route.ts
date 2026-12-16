@@ -10,7 +10,7 @@ import { magicLinkMail } from "@/lib/mail-templates";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-const schema = z.object({ email: emailSchema, product: z.literal("dedicated").optional() });
+const schema = z.object({ email: emailSchema, consent: z.literal("on"), product: z.literal("dedicated").optional() });
 const SENT_PAGE = "/account/login/sent";
 const TTL_SECONDS = 15 * 60;
 
@@ -31,8 +31,13 @@ export async function POST(req: Request) {
     const wantsJson = ct.includes("application/json") || (req.headers.get("accept") ?? "").includes("application/json");
     const parsed = schema.safeParse(raw);
     if (!parsed.success) {
-      if (wantsJson) throw new HttpError(400, "Укажите корректный email.", "validation");
-      return Response.redirect(`${env().PUBLIC_ORIGIN}/account/login?error=Email`, 303);
+      const missingConsent = parsed.error.issues.some((issue) => issue.path[0] === "consent");
+      const message = missingConsent ? "Чтобы войти, примите условия использования сервиса." : "Укажите корректный email.";
+      if (wantsJson) throw new HttpError(400, message, "validation");
+      const login = new URL("/account/login", env().PUBLIC_ORIGIN);
+      login.searchParams.set("error", missingConsent ? "Consent" : "Email");
+      if (raw && typeof raw === "object" && "product" in raw && raw.product === "dedicated") login.searchParams.set("product", "dedicated");
+      return Response.redirect(login, 303);
     }
     const email = parsed.data.email.toLowerCase();
     const ip = clientIp(req.headers);
