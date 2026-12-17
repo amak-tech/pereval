@@ -53,6 +53,7 @@ export async function renewCertificates() {
   const rows =
     await sql()`select d.id,d.slug,host(i.ip) ip from dedicated_servers d join dedicated_instances i on d.id=i.server_id
  left join dedicated_certificates c on c.server_id=d.id where d.status='ready' and i.status='ready'
+ and not exists(select from dedicated_operations where server_id=d.id and kind='replace' and status in ('queued','running','retry_wait'))
  and (c.expires_at is null or c.expires_at<now()+interval '25 days') order by c.expires_at nulls first limit 5`;
   for (const row of rows) {
     try {

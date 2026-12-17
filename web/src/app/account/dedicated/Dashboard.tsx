@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import type { Action, dedicatedAccount } from "@/lib/dedicated-account";
 import { DeviceSetup } from "@/components/account/DeviceSetup";
+import { dedicatedStates as state, syncLabel, domainLabel } from "@/lib/dedicated-labels";
 import { CopyField } from "@/components/CopyButton";
 
 type Server = NonNullable<Awaited<ReturnType<typeof dedicatedAccount>>>;
@@ -15,18 +16,6 @@ const input = "min-w-0 rounded-lg border border-line bg-bg px-3 py-2 text-base f
 const button = "btn-secondary !px-3 !py-2 !text-sm";
 const row = "flex flex-wrap items-center gap-2";
 const panel = "card grid min-w-0 content-start gap-4";
-const state: Record<string, string> = {
-  ordering: "Заказываем сервер",
-  booting: "Ожидаем запуска",
-  installing: "Настраиваем DNS и TLS",
-  verifying: "Проверяем подключение",
-  pending: "Ожидает создания",
-  provisioning: "Подготовка сервера",
-  ready: "Сервер готов",
-  error: "Требуется проверка",
-  suspended: "Приостановлен",
-  expired: "Срок закончился",
-};
 const value = (form: FormData, key: string) => String(form.get(key) ?? "").trim();
 const api = "/api/account/dedicated/";
 
@@ -91,7 +80,7 @@ export function Dashboard({ server: s, locations, limits }: Props) {
       setBusy(false);
     }
   }
-  const sync = s.sync === "applied" ? "Настройки применены" : s.sync === "failed" ? "Ошибка применения" : "Ожидаем применения";
+
   return (
     <div className="grid gap-5">
       <section className={panel}>
@@ -110,7 +99,7 @@ export function Dashboard({ server: s, locations, limits }: Props) {
               Сначала привяжите внешний IP вашей сети ниже. Затем укажите адрес сервера в настройках DNS роутера.
             </p>
             <div className={row}>
-              {sync} ·{" "}
+              {syncLabel(s.sync)} ·{" "}
               {s.lastSeen && "Последняя связь " + new Date(s.lastSeen).toLocaleString("ru-RU", { timeZone: "Europe/Minsk" })}
               <button className={button} onClick={() => router.refresh()}>
                 Проверить состояние
@@ -320,7 +309,7 @@ export function Dashboard({ server: s, locations, limits }: Props) {
                 <strong>{c.name}</strong>
                 {c.domains.map((d) => (
                   <div className="break-all text-sm" key={d.domain}>
-                    {d.domain} · {d.status === "restricted" ? "Ограничен правилами сервиса" : !c.enabled ? "Отключён" : sync}
+                    {d.domain} · {domainLabel(d.status, c.enabled, s.sync)}
                   </div>
                 ))}
                 <div className={row}>

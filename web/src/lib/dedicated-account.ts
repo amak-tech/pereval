@@ -111,7 +111,7 @@ export async function dedicatedAccount(userId: string) {
           ? await tx
               .select({ status: s.dedicatedInstances.status })
               .from(s.dedicatedInstances)
-              .where(and(eq(s.dedicatedInstances.serverId, server.id), sql`status<>'deleted'`))
+              .where(and(eq(s.dedicatedInstances.serverId, server.id), sql`status not in ('deleted','released')`))
               .limit(1)
           : [];
       const [instance] = await tx
@@ -136,13 +136,23 @@ export async function dedicatedAccount(userId: string) {
           kind: s.dedicatedIpBindings.kind,
           ip: s.dedicatedIpBindings.ip,
           hostname: s.dedicatedIpBindings.hostname,
+          createdAt: s.dedicatedIpBindings.createdAt,
+          resolvedAt: s.dedicatedIpBindings.resolvedAt,
         })
         .from(s.dedicatedIpBindings)
-        .where(eq(s.dedicatedIpBindings.serverId, server.id));
+        .where(eq(s.dedicatedIpBindings.serverId, server.id))
+        .orderBy(s.dedicatedIpBindings.createdAt);
       const profiles = await tx
-        .select({ id: s.dedicatedProfiles.id, label: s.dedicatedProfiles.label, lastSeen: s.dedicatedProfiles.lastSeenAt })
+        .select({
+          id: s.dedicatedProfiles.id,
+          label: s.dedicatedProfiles.label,
+          lastSeen: s.dedicatedProfiles.lastSeenAt,
+          createdAt: s.dedicatedProfiles.createdAt,
+          previousUntil: s.dedicatedProfiles.previousUntil,
+        })
         .from(s.dedicatedProfiles)
-        .where(and(eq(s.dedicatedProfiles.serverId, server.id), isNull(s.dedicatedProfiles.revokedAt)));
+        .where(and(eq(s.dedicatedProfiles.serverId, server.id), isNull(s.dedicatedProfiles.revokedAt)))
+        .orderBy(s.dedicatedProfiles.createdAt);
       const exclusions = await tx.select().from(s.dedicatedExclusions).where(eq(s.dedicatedExclusions.serverId, server.id));
       const [cert] = await tx
         .select({ id: s.dedicatedCertificates.serverId })
@@ -222,6 +232,7 @@ export async function mutateDedicated(userId: string, input: Action) {
         if (server.status !== "ready") return invalid("Сервер ещё не готов.");
         const [instance] =
           await tx.execute(sql`select id from dedicated_instances where server_id=${serverId} and status='ready' and provider_id is not null
+          and not exists(select from dedicated_operations where server_id=${serverId} and kind='replace' and status<>'succeeded')
           and not exists(select from dedicated_operations where server_id=${serverId} and kind='reboot' and (created_at>now()-interval '5 minutes' or status in ('queued','retry_wait','running')))`);
         if (!instance) throw new HttpError(409, "Перезагрузка недоступна. Повторите через пять минут.");
         await tx

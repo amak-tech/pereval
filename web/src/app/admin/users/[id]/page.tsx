@@ -7,6 +7,7 @@ import { userDetail } from "@/lib/admin";
 import { catalog } from "@/lib/catalog";
 import { Card, Stat, Table, Mono, SubStatus, ModeBadge, JsonDetails, fmtD, fmtDt, fmtN, ago } from "@/components/admin/ui";
 import { ActionButton, GrantForm, DedicatedGrant } from "@/components/admin/actions";
+import { DedicatedSettings } from "@/components/admin/DedicatedSettings";
 import { Badge } from "@/components/Section";
 
 export const metadata: Metadata = { title: "Пользователь" };
@@ -48,7 +49,7 @@ export default async function AdminUserPage({ params }: { params: Promise<{ id: 
         }
       >
         <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-          <Stat label="Доступ до" value={d.accessUntil ? fmtD(d.accessUntil) : "—"} tone={d.mode === "proxy" ? "ok" : undefined} />
+          <Stat label="Доступ Pro до" value={d.accessUntil ? fmtD(d.accessUntil) : "—"} tone={d.mode === "proxy" ? "ok" : undefined} />
           <Stat label="Зарегистрирован" value={fmtD(d.meta?.createdAt)} hint={d.accounts.length ? `вход: ${d.accounts.map((a) => a.provider).join(", ")}` : "вход по ссылке"} />
           <Stat label="Последний вход" value={fmtD(d.meta?.lastLoginAt)} hint={d.meta?.lastLoginAt ? ago(d.meta.lastLoginAt, now) : undefined} />
           <Stat label="ID" value={<Mono nowrap>{d.user.id.slice(0, 8)}…</Mono>} hint={d.user.name ?? undefined} />
@@ -59,6 +60,7 @@ export default async function AdminUserPage({ params }: { params: Promise<{ id: 
       </Card>
 
       <Card title="Dedicated Семья">
+        <DedicatedSettings userId={id} />
         <DedicatedGrant userId={id} locations={raw.dedicated.locations} />
         {d.subscriptions.some(s=>s.provider==="manual" && s.plan==="dedicated_family" && s.status==="active") &&
           <ActionButton variant="danger" className="mt-3" action={{action:"dedicated.revoke",userId:id}} confirm="Отключить ручную подписку Dedicated?">Отключить Dedicated</ActionButton>}
@@ -89,7 +91,7 @@ export default async function AdminUserPage({ params }: { params: Promise<{ id: 
 
       <div className="grid min-w-0 grid-cols-1 gap-5 sm:gap-6 lg:grid-cols-2">
         <Card
-          title="Доступ: токен и адреса"
+          title="Pro · токен и адреса"
           actions={
             activeToken ? (
               <ActionButton action={{ action: "user.rotate_token", userId: id }} confirm="Перевыпустить токен? Пользователю придётся перенастроить устройства (старый работает ещё 48 ч).">
@@ -175,7 +177,7 @@ export default async function AdminUserPage({ params }: { params: Promise<{ id: 
           </p>
         </Card>
 
-        <Card title="DNS-активность за 14 дней">
+        <Card title="Pro · DNS-активность за 14 дней">
           <Table head={["День (UTC)", "Устройств", "Запросов"]} empty="Запросов с токеном не было.">
             {d.activity.map((a) => (
               <tr key={a.day}>

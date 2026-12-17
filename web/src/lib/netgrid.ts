@@ -88,7 +88,7 @@ export class NetGrid {
     const response = await this.request("https://billing.netgrid.host/api/v1/ext" + path, {
       method,
       redirect: "error",
-      signal: AbortSignal.timeout(20000),
+      signal: AbortSignal.timeout(method === "POST" && path === "/vps" ? 30000 : 20000),
       headers: { Authorization: "Bearer " + e.NETGRID_API_KEY, "Content-Type": "application/json" },
       body: body && JSON.stringify(body),
     });
@@ -173,6 +173,10 @@ export class NetGrid {
     const v = decode(result.vps ?? result, await this.datacenters());
     capturePassword(result, receive);
     return v;
+  }
+  async reinstall(value: string) {
+    const result = await this.api("/vps/" + id.parse(value) + "/reinstall", "POST", { os_id: osItem });
+    z.object({ ok: z.literal(true) }).parse(result);
   }
   async reboot(value: string) {
     await this.api("/vps/" + id.parse(value) + "/power/reboot", "POST");

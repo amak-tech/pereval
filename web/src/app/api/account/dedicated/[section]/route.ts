@@ -1,7 +1,7 @@
 import { requireUser } from "@/lib/auth";
 import { accountAction, connection, mutateDedicated } from "@/lib/dedicated-account";
 import { assertSameOrigin, handle, HttpError, json, readJson } from "@/lib/http";
-import { buildMobileconfig, reverseDomain } from "@/lib/mobileconfig";
+import { dedicatedMobileconfig } from "@/lib/mobileconfig";
 import { allow } from "@/lib/ratelimit";
 
 type Context = { params: Promise<{ section: string }> };
@@ -25,15 +25,7 @@ export function GET(req: Request, { params }: Context) {
     if (!id || !["profiles", "mobileconfig"].includes(section)) throw new HttpError(404, "Профиль не найден.");
     const profile = await connection(user.id, id);
     if (section === "profiles") return json({ ok: true, ...profile });
-    const body = buildMobileconfig({
-      name: "Перевал Dedicated · " + profile.label,
-      domain: profile.domain,
-      identifierBase: reverseDomain(profile.domain) + ".dns." + id,
-      profileUuidSeed: id,
-      payloadUuidSeed: profile.doh,
-      description: "Персональный профиль DNS для " + profile.label,
-      dns: { protocol: "HTTPS", serverURL: profile.doh, serverAddresses: [profile.ip] },
-    });
+    const body = dedicatedMobileconfig(id, profile);
     return new Response(body, {
       headers: {
         "Content-Type": "application/x-apple-aspen-config; charset=utf-8",

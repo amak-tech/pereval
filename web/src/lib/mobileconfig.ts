@@ -105,3 +105,18 @@ ${dnsSettings}
 export function reverseDomain(domain: string): string {
   return domain.split(".").reverse().join(".");
 }
+
+export function dedicatedMobileconfig(
+  id: string,
+  profile: { label: string; domain: string; doh: string; ip: string },
+) {
+  return buildMobileconfig({
+    name: "Перевал Dedicated · " + profile.label,
+    domain: profile.domain,
+    identifierBase: reverseDomain(profile.domain) + ".dns." + id,
+    profileUuidSeed: id,
+    payloadUuidSeed: profile.doh,
+    description: "Персональный профиль DNS для " + profile.label,
+    dns: { protocol: "HTTPS", serverURL: profile.doh, serverAddresses: [profile.ip] },
+  });
+}

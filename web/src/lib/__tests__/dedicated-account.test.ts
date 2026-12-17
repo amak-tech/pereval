@@ -1,3 +1,6 @@
+import { renderToStaticMarkup } from "react-dom/server";
+import { DedicatedSettings } from "@/components/admin/DedicatedSettings";
+import { runAdminAction } from "../admin-actions";
 import { vi, expect, it } from "vitest";
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
@@ -42,6 +45,7 @@ it.skipIf(!process.env.DEDICATED_TEST_DATABASE_URL)(
           await manualDedicated(who, id, 30);
           await mutateDedicated(id, { action: "ips.add", kind: "static", value: "1.1.1.1" });
         }
+        expect(await DedicatedSettings({ userId: "missing" })).toBeNull();
         const first = await dedicatedAccount("first");
         await manualDedicated(who, "first", 10);
         expect(Date.parse((await dedicatedAccount("first"))!.until!) - Date.parse(first!.until!)).toBe(864000000);
@@ -95,18 +99,42 @@ it.skipIf(!process.env.DEDICATED_TEST_DATABASE_URL)(
         expect(addresses.dot).toMatch(/^[a-z2-7]{20}\./);
         expect(addresses.doh).toContain("/dns/"+addresses.dot.split(".")[0]);
         expect(JSON.stringify(await dedicatedAccount("first"))).not.toContain(addresses.dot.split(".")[0]);
+        const view = async () => renderToStaticMarkup((await DedicatedSettings({ userId: "first" }))!);
+        const html = await view();
+        for (const expected of ["Phone 0", "192.0.2.9", "1.1.1.1", "8.8.8.8", push.login!, "demo.example.org", "Отключён", "skip.example.org"])
+          expect(html).toContain(expected);
+        const token = addresses.dot.split(".")[0]!;
+        expect(html).not.toContain(token);
+        expect(html).not.toContain(push.key!);
+        const reveal = (profileId: string) =>
+          runAdminAction(who, { action: "dedicated.profile", userId: "first", profileId });
+        await mutateDedicated("second", { action: "profiles.add", label: "Other tenant" });
+        const other = (await dedicatedAccount("second"))!.profiles[0]!;
+        await expect(reveal(other.id)).rejects.toMatchObject({ status: 404 });
+        expect(await view()).not.toContain(other.label);
+        const revealed = await reveal(profile.id);
+        expect(revealed.profile).toMatchObject({ doh: addresses.doh, dot: addresses.dot });
+        expect(revealed.profile?.mobileconfig).toContain(addresses.doh);
+        const audits = await tx.select().from(schema.auditLog).where(eq(schema.auditLog.action, "dedicated.profile"));
+        expect(audits).toMatchObject([{ details: { targetUserId: "first", profileId: profile.id, admin: who.email } }]);
+        expect(JSON.stringify(audits)).not.toContain(token);
         await mutateDedicated("first", { action: "profiles.rotate", id: profile.id });
+        expect(await view()).toContain("Прежний токен действует до");
         expect((await connection("first",profile.id)).dot).not.toBe(addresses.dot);
         await mutateDedicated("first",{action:"resync"});
         await expect(mutateDedicated("first",{action:"resync"})).rejects.toMatchObject({status:429});
         await mutateDedicated("first", { action: "profiles.revoke", id: profile.id });
         await expect(connection("first",profile.id)).rejects.toMatchObject({status:404});
+        await expect(reveal(profile.id)).rejects.toMatchObject({ status: 404 });
+        expect(await view()).toContain("Отозванные профили");
         const result = (await dedicatedAccount("first"))!;
         expect(result.profiles).toHaveLength(9);
         expect(result.exclusions).toContain("skip.example.org");
         expect(result.services[0]?.enabled).toBe(false);
         expect(result.categories.find((c) => c.id === "ai")?.enabled).toBe(false);
         await manualDedicated(who, "first", null);
+        expect(await view()).not.toContain("Показать токен и адреса");
+        await expect(reveal(result.profiles[0]!.id)).rejects.toMatchObject({ status: 409 });
         await expect(mutateDedicated("first", service)).rejects.toMatchObject({ status: 403 });
         throw done;
       });

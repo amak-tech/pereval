@@ -1,4 +1,6 @@
-import {familyAction} from "./family-admin";
+import { familyAction, replaceDedicated } from "./family-admin";
+import { connection } from "./dedicated-account";
+import { dedicatedMobileconfig } from "./mobileconfig";
 import { manualDedicated } from "./dedicated-access";
 import { checkDomain, publishList } from "./domain-registry";
 import { z } from "zod";
@@ -15,6 +17,8 @@ const id = z.string().min(1).max(64);
 export const adminActionSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("blocklist.check"), domain: z.string().max(1024) }),
   z.object({ action: z.literal("blocklist.publish"), id, confirmLarge: z.boolean() }),
+  z.object({ action: z.literal("dedicated.profile"), userId: id, profileId: id }),
+  z.object({ action: z.literal("dedicated.replace"), id, current: id, location: id }),
   z.object({action:z.literal("dedicated.manage"),id,command:z.enum(["retry","resync","reboot","sync_dns","issue_cert"])}),
   z.object({ action: z.literal("dedicated.grant"), userId:id, days:z.number().int().min(1).max(3660), location:z.string().max(64), provision:z.boolean() }),
   z.object({ action: z.literal("dedicated.revoke"), userId:id }),
@@ -40,7 +44,11 @@ export const adminActionSchema = z.discriminatedUnion("action", [
 export type AdminAction = z.infer<typeof adminActionSchema>;
 
 /** Ответ действия: сообщение и, при необходимости, значение «показывается один раз» (секрет, ссылка, токен). */
-export type AdminActionResult = { message: string; reveal?: { label: string; value: string } };
+export type AdminActionResult = {
+  message: string;
+  reveal?: { label: string; value: string };
+  profile?: { doh: string; dot: string; mobileconfig: string };
+};
 
 export async function runAdminAction(who: admin.Admin, input: AdminAction): Promise<AdminActionResult> {
   switch (input.action) {
@@ -52,6 +60,17 @@ export async function runAdminAction(who: admin.Admin, input: AdminAction): Prom
     case "blocklist.publish":
       await publishList(who, input.id, input.confirmLarge);
       return { message: "Ограничения опубликованы." };
+    case "dedicated.profile": {
+      const profile = await connection(input.userId, input.profileId);
+      await admin.audit(who, "dedicated.profile", { targetUserId: input.userId, profileId: input.profileId });
+      return {
+        message: "Настройки профиля получены.",
+        profile: { doh: profile.doh, dot: profile.dot, mobileconfig: dedicatedMobileconfig(input.profileId, profile) },
+      };
+    }
+    case "dedicated.replace":
+      await replaceDedicated(who, input.id, input.current, input.location);
+      return { message: "Замена поставлена в очередь. До переключения клиент продолжит пользоваться текущим VPS." };
     case "dedicated.manage": await familyAction(who,input.id,input.command); return {message:"Задача принята."};
     case "dedicated.grant": {
       const end=await manualDedicated(who,input.userId,input.days,input.location,input.provision);

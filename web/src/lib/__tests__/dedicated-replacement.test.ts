@@ -1,0 +1,202 @@
+import { X509Certificate } from "node:crypto";
+import { rootCertificates } from "node:tls";
+import postgres from "postgres";
+import { drizzle } from "drizzle-orm/postgres-js";
+import { expect, it, vi } from "vitest";
+import { runProvisioner } from "@/jobs/dedicated";
+import { db, schema, sql } from "../db/client";
+import { env } from "../env";
+import { family } from "../dedicated-access";
+import { familyAction, familyOverview, replaceDedicated } from "../family-admin";
+import { NetGrid, dataCenters, hostname } from "../netgrid";
+
+const { sync, resolve, bootstrap, tls } = vi.hoisted(() => ({
+  sync: vi.fn(),
+  resolve: vi.fn(),
+  bootstrap: vi.fn(),
+  tls: vi.fn(),
+}));
+vi.mock("../db/client", async (original) => ({
+  ...(await original<typeof import("../db/client")>()),
+  db: vi.fn(),
+  sql: vi.fn(),
+}));
+vi.mock("@/jobs/dedicated-install", () => ({ publicKey: () => "test", installNode: vi.fn(), bootstrapSSH: bootstrap }));
+vi.mock("../cloudflare", () => ({
+  ChallengeTimeout: class extends Error {},
+  Cloudflare: class {
+    sync = sync;
+  },
+  serverHost: () => "pilot.example.org",
+}));
+vi.mock("../mail", () => ({ enqueueAdminMail: vi.fn(), enqueueMail: vi.fn() }));
+vi.mock("node:dns/promises", async (original) => ({
+  ...(await original<typeof import("node:dns/promises")>()),
+  resolve4: resolve,
+}));
+vi.mock("node:tls", async (original) => ({ ...(await original<typeof import("node:tls")>()), connect: tls }));
+
+it("requests Ubuntu reinstall only with a confirmed provider contract and a positive receipt", async () => {
+  const before = { ...env() };
+  const request = vi
+    .fn()
+    .mockResolvedValueOnce(Response.json({ ok: true }))
+    .mockResolvedValueOnce(Response.json({ ok: false }));
+  const provider = new NetGrid(request);
+  try {
+    Object.assign(env(), { NETGRID_API_KEY: "fake", NETGRID_CONTRACT_VERIFIED: "0" });
+    await expect(provider.reinstall("123")).rejects.toThrow();
+    expect(request).not.toHaveBeenCalled();
+    env().NETGRID_CONTRACT_VERIFIED = "1";
+    await provider.reinstall("123");
+    expect(request).toHaveBeenCalledWith(
+      "https://billing.netgrid.host/api/v1/ext/vps/123/reinstall",
+      expect.objectContaining({ method: "POST", body: JSON.stringify({ os_id: "ubuntu-24.04" }) }),
+    );
+    await expect(provider.reinstall("123")).rejects.toThrow();
+  } finally {
+    Object.assign(env(), before);
+  }
+});
+
+it
+  .skipIf(!process.env.DEDICATED_TEST_DATABASE_URL)
+  .each(["success", "lost receipt", "dns failure", "partial write", "wrong VPS"])(
+  "replaces only the selected tenant's VPS, handles %s",
+  async (scenario) => {
+    vi.clearAllMocks();
+    const client = postgres(process.env.DEDICATED_TEST_DATABASE_URL!, { max: 1 });
+    const before = { ...env() },
+      stop = Error("rollback");
+    const admin = { id: null, email: "admin@example.org" };
+    const location = family.locations[0]!.id,
+      dc = dataCenters[location]!;
+    const provider = new NetGrid(vi.fn());
+    const old = {
+      id: "111",
+      hostname: "original",
+      ip: "1.1.1.1",
+      status: "active",
+      dc_id: 42,
+      auto_renew: true,
+      monthly_price: 298,
+      paid_until: new Date(Date.now() + 86400000).toISOString(),
+    };
+    vi.spyOn(provider, "locations").mockResolvedValue([dc]);
+    vi.spyOn(provider, "list").mockResolvedValue([old]);
+    vi.spyOn(provider, "balance").mockResolvedValue(3000);
+    const reinstall = vi.spyOn(provider, "reinstall").mockResolvedValue();
+    const chain = rootCertificates[0]!;
+    tls.mockImplementation((_opts, connected) => {
+      queueMicrotask(connected);
+      return { once: vi.fn(), setTimeout: vi.fn(), destroy: vi.fn(), getPeerCertificate: () => new X509Certificate(chain) };
+    });
+    try {
+      Object.assign(env(), { DEDICATED_AUTOMATION: "1", LAVA_MOCK: "0", NETGRID_CONTRACT_VERIFIED: "1" });
+      await client.begin(async (tx) => {
+        vi.mocked(sql).mockReturnValue(
+          Object.assign(tx, { begin: tx.savepoint, options: client.options }) as unknown as ReturnType<typeof sql>,
+        );
+        vi.mocked(db).mockReturnValue(drizzle(tx as unknown as ReturnType<typeof postgres>, { schema }));
+        await tx`insert into settings(key,value) values('netgrid',${JSON.stringify({ available: [dc] })}::text::jsonb)`;
+        await tx`insert into users(id,email) values('pilot','pilot@example.org')`;
+        await tx`insert into dedicated_servers(id,user_id,slug,status,location) values('pilot','pilot','pilot','ready','old')`;
+        await tx`insert into nodes(id,name,kind,ip,tenant_user_id,secret_hash) values('old','original','dedicated','1.1.1.1','pilot','hash')`;
+        await tx`insert into dedicated_instances(id,server_id,node_id,provider_id,provider_hostname,ip,dc_id,status,monthly_cost_cents_eur)
+          values('old','pilot','old','111','original','1.1.1.1',42,'ready',298)`;
+        await tx`insert into dedicated_certificates(server_id,fullchain,encrypted_key,expires_at,applied_at)
+          values('pilot',${chain},'key',now()+interval '30 days',now())`;
+        await tx`insert into dedicated_profiles(id,server_id,label,token_hash,encrypted_token) values('profile','pilot','p','hash','sealed')`;
+        await tx`insert into dedicated_ip_bindings(id,server_id,kind,ip) values('binding','pilot','static','9.9.9.9')`;
+        const replace = () => replaceDedicated(admin, "pilot", "old", location);
+        await expect(replace()).rejects.toMatchObject({ status: 409 });
+        await tx`insert into subscriptions(id,user_id,plan,status,period_end) values('sub','pilot','dedicated_family','cancelled',now()+interval '1 day')`;
+        await expect(replaceDedicated(admin, "pilot", "old", "absent")).rejects.toMatchObject({ status: 400 });
+        await replace();
+        await expect(replace()).rejects.toMatchObject({ status: 409 });
+        await expect(familyAction(admin, "pilot", "sync_dns")).rejects.toMatchObject({ status: 409 });
+        expect((await familyOverview()).servers).toMatchObject([{ ip: old.ip, kind: "replace", target_location: location }]);
+        const [job] = await tx`select * from dedicated_operations where kind='replace'`;
+        const next = {
+          ...old,
+          id: "222",
+          hostname: hostname("pilot", job!.instance_id),
+          ip: "8.8.8.8",
+          dc_id: dc,
+          ssh_host_key_sha256: "pin",
+        };
+        const order = vi.spyOn(provider, "order").mockResolvedValue(next);
+        vi.spyOn(provider, "get").mockImplementation(async (id) =>
+          id === next.id ? next : { ...old, hostname: scenario === "wrong VPS" ? "other" : old.hostname },
+        );
+        async function tick() {
+          await tx`update dedicated_operations set next_attempt_at=now() where server_id='pilot'`;
+          await runProvisioner(provider);
+        }
+        await tick();
+        expect(order).toHaveBeenCalledWith(next.hostname, dc, expect.any(Function));
+        await tx`update dedicated_operations set attempts=60 where kind='replace'`;
+        bootstrap.mockRejectedValueOnce(Error("SSH not ready"));
+        await tick();
+        expect((await tx`select status,consecutive_errors from dedicated_operations`)[0]).toMatchObject({
+          status: "retry_wait",
+          consecutive_errors: 1,
+        });
+        await tick();
+        await tick();
+        await tick();
+        expect(sync).not.toHaveBeenCalled();
+        expect(order).toHaveBeenCalledTimes(1);
+        const [server] = await tx`select config_version from dedicated_servers where id='pilot'`;
+        await tx`update nodes set last_seen_at=now(),last_health=${JSON.stringify({ state: "applied", configVersion: server!.config_version, instance: job!.instance_id })}::text::jsonb where name=${next.hostname}`;
+        if (scenario === "partial write") sync.mockRejectedValueOnce(Error("Wildcard update failed"));
+        await tick();
+        expect(tls).toHaveBeenCalledTimes(2);
+        expect(sync).toHaveBeenCalledWith("pilot.example.org", "pilot", next.ip);
+        expect((await familyOverview()).servers[0]?.ip).toBe(old.ip);
+        expect(reinstall).not.toHaveBeenCalled();
+        if (scenario === "dns failure" || scenario === "partial write") {
+          if (scenario === "dns failure") {
+            await tx`update dedicated_operations set consecutive_errors=12 where kind='replace'`;
+            resolve.mockRejectedValue(Error("DNS unavailable"));
+            await tick();
+          }
+          expect(sync).toHaveBeenLastCalledWith("pilot.example.org", "pilot", old.ip);
+          expect((await familyOverview()).servers[0]).toMatchObject({ ip: old.ip, operation: "needs_attention" });
+          expect(await tx`select id from dedicated_operations where kind='reinstall'`).toHaveLength(0);
+        } else {
+          resolve.mockResolvedValue([next.ip]);
+          await tick();
+          expect((await familyOverview()).servers).toMatchObject([{ ip: next.ip, location, kind: "reinstall" }]);
+          expect((await tx`select enabled,tenant_user_id from nodes where id='old'`)[0]).toMatchObject({
+            enabled: false,
+            tenant_user_id: null,
+          });
+          expect(await tx`select id from dedicated_profiles where encrypted_token='sealed'`).toHaveLength(1);
+          expect(await tx`select id from dedicated_ip_bindings where id='binding'`).toHaveLength(1);
+          expect(await tx`select server_id from dedicated_certificates where server_id='pilot'`).toHaveLength(1);
+          expect(await tx`select id from mail_outbox where text like '%8.8.8.8%'`).toHaveLength(1);
+          if (scenario === "lost receipt") reinstall.mockRejectedValueOnce(Error("timeout"));
+          await tick();
+          if (scenario === "wrong VPS") expect(reinstall).not.toHaveBeenCalled();
+          else expect(reinstall).toHaveBeenCalledWith(old.id);
+          if (scenario === "lost receipt") {
+            await expect(familyAction(admin, "pilot", "retry")).rejects.toMatchObject({ status: 409 });
+            await tick();
+            expect(reinstall).toHaveBeenCalledTimes(1);
+          }
+          if (scenario === "success") {
+            expect(await tx`select key from settings where key='dedicated-released:111'`).toHaveLength(1);
+            await expect(replace()).rejects.toMatchObject({ status: 409 });
+          }
+        }
+        throw stop;
+      });
+    } catch (e) {
+      if (e !== stop) throw e;
+    } finally {
+      Object.assign(env(), before);
+      await client.end();
+    }
+  },
+);

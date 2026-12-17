@@ -353,6 +353,9 @@ export const dedicatedOrders = pgTable("dedicated_orders", {
 export const dedicatedOperations = pgTable("dedicated_operations", {
   id: dedicatedId(), serverId: serverRef(),
   instanceId: text("instance_id").references(() => dedicatedInstances.id),
+  previousInstanceId: text("previous_instance_id").references(() => dedicatedInstances.id),
+  targetLocation: text("target_location"),
+  consecutiveErrors: integer("consecutive_errors").notNull().default(0),
   idempotencyKey: text("idempotency_key").unique().notNull(),
   kind: text("kind").notNull(), status: text("status").notNull().default("queued"),
   attempts: integer("attempts").notNull().default(0),

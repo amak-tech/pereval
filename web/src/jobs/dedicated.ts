@@ -1,3 +1,4 @@
+import { checkReplacement, completeReplacement, publishReplacement, reinstallPrevious, restorePreviousDns, Review } from "./dedicated-replacement";
 import { connect } from "node:tls";
 import { X509Certificate } from "node:crypto";
 import { resolve4 } from "node:dns/promises";
@@ -24,7 +25,8 @@ const op = s.dedicatedOperations,
 type Operation = typeof op.$inferSelect;
 type Instance = typeof instances.$inferSelect;
 const enabled = () => env().DEDICATED_AUTOMATION === "1" && !isMock();
-class Review extends Error {}
+const provisionPollLimit = 80;
+const provisionErrorLimit = 13;
 const accountUrl = () => env().PUBLIC_ORIGIN + "/account/dedicated";
 
 export async function monitorNetGrid(provider = new NetGrid()) {
@@ -133,12 +135,14 @@ async function loadInstance(job: Operation, dc: number) {
     return created!;
   });
 }
-async function checkEndpoint(host: string, ip: string, chain: string) {
+async function checkEndpoint(host: string, ip: string, chain: string, checkDns = true) {
   const expected = new X509Certificate(chain).fingerprint256;
   const names = [host, "aaaaaaaaaaaaaaaaaaaa." + host];
-  for (const name of names) {
-    const addresses = await resolve4(name);
-    if (addresses.length !== 1 || addresses[0] !== ip) throw Error("DNS ещё не обновился");
+  if (checkDns) {
+    for (const name of names) {
+      const addresses = await resolve4(name);
+      if (addresses.length !== 1 || addresses[0] !== ip) throw Error("DNS ещё не обновился");
+    }
   }
   await Promise.all(
     names.map(
@@ -180,7 +184,8 @@ async function completeServer(job: Operation, i: Instance, email: string) {
   });
 }
 
-async function processOperation(job: Operation, provider: NetGrid) {
+async function processOperation(job: Operation, provider: NetGrid): Promise<boolean | "dns_published"> {
+  if (job.kind === "reinstall") return reinstallPrevious(job, provider);
   if (job.kind === "renew" || job.kind === "retire") return true;
   if (job.kind === "release") {
     const [row] =
@@ -211,7 +216,12 @@ async function processOperation(job: Operation, provider: NetGrid) {
   const active = server.until_at && new Date(server.until_at).getTime() > Date.now();
   if (job.kind === "create" && server.status !== "provisioning") throw new Review("Создание уже остановлено");
   if (!active) throw new Review("Нет оплаченного периода");
-  const i = await loadInstance(job, dataCenters[server.location] ?? 0);
+  const replacing = job.kind === "replace";
+  const provisioning = job.kind === "create" || replacing;
+  if (replacing && server.status !== "ready") throw new Review("Замена остановлена. Проверьте статус сервера.");
+  const previousIp = replacing ? await checkReplacement(job) : null;
+  const location = replacing ? job.targetLocation! : server.location;
+  const i = await loadInstance(job, dataCenters[location] ?? 0);
   const host = serverHost(server.slug);
   if (["deleted", "released", "releasing"].includes(i.status)) throw new Review("Инстанс удалён");
   let encryptedRoot: string | undefined;
@@ -219,7 +229,7 @@ async function processOperation(job: Operation, provider: NetGrid) {
     encryptedRoot = seal(i.id, "root", value);
   };
   if (!i.providerId) {
-    if (job.kind !== "create") throw new Review("Нет подтверждённого заказа");
+    if (!provisioning) throw new Review("Нет подтверждённого заказа");
     if (i.orderSentAt && !i.providerHostname) throw new Review("Проверьте имя VPS");
     i.providerHostname ??= hostname(server.user_id, i.id);
     const inventory = await provider.list();
@@ -229,7 +239,8 @@ async function processOperation(job: Operation, provider: NetGrid) {
     if (v && !i.orderSentAt) throw new Review("Имя VPS уже занято");
     if (!v) {
       if (i.orderSentAt) throw new Review("Заказ уже отправлен, необходима сверка");
-      if (dataCenters[server.location] !== i.dcId || !(await provider.locations()).includes(i.dcId)) {
+      if (dataCenters[location] !== i.dcId || !(await provider.locations()).includes(i.dcId)) {
+        if (replacing) throw new Review("Выбранная локация временно недоступна в NetGrid");
         await db().transaction(async (tx) => {
           const [released] = await tx
             .update(instances)
@@ -266,11 +277,12 @@ async function processOperation(job: Operation, provider: NetGrid) {
   }
   const v = await provider.get(
     i.providerId,
-    job.kind === "create" && i.status === "booting" && !i.bootstrapSecret ? capture : undefined,
+    provisioning && i.status === "booting" && !i.bootstrapSecret ? capture : undefined,
   );
   if (v.hostname !== i.providerHostname || v.dc_id !== i.dcId || v.monthly_price !== starterCost)
     throw new Review("Неверная привязка VPS");
-  if (!v.auto_renew && job.kind === "create") {
+  if (previousIp && previousIp === v.ip) throw new Review("Новый IP совпадает с текущим");
+  if (!v.auto_renew && provisioning) {
     await db().update(instances).set({ autoRenew: false }).where(eq(instances.id, i.id));
     throw new Review("Автопродление VPS отключено. Проверьте NetGrid.");
   }
@@ -294,7 +306,7 @@ async function processOperation(job: Operation, provider: NetGrid) {
     return true;
   }
   if (i.status === "booting") {
-    if (job.kind !== "create" || !i.orderSentAt) throw new Review("Нет подтверждения заказа VPS");
+    if (!provisioning || !i.orderSentAt) throw new Review("Нет подтверждения заказа VPS");
     const stored = i.bootstrapSecret ?? encryptedRoot;
     const pin =
       i.hostFingerprint ??
@@ -337,7 +349,7 @@ async function processOperation(job: Operation, provider: NetGrid) {
   if (i.status === "installing") {
     if (!i.bootstrapSecret || !i.hostFingerprint) throw new Review("Не хватает данных установки");
     const dns = new Cloudflare();
-    await dns.sync(host, i.serverId, v.ip);
+    if (!replacing) await dns.sync(host, i.serverId, v.ip);
     const [cert] =
       await sql()`select 1 from dedicated_certificates where server_id=${i.serverId} and expires_at>now()+interval '1 day'`;
     if (!cert) await issueCertificate(i.serverId, server.slug, dns);
@@ -351,8 +363,15 @@ async function processOperation(job: Operation, provider: NetGrid) {
     and n.last_health->>'instance'=${i.id} and n.last_health->>'configVersion'=${String(server.config_version)}
     and c.applied_at is not null and c.expires_at>now()`;
   if (!ok) return false;
+  // Probe TLS by IP with the original SNI before publishing either A record.
+  if (replacing && !job.dispatchedAt) {
+    await checkEndpoint(host, v.ip, ok.fullchain, false);
+    await publishReplacement(job, host, v.ip);
+    return "dns_published";
+  }
   await checkEndpoint(host, v.ip, ok.fullchain);
-  await completeServer(job, i, server.email);
+  if (replacing) await completeReplacement(job, server.config_version);
+  else await completeServer(job, i, server.email);
   return true;
 }
 
@@ -377,21 +396,37 @@ export async function runProvisioner(provider = new NetGrid()) {
       .returning();
   });
   if (!job) return;
+  const provisioning = job.kind === "create" || job.kind === "replace";
+  let waitMs = 5000;
   let status = "retry_wait",
     error: string | null = null;
   try {
-    if (await processOperation(job, provider)) status = "succeeded";
-    else if (job.attempts >= 60) throw new Review("Истекло время подготовки");
+    const result = await processOperation(job, provider);
+    if (result === true) status = "succeeded";
+    // Keep the previous node serving during the A record TTL.
+    else if (result === "dns_published") waitMs = 120_000;
+    else if (job.attempts >= (provisioning ? provisionPollLimit : 60)) throw new Review("Истекло время подготовки");
   } catch (ex) {
     error = ex instanceof Review || ex instanceof ChallengeTimeout ? ex.message : "Не удалось выполнить операцию " + job.kind;
-    if (ex instanceof Review || job.attempts >= 10) status = "needs_attention";
+    if (ex instanceof Review || (provisioning ? job.consecutiveErrors + 1 >= provisionErrorLimit : job.attempts >= 10))
+      status = "needs_attention";
+  }
+  if (job.kind === "replace" && status === "needs_attention") {
+    try {
+      await restorePreviousDns(job);
+    } catch {
+      error = "Не удалось восстановить DNS. Проверьте обе A-записи в Cloudflare и текущий VPS.";
+    }
   }
   await db()
     .update(op)
-    .set({ status, lastError: error, leaseUntil: null, nextAttemptAt: new Date(Date.now() + (error ? 60000 : 5000)) })
-    .where(and(eq(op.id, job.id), eq(op.status, "running")));
+    .set({
+      status, lastError: error, consecutiveErrors: error ? job.consecutiveErrors + 1 : 0,
+      leaseUntil: null, nextAttemptAt: new Date(Date.now() + (error ? 60_000 : waitMs)),
+    })
+    .where(and(eq(op.id, job.id), eq(op.status, "running"), eq(op.attempts, job.attempts)));
   if (status === "needs_attention") {
-    if (job.kind === "create")
+    if (provisioning)
       await db()
         .update(instances)
         .set({ bootstrapSecret: null })
@@ -489,7 +524,7 @@ export async function lifecycle() {
           (await tx`select id from dedicated_operations where server_id=${id} and status='running' and lease_until>now()`).length
         )
           continue;
-        await tx`update dedicated_operations set status='succeeded',last_error='Подписка завершена' where server_id=${id} and status<>'succeeded'`;
+        await tx`update dedicated_operations set status='succeeded',last_error='Подписка завершена' where server_id=${id} and kind not in ('release','reinstall') and status<>'succeeded'`;
         if (r.node_id)
           await tx`update nodes set enabled=false,tenant_user_id=null,last_health=null where id=${r.node_id} and kind='dedicated'`;
         const ordered = !!(r.provider_id || r.order_sent_at);
@@ -497,6 +532,7 @@ export async function lifecycle() {
         if (ordered) await queueRelease();
       }
       if (!r.vm && r.retain_until && new Date(r.retain_until).getTime() <= Date.now()) {
+        if ((await tx`select 1 from dedicated_operations where server_id=${id} and kind='reinstall' and status<>'succeeded'`).length) continue;
         await tx`delete from dedicated_profiles where server_id=${id}`;
         await tx`delete from dedicated_ip_bindings where server_id=${id}`;
         await tx`delete from dedicated_custom_services where server_id=${id}`;

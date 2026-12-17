@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { CopyField } from "@/components/CopyButton";
 import type { AdminAction, AdminActionResult } from "@/lib/admin-actions";
 import { NODE_KINDS } from "@/lib/admin-constants";
@@ -12,7 +12,7 @@ async function callAction(input: AdminAction): Promise<AdminActionResult> {
   const res = await fetch("/api/admin/action", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input), cache: "no-store" });
   const data = (await res.json().catch(() => ({}))) as Partial<AdminActionResult> & { ok?: boolean; message?: string };
   if (!res.ok || data.ok === false) throw new Error(data.message || `Ошибка ${res.status}`);
-  return { message: data.message ?? "Готово.", reveal: data.reveal };
+  return { message: data.message ?? "Готово.", reveal: data.reveal, profile: data.profile };
 }
 
 function useAdminAction() {
@@ -210,4 +210,109 @@ export function DedicatedGrant({userId,locations}:{userId:string;locations:{id:s
       : <small>Локации пока не настроены. Доступ откроется без заказа VPS.</small>}
     <Outcome result={a.result} error={a.error}/>
   </form>;
+}
+
+export function DedicatedProgressRefresh() {
+  const router = useRouter();
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      if (!document.hidden) router.refresh();
+    }, 10_000);
+    return () => window.clearInterval(timer);
+  }, [router]);
+  return null;
+}
+
+export function ReplaceDedicatedForm({ id, current, ip, locations }: {
+  id: string;
+  current: string;
+  ip: string;
+  locations: { id: string; name: string }[];
+}) {
+  const [location, setLocation] = useState("");
+  const selected = locations.find(l => l.id === location);
+  const a = useAdminAction();
+  return (
+    <form className="mt-4 grid gap-2 border-t border-line pt-4" onSubmit={event => {
+      event.preventDefault();
+      if (!selected || a.busy || a.result) return;
+      if (!window.confirm(`Заказать VPS в локации «${selected.name}» за 2,98 € с автопродлением? После переключения диск ${ip} будет стёрт при переустановке Ubuntu. Аренда обоих VPS продолжится.`)) return;
+      void a.run({ action: "dedicated.replace", id, current, location });
+    }}>
+      <div className="flex flex-wrap items-end gap-2">
+        <label className="grid gap-1 text-sm">Новая локация
+          <select className={input} required value={location} disabled={a.busy || !!a.result || !locations.length}
+            onChange={event => setLocation(event.target.value)}>
+            <option value="">{locations.length ? "Выберите страну" : "Нет доступных локаций"}</option>
+            {locations.map(l => <option key={l.id} value={l.id}>{l.name}</option>)}
+          </select>
+        </label>
+        <button className="btn-secondary !px-3 !py-2 !text-sm" disabled={!selected || a.busy || !!a.result}>
+          {a.busy ? "Отправляем…" : "Заменить сервер"}
+        </button>
+      </div>
+      <p className="text-sm">
+        Новый VPS стоит 2,98 € в месяц. После проверки и переключения старый VPS останется в аренде.
+        Переустановка Ubuntu сотрёт его диск. Профили и привязки сохранятся.
+      </p>
+      <Outcome result={a.result} error={a.error} />
+    </form>
+  );
+}
+
+export function DedicatedProfileAccess({ userId, profileId }: { userId: string; profileId: string }) {
+  const [profile, setProfile] = useState<AdminActionResult["profile"]>();
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    if (!profile) return;
+    const timer = window.setTimeout(() => setProfile(undefined), 60_000);
+    return () => window.clearTimeout(timer);
+  }, [profile]);
+
+  async function toggle() {
+    if (profile) {
+      setProfile(undefined);
+      return;
+    }
+    setError("");
+    setBusy(true);
+    try {
+      const result = await callAction({ action: "dedicated.profile", userId, profileId });
+      setProfile(result.profile);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  function download() {
+    if (!profile) return;
+    const file = new Blob([profile.mobileconfig], { type: "application/x-apple-aspen-config" });
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(file);
+    link.download = "pereval-dedicated.mobileconfig";
+    link.click();
+    window.setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  }
+  return (
+    <div className="grid min-w-0 gap-2">
+      <button className="btn-secondary w-fit !px-3 !py-1.5 !text-xs" type="button" disabled={busy}
+        aria-expanded={!!profile} onClick={toggle}>
+        {busy ? "Загрузка…" : profile ? "Скрыть токен и адреса" : "Показать токен и адреса"}
+      </button>
+      {error && <span className="text-sm text-err" role="alert">{error}</span>}
+      {profile && (
+        <>
+          <CopyField label="Токен" value={profile.dot.split(".")[0]!} />
+          <CopyField label="DoH" value={profile.doh} />
+          <CopyField label="DoT" value={profile.dot} />
+          <div className="flex flex-wrap items-center gap-2">
+            <button type="button" className="btn-secondary !px-3 !py-1.5 !text-xs" onClick={download}>Скачать профиль для Apple</button>
+            <span className="text-xs text-mute">Адреса скроются через минуту. Просмотр записан в журнал.</span>
+          </div>
+        </>
+      )}
+    </div>
+  );
 }

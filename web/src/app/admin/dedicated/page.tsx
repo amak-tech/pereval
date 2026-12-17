@@ -1,13 +1,28 @@
 import { requireAdminPage } from "@/lib/admin-auth";
 import { familyOverview } from "@/lib/family-admin";
-import { ActionButton } from "@/components/admin/actions";
+import { ActionButton, DedicatedProgressRefresh, ReplaceDedicatedForm } from "@/components/admin/actions";
 const euros = (v: number) => (v / 100).toFixed(2) + " €";
 const date = (v: string) => (v ? new Date(v).toLocaleString("ru-RU") : "—");
+const phases: Record<string, string> = {
+  ordering: "заказ VPS",
+  booting: "запуск VPS",
+  installing: "установка",
+  verifying: "проверка нового узла",
+};
+const operations: Record<string, string> = {
+  needs_attention: "Требуется проверка",
+  queued: "В очереди",
+  running: "Выполняется",
+  retry_wait: "Ожидание следующей проверки",
+};
 export default async function Page() {
   await requireAdminPage();
-  const { provider: p, servers, revenue } = await familyOverview();
+  const { provider: p, servers, revenue, locations } = await familyOverview();
   return (
     <>
+      {servers.some((d) => ["replace", "reinstall"].includes(d.kind) && d.operation !== "needs_attention") && (
+        <DedicatedProgressRefresh />
+      )}
       <h2>Dedicated · Семья</h2>
       <section className="card">
         <h3>NetGrid</h3>
@@ -22,8 +37,8 @@ export default async function Page() {
             </p>
             {!!p.released?.length && (
               <p>
-                Свободные VPS NetGrid · {p.released.join(", ")}. Перед использованием переустановите ОС и смените имя. Аренда
-                продолжается.
+                Отвязанные VPS NetGrid · {p.released.join(", ")}. Перед использованием проверьте переустановку ОС и смените имя.
+                Аренда продолжается.
               </p>
             )}
             {!!p.orphans.length && <p role="alert">Проверьте непривязанные VPS {p.orphans.join(", ")}</p>}
@@ -38,7 +53,7 @@ export default async function Page() {
         ))}
       </section>
       {servers.map((d) => (
-        <section className="card" key={d.id}>
+        <section className="card scroll-mt-20" key={d.id} id={"user-" + d.user_id}>
           <h3>
             {d.email} · {d.slug}
           </h3>
@@ -50,13 +65,23 @@ export default async function Page() {
             TLS до {date(d.expires_at)} · применён {date(d.applied_at)} · связь {date(d.last_seen_at)}
           </p>
           <p>
-            {d.kind} {d.operation} {d.last_error}
+            {d.kind === "replace" ? (
+              <>
+                Замена · {locations.find((l) => l.id === d.target_location)?.name ?? d.target_location} ·{" "}
+                {d.dispatched_at ? "проверка DNS" : (phases[d.phase] ?? d.phase)}
+              </>
+            ) : d.kind === "reinstall" ? (
+              <>Переустановка Ubuntu на прежнем VPS {d.target_provider}</>
+            ) : (
+              d.kind
+            )}{" "}
+            {operations[d.operation] ?? d.operation} {d.last_error}
           </p>
           <div className="flex flex-wrap gap-2">
             <ActionButton action={{ action: "dedicated.manage", id: d.id, command: "resync" }}>
               Обновить конфигурацию
             </ActionButton>
-            {d.operation === "needs_attention" && (
+            {d.operation === "needs_attention" && !(d.kind === "reinstall" && d.dispatched_at) && (
               <ActionButton
                 confirm="Повторить задачу после сверки с NetGrid?"
                 action={{ action: "dedicated.manage", id: d.id, command: "retry" }}
@@ -64,7 +89,7 @@ export default async function Page() {
                 Повторить
               </ActionButton>
             )}
-            {d.status === "ready" && (
+            {d.status === "ready" && d.kind !== "replace" && (
               <>
                 <ActionButton action={{ action: "dedicated.manage", id: d.id, command: "sync_dns" }}>Сверить DNS</ActionButton>
                 <ActionButton
@@ -75,7 +100,7 @@ export default async function Page() {
                 </ActionButton>
               </>
             )}
-            {d.status === "ready" && (
+            {d.status === "ready" && d.kind !== "replace" && (
               <ActionButton
                 confirm="Перезагрузить VPS? Связь временно прервётся."
                 action={{ action: "dedicated.manage", id: d.id, command: "reboot" }}
@@ -84,6 +109,9 @@ export default async function Page() {
               </ActionButton>
             )}
           </div>
+          {d.status === "ready" && d.entitled && d.provider_id && !d.job && (
+            <ReplaceDedicatedForm id={d.id} current={d.instance_id} ip={d.ip} locations={locations} />
+          )}
         </section>
       ))}
     </>

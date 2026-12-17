@@ -57,6 +57,13 @@
       "when": 1797233441125,
       "tag": "0007_dedicated_hostname",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1797496459683,
+      "tag": "0008_dedicated_replacement",
+      "breakpoints": true
     }
   ]
 }
