@@ -1,5 +1,5 @@
 import { requireAdminPage } from "@/lib/admin-auth";
-import { familyOverview } from "@/lib/family-admin";
+import { canDelete, canRetry, familyOverview, type DedicatedJob } from "@/lib/family-admin";
 import { ActionButton, DedicatedProgressRefresh, ReplaceDedicatedForm } from "@/components/admin/actions";
 const euros = (v: number) => (v / 100).toFixed(2) + " €";
 const date = (v: string) => (v ? new Date(v).toLocaleString("ru-RU") : "—");
@@ -15,14 +15,80 @@ const operations: Record<string, string> = {
   running: "Выполняется",
   retry_wait: "Ожидание следующей проверки",
 };
+const kinds: Record<string, string> = {
+  create: "Создание сервера",
+  reboot: "Перезагрузка",
+  sync_dns: "Сверка DNS",
+  issue_cert: "Перевыпуск TLS",
+  release: "Отвязка VPS",
+  reinstall: "Переустановка Ubuntu",
+  replace: "Замена сервера",
+};
+
+function Operation({ id, job, location }: { id: string; job: DedicatedJob; location?: string }) {
+  const action = { action: "dedicated.operation", id, job: job.job, revision: job.revision } as const;
+  const title = kinds[job.kind] ?? job.kind;
+  const target = job.target_provider ? " · VPS " + job.target_provider : "";
+  const review =
+    job.kind === "reinstall"
+      ? "Сначала проверьте в NetGrid, что старый VPS переустановлен. После удаления автоматической переустановки не будет."
+      : job.dispatched_at
+        ? "Сначала проверьте результат запроса. Удаление не отменяет уже отправленный запрос."
+        : job.kind === "create"
+          ? "Клиенту потребуется заново выбрать страну."
+          : "";
+  return (
+    <div className="my-3 grid gap-2 rounded-lg border border-line p-3 text-sm">
+      <p>
+        <strong>
+          {title}
+          {target}
+        </strong>
+        {job.kind === "replace" && (
+          <>
+            {" "}
+            · {location ?? job.target_location} · {job.dispatched_at ? "проверка DNS" : (phases[job.phase ?? ""] ?? job.phase)}
+          </>
+        )}
+        {" · "}
+        {operations[job.operation] ?? job.operation}
+      </p>
+      {job.last_error && <p className="text-err">{job.last_error}</p>}
+      {canDelete(job) && review && <p>{review}</p>}
+      {job.operation === "needs_attention" && !canDelete(job) && ["create", "replace"].includes(job.kind) && (
+        <p>Заказ мог быть отправлен. Сверьте VPS с NetGrid перед повтором. Удаление недоступно.</p>
+      )}
+      {job.kind === "release" && job.operation === "needs_attention" && (
+        <p>Для завершения отвязки проверьте VPS и DNS. Удаление этой задачи оставит сервер в процессе отвязки.</p>
+      )}
+      {(canRetry(job) || canDelete(job)) && (
+        <div className="flex flex-wrap gap-2">
+          {canRetry(job) && (
+            <ActionButton confirm={`Повторить задачу «${title}»${target} после сверки?`} action={{ ...action, command: "retry" }}>
+              Повторить
+            </ActionButton>
+          )}
+          {canDelete(job) && (
+            <ActionButton
+              variant="danger"
+              action={{ ...action, command: "delete" }}
+              confirm={`Удалить задачу «${title}»${target} из очереди? VPS и подписка сохранятся. ${review}`}
+            >
+              Удалить задачу
+            </ActionButton>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default async function Page() {
   await requireAdminPage();
   const { provider: p, servers, revenue, locations } = await familyOverview();
   return (
     <>
-      {servers.some((d) => ["replace", "reinstall"].includes(d.kind) && d.operation !== "needs_attention") && (
-        <DedicatedProgressRefresh />
-      )}
+      {servers.some((d) => d.jobs.some((j: DedicatedJob) => j.operation !== "needs_attention")) && <DedicatedProgressRefresh />}
       <h2>Dedicated · Семья</h2>
       <section className="card">
         <h3>NetGrid</h3>
@@ -52,68 +118,64 @@ export default async function Page() {
           </p>
         ))}
       </section>
-      {servers.map((d) => (
-        <section className="card scroll-mt-20" key={d.id} id={"user-" + d.user_id}>
-          <h3>
-            {d.email} · {d.slug}
-          </h3>
-          <p>
-            {d.status} · {d.location} · {d.ip} · VPS {d.provider_id} <code>{d.provider_hostname}</code> до {date(d.paid_until)}{" "}
-            {d.auto_renew === false && "⚠ Автопродление VPS отключено"}
-          </p>
-          <p>
-            TLS до {date(d.expires_at)} · применён {date(d.applied_at)} · связь {date(d.last_seen_at)}
-          </p>
-          <p>
-            {d.kind === "replace" ? (
-              <>
-                Замена · {locations.find((l) => l.id === d.target_location)?.name ?? d.target_location} ·{" "}
-                {d.dispatched_at ? "проверка DNS" : (phases[d.phase] ?? d.phase)}
-              </>
-            ) : d.kind === "reinstall" ? (
-              <>Переустановка Ubuntu на прежнем VPS {d.target_provider}</>
-            ) : (
-              d.kind
-            )}{" "}
-            {operations[d.operation] ?? d.operation} {d.last_error}
-          </p>
-          <div className="flex flex-wrap gap-2">
-            <ActionButton action={{ action: "dedicated.manage", id: d.id, command: "resync" }}>
-              Обновить конфигурацию
-            </ActionButton>
-            {d.operation === "needs_attention" && !(d.kind === "reinstall" && d.dispatched_at) && (
-              <ActionButton
-                confirm="Повторить задачу после сверки с NetGrid?"
-                action={{ action: "dedicated.manage", id: d.id, command: "retry" }}
-              >
-                Повторить
+      {servers.map((d) => {
+        const jobs: DedicatedJob[] = d.jobs;
+        const busy = (kind: string) => jobs.some((j) => j.kind === kind);
+        const manage = d.status === "ready" && d.provider_id && !busy("replace");
+        return (
+          <section className="card scroll-mt-20" key={d.id} id={"user-" + d.user_id}>
+            <h3>
+              {d.email} · {d.slug}
+            </h3>
+            <p>
+              {d.status} · {d.location} · {d.ip} · VPS {d.provider_id} <code>{d.provider_hostname}</code> до {date(d.paid_until)}{" "}
+              {d.auto_renew === false && "⚠ Автопродление VPS отключено"}
+            </p>
+            <p>
+              TLS до {date(d.expires_at)} · применён {date(d.applied_at)} · связь {date(d.last_seen_at)}
+            </p>
+            {jobs.map((job) => (
+              <Operation key={job.job} id={d.id} job={job} location={locations.find((l) => l.id === job.target_location)?.name} />
+            ))}
+            <div className="flex flex-wrap gap-2">
+              <ActionButton action={{ action: "dedicated.manage", id: d.id, command: "resync" }}>
+                Обновить конфигурацию
               </ActionButton>
-            )}
-            {d.status === "ready" && d.kind !== "replace" && (
-              <>
+              {manage && !busy("sync_dns") && (
                 <ActionButton action={{ action: "dedicated.manage", id: d.id, command: "sync_dns" }}>Сверить DNS</ActionButton>
+              )}
+              {manage && !busy("issue_cert") && (
                 <ActionButton
                   confirm="Запросить новый сертификат у центра сертификации?"
                   action={{ action: "dedicated.manage", id: d.id, command: "issue_cert" }}
                 >
                   Перевыпустить TLS
                 </ActionButton>
-              </>
+              )}
+              {manage && !busy("reboot") && (
+                <ActionButton
+                  confirm="Перезагрузить VPS? Связь временно прервётся."
+                  action={{ action: "dedicated.manage", id: d.id, command: "reboot" }}
+                >
+                  Перезагрузить
+                </ActionButton>
+              )}
+            </div>
+            {d.status === "ready" && !d.entitled && (
+              <p className="mt-3 text-sm">Замена сервера доступна при действующей подписке.</p>
             )}
-            {d.status === "ready" && d.kind !== "replace" && (
-              <ActionButton
-                confirm="Перезагрузить VPS? Связь временно прервётся."
-                action={{ action: "dedicated.manage", id: d.id, command: "reboot" }}
-              >
-                Перезагрузить
-              </ActionButton>
-            )}
-          </div>
-          {d.status === "ready" && d.entitled && d.provider_id && !d.job && (
-            <ReplaceDedicatedForm id={d.id} current={d.instance_id} ip={d.ip} locations={locations} />
-          )}
-        </section>
-      ))}
+            {d.status === "ready" &&
+              d.entitled &&
+              (jobs.length > 0 ? (
+                <p className="mt-3 text-sm">Замена сервера станет доступна после завершения или удаления всех задач.</p>
+              ) : d.replaceable ? (
+                <ReplaceDedicatedForm key={d.instance_id} id={d.id} current={d.instance_id} ip={d.ip} locations={locations} />
+              ) : (
+                <p className="mt-3 text-sm">Для замены проверьте привязку VPS и наличие других экземпляров.</p>
+              ))}
+          </section>
+        );
+      })}
     </>
   );
 }

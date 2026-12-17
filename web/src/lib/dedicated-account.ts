@@ -232,9 +232,11 @@ export async function mutateDedicated(userId: string, input: Action) {
         if (server.status !== "ready") return invalid("Сервер ещё не готов.");
         const [instance] =
           await tx.execute(sql`select id from dedicated_instances where server_id=${serverId} and status='ready' and provider_id is not null
-          and not exists(select from dedicated_operations where server_id=${serverId} and kind='replace' and status<>'succeeded')
-          and not exists(select from dedicated_operations where server_id=${serverId} and kind='reboot' and (created_at>now()-interval '5 minutes' or status in ('queued','retry_wait','running')))`);
-        if (!instance) throw new HttpError(409, "Перезагрузка недоступна. Повторите через пять минут.");
+          and not exists(select from dedicated_operations where server_id=${serverId} and kind='replace' and status not in ('succeeded','cancelled'))
+          and not exists(select from dedicated_operations where server_id=${serverId} and kind='reboot' and (
+            status not in ('succeeded','cancelled') or ((status<>'cancelled' or dispatched_at is not null)
+            and greatest(created_at,dispatched_at)>now()-interval '5 minutes')))`);
+        if (!instance) throw new HttpError(409, "Перезагрузка уже запрошена или идёт замена сервера. Если проблема сохраняется, обратитесь в поддержку.");
         await tx
           .insert(s.dedicatedOperations)
           .values({ serverId, instanceId: String(instance.id), kind: "reboot", idempotencyKey: "reboot:" + crypto.randomUUID() });

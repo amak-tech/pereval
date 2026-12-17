@@ -1,5 +1,6 @@
 import { refreshDomains } from "@/jobs/domain-feeds";
 import { runProvisioner, monitorNetGrid, reconcileFamily, lifecycle, finishOrders } from "./dedicated";
+import { checkIssuedDedicated } from "./dedicated-ru-check";
 import { renewCertificates } from "@/jobs/dedicated-cert";
 /**
  * Фоновый процесс `jobs` (отдельный контейнер из того же образа):
@@ -45,6 +46,7 @@ export const jobs: Job[] = [
   { name: "dedicated-billing", everyMs: 900000, timeoutMs: 750000, run: reconcileFamily, last: 0, running: false },
   { name: "dedicated-provider", everyMs: 900000, timeoutMs: 120000, run: monitorNetGrid, last: 0, running: false },
   { name: "dedicated-queue", everyMs: 5000, timeoutMs: 840000, run: runProvisioner, last: 0, running: false },
+  { name: "dedicated-ru-check", everyMs: 15_000, timeoutMs: 300_000, run: checkIssuedDedicated, last: 0, running: false },
   { name: "dedicated-lifecycle", everyMs: 60000, timeoutMs: 55000, run: lifecycle, last: 0, running: false },
   { name: "dedicated-orders", everyMs: 60000, timeoutMs: 55000, run: finishOrders, last: 0, running: false },
   { name: "dedicated-ddns", everyMs: 60_000, timeoutMs: 45_000, run: refreshDedicatedHosts, last: 0, running: false },

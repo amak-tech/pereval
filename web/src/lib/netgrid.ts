@@ -179,7 +179,8 @@ export class NetGrid {
     z.object({ ok: z.literal(true) }).parse(result);
   }
   async reboot(value: string) {
-    await this.api("/vps/" + id.parse(value) + "/power/reboot", "POST");
+    const result = await this.api("/vps/" + id.parse(value) + "/power/reboot", "POST");
+    if (result?.ok === false || result === false) throw Error("NetGrid не подтвердил перезагрузку");
   }
 }
 

@@ -193,3 +193,21 @@ export function adminAlertMail(title: string, body: string): Tpl {
 export function fmtDate(d: Date): string {
   return new Intl.DateTimeFormat("ru-RU", { day: "numeric", month: "long", year: "numeric", timeZone: "Europe/Moscow" }).format(d);
 }
+
+export function dedicatedCheckMail(status: "ok" | "failed" | "unknown", ip: string, report: string, userId: string): Tpl {
+  const result = {
+    ok: "Проверка из РФ пройдена",
+    failed: "Сбой при проверке из РФ",
+    unknown: "Проверка из РФ не завершена",
+  };
+  const title = "Dedicated · " + ip + " · " + result[status];
+  const url = env().PUBLIC_ORIGIN + "/admin/dedicated#user-" + encodeURIComponent(userId);
+  return {
+    subject: "[Перевал] " + (status === "ok" ? "" : "⚠️ ") + title,
+    text: report + "\nУправление сервером " + url,
+    html: layout(title,
+      `<pre style="white-space:pre-wrap;overflow-wrap:anywhere;font:14px/1.5 ui-monospace,Menlo,monospace;">${esc(report)}</pre>` +
+        button(url, "Открыть сервер в админке"),
+      "Уведомление администратору."),
+  };
+}

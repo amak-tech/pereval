@@ -170,7 +170,7 @@ async function completeServer(job: Operation, i: Instance, email: string) {
       await tx.execute(expr`select d.id from dedicated_servers d where d.id=${i.serverId} and d.status='provisioning'
     and exists(select from subscriptions where user_id=d.user_id and plan='dedicated_family' and status in ('active','cancelled') and period_end>now()) for update`);
     if (!current) throw new Review("Изменился статус подписки");
-    await tx.update(instances).set({ status: "ready", bootstrapSecret: null }).where(eq(instances.id, i.id));
+    await tx.update(instances).set({ status: "ready", bootstrapSecret: null, ruCheckAt: expr`now()` }).where(eq(instances.id, i.id));
     await tx.update(servers).set({ status: "ready", retainUntil: null }).where(eq(servers.id, job.serverId));
     const [done] = await tx
       .update(op)
@@ -184,7 +184,25 @@ async function completeServer(job: Operation, i: Instance, email: string) {
   });
 }
 
+// Reserve a one-shot request only while this worker still owns the job.
+// A timeout after reservation needs review, never another blind dispatch.
+async function dispatchOnce(job: Operation, request: () => Promise<void>, message: string) {
+  const [reserved] = await sql()`update dedicated_operations set dispatched_at=now()
+    where id=${job.id} and status='running' and attempts=${job.attempts} and dispatched_at is null
+    and lease_until>now() returning id`;
+  if (!reserved) throw new Review(message);
+  try {
+    await request();
+  } catch {
+    throw new Review(message);
+  }
+}
+
 async function processOperation(job: Operation, provider: NetGrid): Promise<boolean | "dns_published"> {
+  const verifyReboot = "Результат перезагрузки неизвестен. Проверьте VPS в NetGrid перед удалением задачи.";
+  const verifyCert = "Результат выпуска TLS неизвестен. Проверьте сертификат и запрос ACME перед удалением задачи.";
+  if (job.dispatchedAt && job.kind === "reboot") throw new Review(verifyReboot);
+  if (job.dispatchedAt && job.kind === "issue_cert") throw new Review(verifyCert);
   if (job.kind === "reinstall") return reinstallPrevious(job, provider);
   if (job.kind === "renew" || job.kind === "retire") return true;
   if (job.kind === "release") {
@@ -266,7 +284,7 @@ async function processOperation(job: Operation, provider: NetGrid): Promise<bool
       const [reserved] = await db()
         .update(instances)
         .set({ orderSentAt: new Date(), providerHostname: i.providerHostname })
-        .where(and(eq(instances.id, i.id), expr`order_sent_at is null`))
+        .where(and(eq(instances.id, i.id), eq(instances.status, "ordering"), expr`order_sent_at is null and provider_id is null`))
         .returning();
       if (!reserved) throw new Review("Проверьте предыдущий заказ");
       v = await provider.order(i.providerHostname, i.dcId, capture);
@@ -293,16 +311,13 @@ async function processOperation(job: Operation, provider: NetGrid): Promise<bool
     const dns = new Cloudflare();
     await dns.sync(host, i.serverId, v.ip);
     if (job.kind === "issue_cert") {
-      if (job.dispatchedAt) throw new Review("Проверьте предыдущий запрос ACME");
-      await db().update(op).set({ dispatchedAt: new Date() }).where(eq(op.id, job.id));
-      await issueCertificate(i.serverId, server.slug, dns);
+      await dispatchOnce(job, () => issueCertificate(i.serverId, server.slug, dns), verifyCert);
     }
     return true;
   }
   if (job.kind === "reboot") {
-    if (job.dispatchedAt) throw new Review("Перезагрузка уже запрошена");
-    await db().update(op).set({ dispatchedAt: new Date() }).where(eq(op.id, job.id));
-    await provider.reboot(v.id);
+    if (i.status !== "ready") throw new Review("Сервер не готов");
+    await dispatchOnce(job, () => provider.reboot(v.id), verifyReboot);
     return true;
   }
   if (i.status === "booting") {
@@ -418,25 +433,27 @@ export async function runProvisioner(provider = new NetGrid()) {
       error = "Не удалось восстановить DNS. Проверьте обе A-записи в Cloudflare и текущий VPS.";
     }
   }
-  await db()
-    .update(op)
-    .set({
-      status, lastError: error, consecutiveErrors: error ? job.consecutiveErrors + 1 : 0,
-      leaseUntil: null, nextAttemptAt: new Date(Date.now() + (error ? 60_000 : waitMs)),
-    })
-    .where(and(eq(op.id, job.id), eq(op.status, "running"), eq(op.attempts, job.attempts)));
-  if (status === "needs_attention") {
-    if (provisioning)
-      await db()
-        .update(instances)
-        .set({ bootstrapSecret: null })
+  const updated = await db().transaction(async (tx) => {
+    const [current] = await tx
+      .update(op)
+      .set({
+        status, lastError: error, consecutiveErrors: error ? job.consecutiveErrors + 1 : 0,
+        leaseUntil: null, nextAttemptAt: new Date(Date.now() + (error ? 60_000 : waitMs)),
+      })
+      .where(and(eq(op.id, job.id), eq(op.status, "running"), eq(op.attempts, job.attempts)))
+      .returning({ id: op.id });
+    if (current && status === "needs_attention" && provisioning) {
+      await tx.update(instances).set({ bootstrapSecret: null })
         .where(and(eq(instances.serverId, job.serverId), eq(instances.status, "booting")));
+      if (job.kind === "create")
+        await tx.update(servers).set({ status: "error" })
+          .where(and(eq(servers.id, job.serverId), eq(servers.status, "provisioning")));
+    }
+    return current;
+  });
+  if (updated && status === "needs_attention") {
     await enqueueAdminMail("Dedicated · требуется проверка", job.serverId + " — " + error);
     if (job.kind === "create") {
-      await db()
-        .update(servers)
-        .set({ status: "error" })
-        .where(and(eq(servers.id, job.serverId), eq(servers.status, "provisioning")));
       const [user] = await sql()`select email from users u join dedicated_servers d on u.id=d.user_id where d.id=${job.serverId}`;
       if (user)
         await enqueueMail({
@@ -524,7 +541,7 @@ export async function lifecycle() {
           (await tx`select id from dedicated_operations where server_id=${id} and status='running' and lease_until>now()`).length
         )
           continue;
-        await tx`update dedicated_operations set status='succeeded',last_error='Подписка завершена' where server_id=${id} and kind not in ('release','reinstall') and status<>'succeeded'`;
+        await tx`update dedicated_operations set status='succeeded',last_error='Подписка завершена' where server_id=${id} and kind not in ('release','reinstall') and status not in ('succeeded','cancelled')`;
         if (r.node_id)
           await tx`update nodes set enabled=false,tenant_user_id=null,last_health=null where id=${r.node_id} and kind='dedicated'`;
         const ordered = !!(r.provider_id || r.order_sent_at);
@@ -532,7 +549,7 @@ export async function lifecycle() {
         if (ordered) await queueRelease();
       }
       if (!r.vm && r.retain_until && new Date(r.retain_until).getTime() <= Date.now()) {
-        if ((await tx`select 1 from dedicated_operations where server_id=${id} and kind='reinstall' and status<>'succeeded'`).length) continue;
+        if ((await tx`select 1 from dedicated_operations where server_id=${id} and kind='reinstall' and status not in ('succeeded','cancelled')`).length) continue;
         await tx`delete from dedicated_profiles where server_id=${id}`;
         await tx`delete from dedicated_ip_bindings where server_id=${id}`;
         await tx`delete from dedicated_custom_services where server_id=${id}`;

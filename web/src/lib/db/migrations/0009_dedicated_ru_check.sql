@@ -1,0 +1,1 @@
+ALTER TABLE "dedicated_instances" ADD COLUMN "ru_check_at" timestamp with time zone;

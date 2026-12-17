@@ -67,7 +67,7 @@ export async function completeReplacement(job: Operation, version: number) {
       and tenant_user_id=(select user_id from dedicated_servers where id=${job.serverId}) returning id`;
     if (!detached) throw new Review("Изменилась привязка старого VPS");
     await tx`update dedicated_instances set status='released',bootstrap_secret=null where id=${pair.old_id}`;
-    await tx`update dedicated_instances set status='ready',bootstrap_secret=null where id=${pair.new_id}`;
+    await tx`update dedicated_instances set status='ready',bootstrap_secret=null,ru_check_at=now() where id=${pair.new_id}`;
     await tx`update dedicated_servers set location=${job.targetLocation} where id=${job.serverId}`;
     await tx`update dedicated_operations set status='succeeded',lease_until=null,last_error=null where id=${job.id}`;
     // Never run the normal release handler here: it deletes the shared certificate.

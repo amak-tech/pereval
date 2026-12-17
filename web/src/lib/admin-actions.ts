@@ -1,4 +1,4 @@
-import { familyAction, replaceDedicated } from "./family-admin";
+import { familyAction, manageOperation, replaceDedicated } from "./family-admin";
 import { connection } from "./dedicated-account";
 import { dedicatedMobileconfig } from "./mobileconfig";
 import { manualDedicated } from "./dedicated-access";
@@ -19,7 +19,8 @@ export const adminActionSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("blocklist.publish"), id, confirmLarge: z.boolean() }),
   z.object({ action: z.literal("dedicated.profile"), userId: id, profileId: id }),
   z.object({ action: z.literal("dedicated.replace"), id, current: id, location: id }),
-  z.object({action:z.literal("dedicated.manage"),id,command:z.enum(["retry","resync","reboot","sync_dns","issue_cert"])}),
+  z.object({ action: z.literal("dedicated.operation"), id, job: id, revision: id, command: z.enum(["retry", "delete"]) }),
+  z.object({ action: z.literal("dedicated.manage"), id, command: z.enum(["resync", "reboot", "sync_dns", "issue_cert"]) }),
   z.object({ action: z.literal("dedicated.grant"), userId:id, days:z.number().int().min(1).max(3660), location:z.string().max(64), provision:z.boolean() }),
   z.object({ action: z.literal("dedicated.revoke"), userId:id }),
   z.object({ action: z.literal("user.grant"), userId: id, days: z.coerce.number().int().min(1).max(3660) }),
@@ -71,6 +72,9 @@ export async function runAdminAction(who: admin.Admin, input: AdminAction): Prom
     case "dedicated.replace":
       await replaceDedicated(who, input.id, input.current, input.location);
       return { message: "Замена поставлена в очередь. До переключения клиент продолжит пользоваться текущим VPS." };
+    case "dedicated.operation":
+      await manageOperation(who, input.id, input.command, input);
+      return { message: input.command === "delete" ? "Задача удалена из очереди." : "Задача возвращена в очередь." };
     case "dedicated.manage": await familyAction(who,input.id,input.command); return {message:"Задача принята."};
     case "dedicated.grant": {
       const end=await manualDedicated(who,input.userId,input.days,input.location,input.provision);

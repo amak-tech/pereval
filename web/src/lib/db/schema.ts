@@ -334,6 +334,7 @@ export const dedicatedInstances = pgTable("dedicated_instances", {
   ip: inet("ip"),
   status: text("status").notNull().default("ordering"),
   softwareVersion: text("software_version"),
+  ruCheckAt: ts("ru_check_at"),
   monthlyCostCentsEur: integer("monthly_cost_cents_eur").notNull(),
   paidUntil: ts("paid_until"), nextChargeAt: ts("next_charge_at"),
   autoRenew: boolean("auto_renew"), lastBillingSyncAt: ts("last_billing_sync_at"),

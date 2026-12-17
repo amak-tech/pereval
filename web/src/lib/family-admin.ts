@@ -5,6 +5,49 @@ import { sql } from "./db/client";
 import { getSetting } from "./settings";
 import type { Admin } from "./admin";
 import { HttpError } from "./http";
+
+export type DedicatedJob = {
+  job: string;
+  revision: string;
+  kind: string;
+  operation: string;
+  last_error: string | null;
+  dispatched_at: string | null;
+  target_location: string | null;
+  target_provider: string | null;
+  phase: string | null;
+  instance_id: string | null;
+  unordered: boolean;
+};
+
+function operationFields() {
+  return sql()`o.id as job,o.xmin::text as revision,o.kind,o.status as operation,o.last_error,o.dispatched_at,
+    o.target_location,o.instance_id,target.status as phase,target.provider_id as target_provider,
+    (o.instance_id is null or (target.status='ordering' and target.order_sent_at is null
+      and target.provider_id is null and target.node_id is null)) as unordered`;
+}
+
+export function canRetry(job: DedicatedJob) {
+  return job.operation === "needs_attention" && !(job.dispatched_at && ["reboot", "issue_cert", "reinstall"].includes(job.kind));
+}
+
+export function canDelete(job: DedicatedJob) {
+  if (!["queued", "retry_wait", "needs_attention"].includes(job.operation)) return false;
+  switch (job.kind) {
+    case "create":
+    case "replace":
+      return job.unordered && !job.dispatched_at;
+    case "reinstall":
+      return job.operation === "needs_attention" && job.phase === "released";
+    case "reboot":
+    case "sync_dns":
+    case "issue_cert":
+      return true;
+    default:
+      return false;
+  }
+}
+
 export async function familyOverview() {
   const provider = await getSetting<{
     balance: number;
@@ -21,18 +64,38 @@ export async function familyOverview() {
   }>("netgrid");
   const servers =
     await sql()`select d.id,d.user_id,i.id as instance_id,d.slug,d.status,d.location,u.email,host(i.ip) ip,i.provider_id,i.provider_hostname,i.paid_until,i.auto_renew,
- c.expires_at,c.applied_at,n.last_seen_at,j.kind,j.status as operation,j.last_error,j.id as job,j.target_location,j.dispatched_at,target.status as phase,target.provider_id as target_provider,
+ c.expires_at,c.applied_at,n.last_seen_at,
+ (i.status='ready' and i.node_id is not null and i.provider_id is not null and i.provider_hostname is not null
+   and i.ip is not null and not exists(select from dedicated_instances other where other.server_id=d.id
+     and other.id<>i.id and other.status not in ('released','deleted'))) as replaceable,
+ (select coalesce(jsonb_agg(j),'[]'::jsonb) from (
+    select ${operationFields()} from dedicated_operations o
+    left join dedicated_instances target on target.id=o.instance_id and target.server_id=o.server_id
+    where o.server_id=d.id and o.status not in ('succeeded','cancelled')
+    order by (o.status='needs_attention') desc,o.created_at,o.id) j) as jobs,
  exists(select from subscriptions where user_id=d.user_id and plan='dedicated_family' and status in ('active','cancelled') and period_end>now()) as entitled
  from dedicated_servers d join users u on d.user_id=u.id left join lateral (select * from dedicated_instances where server_id=d.id and status not in ('deleted','released')
  order by (status='ready') desc,created_at desc limit 1) i on true
  left join dedicated_certificates c on c.server_id=d.id left join nodes n on n.id=i.node_id
- left join lateral (select * from dedicated_operations where server_id=d.id and status<>'succeeded' order by (status='needs_attention') desc,created_at limit 1) j on true left join dedicated_instances target on target.id=j.instance_id order by d.created_at desc`;
+ order by d.created_at desc`;
   const revenue =
     await sql()`select s.currency,sum(i.amount::numeric) gross,round(sum(i.amount::numeric)*0.92,2) net from subscriptions s
  join invoices i on i.id=s.parent_contract_id where s.plan='dedicated_family' and s.status='active' and s.period_end>now() group by s.currency`;
   const locations = automationEnabled()
     ? family.locations.filter((l) => provider?.available?.includes(dataCenters[l.id]!)).map(({ id, name }) => ({ id, name }))
     : [];
+  // Preserve the summary fields used by the dashboard and the CLI.
+  for (const server of servers) {
+    const first = server.jobs[0];
+    server.job = first?.job ?? null;
+    server.kind = first?.kind ?? null;
+    server.operation = first?.operation ?? null;
+    server.target_location = first?.target_location ?? null;
+    server.last_error = first?.last_error ?? null;
+    server.dispatched_at = first?.dispatched_at ?? null;
+    server.phase = first?.phase ?? null;
+    server.target_provider = first?.target_provider ?? null;
+  }
   return { provider, servers, revenue, locations };
 }
 
@@ -52,7 +115,7 @@ export async function replaceDedicated(admin: Admin, id: string, current: string
       and exists(select from subscriptions where user_id=d.user_id and plan='dedicated_family'
         and status in ('active','cancelled') and period_end>now()) for update of d,i`;
     if (!server) throw new HttpError(409, "Обновите страницу и проверьте подписку и текущий VPS.");
-    const [busy] = await tx`select 1 from dedicated_operations where server_id=${id} and status<>'succeeded'
+    const [busy] = await tx`select 1 from dedicated_operations where server_id=${id} and status not in ('succeeded','cancelled')
       union all select 1 from dedicated_instances where server_id=${id} and id<>${current} and status not in ('released','deleted')`;
     if (busy) throw new HttpError(409, "Сначала завершите текущую задачу Dedicated.");
     const [available] =
@@ -61,30 +124,93 @@ export async function replaceDedicated(admin: Admin, id: string, current: string
     const next = crypto.randomUUID();
     await tx`insert into dedicated_instances(id,server_id,dc_id,monthly_cost_cents_eur) values(${next},${id},${dc},${starterCost})`;
     await tx`insert into dedicated_operations(id,server_id,instance_id,previous_instance_id,target_location,kind,idempotency_key)
-      values(${crypto.randomUUID()},${id},${next},${current},${location},'replace',${"replace:" + current})`;
+      values(${crypto.randomUUID()},${id},${next},${current},${location},'replace',${"replace:" + next})`;
     const details = { admin: admin.email, targetUserId: server.user_id, id, current, next, location };
     await tx`insert into audit_log(id,user_id,action,details) values(${crypto.randomUUID()},${admin.id},'dedicated.replace',${JSON.stringify(details)}::text::jsonb)`;
   });
 }
+type Selection = { job: string; revision: string };
+export async function manageOperation(admin: Admin, id: string, command: "retry" | "delete", selection?: Selection) {
+  await sql().begin(async (tx) => {
+    const [server] = await tx`select user_id,status from dedicated_servers where id=${id} for update`;
+    if (!server) throw new HttpError(404, "Нет сервера.");
+    // The CLI can retry a single failed job. The UI must name the exact row it presented.
+    const jobs = await tx<DedicatedJob[]>`select ${operationFields()} from dedicated_operations o
+      left join dedicated_instances target on target.id=o.instance_id and target.server_id=o.server_id
+      where o.server_id=${id} and ${
+        selection ? tx`o.id=${selection.job} and o.xmin::text=${selection.revision}` : tx`o.status='needs_attention'`
+      } for update of o`;
+    const job = jobs[0];
+    if (!job || jobs.length !== 1 || (command === "delete" && !selection))
+      throw new HttpError(409, "Обновите страницу и выберите конкретную задачу.");
+    if (command === "retry") {
+      if (!canRetry(job)) throw new HttpError(409, "Повтор недоступен. Проверьте предыдущий запрос.");
+      await tx`update dedicated_operations set status='queued',attempts=0,consecutive_errors=0,next_attempt_at=now(),
+        lease_until=null,last_error=null where id=${job.job}`;
+      if (job.kind === "create") await tx`update dedicated_servers set status='provisioning' where id=${id} and status='error'`;
+    } else {
+      if (!canDelete(job)) throw new HttpError(409, "Эту задачу нельзя удалить. Проверьте её состояние.");
+      if (job.kind === "create" || job.kind === "replace") {
+        if (job.instance_id) {
+          const [unused] = await tx`update dedicated_instances set status='deleted' where id=${job.instance_id}
+            and server_id=${id} and status='ordering' and order_sent_at is null and provider_id is null
+            and node_id is null returning id`;
+          if (!unused) throw new HttpError(409, "Сначала сверьте заказ с NetGrid.");
+        }
+        if (job.kind === "create") {
+          const [reset] = await tx`update dedicated_servers set status='pending',location='',config_version=config_version+1
+            where id=${id} and status in ('provisioning','error')
+            and not exists(select from dedicated_instances where server_id=${id} and status not in ('deleted','released'))
+            returning id`;
+          if (!reset) throw new HttpError(409, "Проверьте состояние сервера.");
+        }
+      }
+      if (job.kind === "reinstall") {
+        // The old VPS stays rented. Never report provider success or lose track of it.
+        const [released] = await tx`insert into settings(key,value)
+          select 'dedicated-released:' || provider_id,
+            jsonb_build_object('id',provider_id,'hostname',provider_hostname,'ip',host(ip),'reinstallTaskRemovedAt',now())
+          from dedicated_instances where id=${job.instance_id} and server_id=${id} and status='released' and provider_id is not null
+          on conflict(key) do update set value=settings.value || excluded.value,updated_at=now() returning key`;
+        if (!released) throw new HttpError(409, "Проверьте отвязку прежнего VPS.");
+      }
+      // Keep dispatch evidence and the idempotency key even after removal from the queue.
+      await tx`update dedicated_operations set status='cancelled',lease_until=null where id=${job.job}`;
+    }
+    const details = {
+      admin: admin.email,
+      targetUserId: server.user_id,
+      id,
+      job: job.job,
+      kind: job.kind,
+      instanceId: job.instance_id,
+      previousStatus: job.operation,
+      dispatchedAt: job.dispatched_at,
+    };
+    await tx`insert into audit_log(id,user_id,action,details)
+      values(${crypto.randomUUID()},${admin.id},${command === "delete" ? "dedicated.operation.delete" : "dedicated.retry"},${JSON.stringify(details)}::text::jsonb)`;
+  });
+}
+
 export type Command = "retry" | "resync" | "reboot" | "sync_dns" | "issue_cert";
 export async function familyAction(admin: Admin, id: string, command: Command) {
+  if (command === "retry") return manageOperation(admin, id, command);
   await sql().begin(async (tx) => {
     const [server] = await tx`select * from dedicated_servers where id=${id} for update`;
     if (!server) throw new HttpError(404, "Нет сервера.");
-    if (command === "retry") {
-      const [job] =
-        await tx`update dedicated_operations set status='queued',attempts=0,consecutive_errors=0,next_attempt_at=now(),last_error=null where id=(
- select id from dedicated_operations where server_id=${id} and status='needs_attention' and (kind<>'reinstall' or dispatched_at is null) order by created_at limit 1) returning kind`;
-      if (!job) throw new HttpError(409, "Нет задач для повтора.");
-      if (job.kind === "create") await tx`update dedicated_servers set status='provisioning' where id=${id} and status='error'`;
-    } else if (command === "resync") {
+    if (command === "resync") {
       await tx`update dedicated_servers set config_version=config_version+1,last_resync_at=now() where id=${id}`;
     } else {
+      if (server.status !== "ready") throw new HttpError(409, "Сервер ещё не готов.");
       const [job] = await tx`insert into dedicated_operations(id,server_id,instance_id,kind,idempotency_key)
- select ${crypto.randomUUID()},server_id,id,${command},${command + ":" + id + ":" + Math.floor(Date.now() / 300000)} from dedicated_instances
- where server_id=${id} and status='ready' and provider_id is not null
- and not exists(select from dedicated_operations where server_id=${id} and kind='replace' and status<>'succeeded') on conflict do nothing returning id`;
-      if (!job) throw new HttpError(409, "VPS недоступен или задача уже запрошена.");
+        select ${crypto.randomUUID()},server_id,id,${command},${command + ":" + crypto.randomUUID()} from dedicated_instances
+        where server_id=${id} and status='ready' and provider_id is not null
+        and not exists(select from dedicated_operations where server_id=${id}
+          and ((kind in ('replace',${command}) and status not in ('succeeded','cancelled'))
+          or (kind=${command} and (status<>'cancelled' or dispatched_at is not null)
+            and greatest(created_at,dispatched_at)>now()-interval '5 minutes')))
+        returning id`;
+      if (!job) throw new HttpError(409, "VPS недоступен, задача ещё открыта или с запроса прошло меньше пяти минут.");
     }
     await tx`insert into audit_log(id,user_id,action,details) values(${crypto.randomUUID()},${admin.id},${"dedicated." + command},${JSON.stringify({ admin: admin.email, targetUserId: server.user_id, id })}::text::jsonb)`;
   });

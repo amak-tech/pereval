@@ -116,6 +116,7 @@ export type GlobalpingMeasurementResult = {
   result?: {
     status?: string;
     statusCode?: number;
+    stats?: { total?: number; rcv?: number; avg?: number | null };
     rawOutput?: string;
     timings?: {
       total?: number | null;
@@ -292,9 +293,32 @@ export async function probeHttpsFromRussia(
   host: string,
   opts: RuProbeOptions = {},
 ): Promise<RuProbeSummary> {
+  const limit = Math.max(1, opts.probeLimit ?? DEFAULT_RU_PROBE_LIMIT);
+  return runGlobalping({
+    type: "http",
+    target: ip,
+    locations: [{ country: "RU", limit }],
+    measurementOptions: {
+      protocol: "HTTPS",
+      port: 443,
+      request: { host: host || "free.pereval.top", path: "/healthz", method: "HEAD" },
+    },
+  }, parseGlobalpingHttpResult, opts);
+}
+
+export async function runGlobalping(
+  request: {
+    type: "http" | "ping" | "dns";
+    target: string;
+    locations: { country: string; asn?: number; limit: number }[];
+    measurementOptions: Record<string, unknown>;
+  },
+  parse: (raw: GlobalpingMeasurementResponse, expected: number) => RuProbeSummary,
+  opts: RuProbeOptions,
+): Promise<RuProbeSummary> {
   const fetcher = opts.fetcher ?? fetch;
   const sleep = opts.sleep ?? defaultSleep;
-  const probeLimit = Math.max(1, opts.probeLimit ?? DEFAULT_RU_PROBE_LIMIT);
+  const probeLimit = request.locations.reduce((n, location) => n + location.limit, 0);
   const pollDelays = opts.pollDelaysMs ?? [1_500, 1_500, 2_000, 2_000, 2_000, 2_000, 2_000, 2_000, 2_000, 2_000];
   const token = (opts.token ?? process.env.GLOBALPING_TOKEN ?? "").trim();
 
@@ -312,20 +336,7 @@ export async function probeHttpsFromRussia(
       signal: AbortSignal.timeout(10_000),
       headers: { ...headers, "Content-Type": "application/json" },
       cache: "no-store",
-      body: JSON.stringify({
-        type: "http",
-        target: ip,
-        locations: [{ country: "RU", limit: probeLimit }],
-        measurementOptions: {
-          protocol: "HTTPS",
-          port: 443,
-          request: {
-            host: host || "free.pereval.top",
-            path: "/healthz",
-            method: "HEAD",
-          },
-        },
-      }),
+      body: JSON.stringify(request),
     });
     if (!startRes.ok) {
       let detail = `Globalping HTTP ${startRes.status}`;
@@ -382,7 +393,8 @@ export async function probeHttpsFromRussia(
       });
       if (!pollRes.ok) continue;
       const raw = (await pollRes.json()) as GlobalpingMeasurementResponse;
-      latest = parseGlobalpingHttpResult(raw, expectedCount);
+      latest = parse(raw, expectedCount);
+      latest.requestId ??= measurementId;
       if (raw.status && raw.status !== "in-progress") break;
       if (latest.responded >= latest.total && latest.total > 0) break;
     } catch {

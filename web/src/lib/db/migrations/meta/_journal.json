@@ -64,6 +64,13 @@
       "when": 1797496459683,
       "tag": "0008_dedicated_replacement",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1797498053600,
+      "tag": "0009_dedicated_ru_check",
+      "breakpoints": true
     }
   ]
 }

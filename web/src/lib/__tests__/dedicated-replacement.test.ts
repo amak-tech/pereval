@@ -7,7 +7,7 @@ import { runProvisioner } from "@/jobs/dedicated";
 import { db, schema, sql } from "../db/client";
 import { env } from "../env";
 import { family } from "../dedicated-access";
-import { familyAction, familyOverview, replaceDedicated } from "../family-admin";
+import { familyAction, familyOverview, manageOperation, replaceDedicated } from "../family-admin";
 import { NetGrid, dataCenters, hostname } from "../netgrid";
 
 const { sync, resolve, bootstrap, tls } = vi.hoisted(() => ({
@@ -61,8 +61,8 @@ it("requests Ubuntu reinstall only with a confirmed provider contract and a posi
 
 it
   .skipIf(!process.env.DEDICATED_TEST_DATABASE_URL)
-  .each(["success", "lost receipt", "dns failure", "partial write", "wrong VPS"])(
-  "replaces only the selected tenant's VPS, handles %s",
+  .each(["initial issue", "success", "lost receipt", "dns failure", "partial write", "wrong VPS"])(
+  "handles Dedicated provisioning and replacement for one tenant — %s",
   async (scenario) => {
     vi.clearAllMocks();
     const client = postgres(process.env.DEDICATED_TEST_DATABASE_URL!, { max: 1 });
@@ -111,6 +111,21 @@ it
         const replace = () => replaceDedicated(admin, "pilot", "old", location);
         await expect(replace()).rejects.toMatchObject({ status: 409 });
         await tx`insert into subscriptions(id,user_id,plan,status,period_end) values('sub','pilot','dedicated_family','cancelled',now()+interval '1 day')`;
+        if (scenario === "initial issue") {
+          await tx`update dedicated_servers set status='provisioning' where id='pilot'`;
+          await tx`update dedicated_instances set status='verifying' where id='old'`;
+          await tx`insert into dedicated_operations(id,server_id,instance_id,kind,idempotency_key)
+            values('initial','pilot','old','create','initial')`;
+          await tx`update nodes set last_seen_at=now(), last_health=jsonb_build_object(
+            'state','applied','instance','old','configVersion',(select config_version from dedicated_servers where id='pilot'))
+            where id='old'`;
+          vi.spyOn(provider, "get").mockResolvedValue(old);
+          resolve.mockResolvedValue([old.ip]);
+          await runProvisioner(provider);
+          expect(await tx`select id from dedicated_instances where status='ready' and ru_check_at<=now()`).toEqual([{ id: "old" }]);
+          expect(await tx`select id from mail_outbox where subject='Ваш Dedicated готов'`).toHaveLength(1);
+          throw stop;
+        }
         await expect(replaceDedicated(admin, "pilot", "old", "absent")).rejects.toMatchObject({ status: 400 });
         await replace();
         await expect(replace()).rejects.toMatchObject({ status: 409 });
@@ -155,6 +170,7 @@ it
         expect(sync).toHaveBeenCalledWith("pilot.example.org", "pilot", next.ip);
         expect((await familyOverview()).servers[0]?.ip).toBe(old.ip);
         expect(reinstall).not.toHaveBeenCalled();
+        expect(await tx`select id from dedicated_instances where ru_check_at is not null`).toHaveLength(0);
         if (scenario === "dns failure" || scenario === "partial write") {
           if (scenario === "dns failure") {
             await tx`update dedicated_operations set consecutive_errors=12 where kind='replace'`;
@@ -168,6 +184,7 @@ it
           resolve.mockResolvedValue([next.ip]);
           await tick();
           expect((await familyOverview()).servers).toMatchObject([{ ip: next.ip, location, kind: "reinstall" }]);
+          expect(await tx`select id from dedicated_instances where ru_check_at is not null`).toEqual([{ id: job!.instance_id }]);
           expect((await tx`select enabled,tenant_user_id from nodes where id='old'`)[0]).toMatchObject({
             enabled: false,
             tenant_user_id: null,
@@ -182,8 +199,12 @@ it
           else expect(reinstall).toHaveBeenCalledWith(old.id);
           if (scenario === "lost receipt") {
             await expect(familyAction(admin, "pilot", "retry")).rejects.toMatchObject({ status: 409 });
+            const [pending] = (await familyOverview()).servers[0]!.jobs;
+            await manageOperation(admin, "pilot", "delete", pending);
             await tick();
             expect(reinstall).toHaveBeenCalledTimes(1);
+            expect((await familyOverview()).servers[0]!.jobs).toEqual([]);
+            expect(await tx`select key from settings where key='dedicated-released:111'`).toHaveLength(1);
           }
           if (scenario === "success") {
             expect(await tx`select key from settings where key='dedicated-released:111'`).toHaveLength(1);
