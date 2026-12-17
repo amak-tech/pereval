@@ -2,7 +2,7 @@ import { sql, type schema } from "@/lib/db/client";
 import { Cloudflare, serverHost } from "@/lib/cloudflare";
 import { externalLocation } from "@/lib/dedicated-external";
 import { env } from "@/lib/env";
-import { dataCenters, type NetGrid } from "@/lib/netgrid";
+import { dataCenters } from "@/lib/netgrid";
 
 type Operation = typeof schema.dedicatedOperations.$inferSelect;
 export class Review extends Error {}
@@ -84,47 +84,4 @@ export async function completeReplacement(job: Operation, version: number) {
     const text = `Ваш Dedicated заменён. Если вы указывали DNS вручную, замените ${pair.old_ip} на ${pair.new_ip}. Адреса DoH и DoT, профили и привязки сохранены. ${env().PUBLIC_ORIGIN}/account/dedicated`;
     await tx`insert into mail_outbox(id,"to",subject,text) values(${crypto.randomUUID()},${pair.email},'Dedicated · новый IP сервера',${text})`;
   });
-}
-
-export async function reinstallPrevious(job: Operation, provider: NetGrid) {
-  if (job.dispatchedAt) throw new Review("Запрос переустановки уже отправлялся. Проверьте результат в NetGrid.");
-  const [old] = await sql()`select i.provider_id,i.provider_hostname,i.dc_id,host(i.ip) ip
-    from dedicated_instances i join nodes n on n.id=i.node_id
-    join dedicated_operations o on o.server_id=i.server_id and o.previous_instance_id=i.id
-    join dedicated_instances successor on successor.id=o.instance_id and successor.server_id=i.server_id
-    where i.id=${job.instanceId} and i.server_id=${job.serverId} and i.status='released'
-    and n.kind='dedicated' and not n.enabled and n.tenant_user_id is null
-    and o.kind='replace' and o.status='succeeded' and o.dispatched_at is not null
-    and not i.external and (successor.external or successor.provider_id<>i.provider_id) and successor.ip<>i.ip
-    and not exists(select from nodes where ip=host(i.ip) and enabled)
-    and not exists(select from dedicated_instances where ip=i.ip and status not in ('released','deleted'))`;
-  if (!old?.provider_id || !old.ip || !old.provider_hostname) throw new Review("Проверьте отвязку старого VPS");
-  const v = await provider.get(old.provider_id);
-  if (
-    v.id !== old.provider_id ||
-    v.hostname !== old.provider_hostname ||
-    v.ip !== old.ip ||
-    v.dc_id !== old.dc_id ||
-    v.status !== "active" ||
-    !v.auto_renew
-  )
-    throw new Review("Перед переустановкой проверьте старый VPS и автопродление в NetGrid");
-  const [reserved] = await sql()`update dedicated_operations set dispatched_at=now()
-    where id=${job.id} and kind='reinstall' and status='running' and dispatched_at is null
-    and attempts=${job.attempts} and instance_id=${job.instanceId}
-    and exists(select from dedicated_instances i join nodes n on n.id=i.node_id
-      where i.id=${job.instanceId} and i.server_id=${job.serverId} and i.status='released'
-      and i.provider_id=${v.id} and i.provider_hostname=${v.hostname} and host(i.ip)=${old.ip}
-      and not n.enabled and n.tenant_user_id is null)
-    returning id`;
-  if (!reserved) throw new Review("Запрос переустановки уже зарегистрирован");
-  try {
-    await provider.reinstall(v.id);
-    const record = JSON.stringify({ id: v.id, hostname: v.hostname, ip: v.ip, reinstallRequestedAt: new Date() });
-    await sql()`insert into settings(key,value) values(${"dedicated-released:" + v.id},${record}::text::jsonb)
-      on conflict(key) do update set value=excluded.value,updated_at=now()`;
-  } catch {
-    throw new Review("Уточните результат переустановки VPS " + v.id + " в NetGrid. Повторная отправка отключена.");
-  }
-  return true;
 }

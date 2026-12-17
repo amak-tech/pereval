@@ -226,7 +226,7 @@ export function DedicatedProgressRefresh() {
 function previousVpsNotice(ip: string, external: boolean) {
   return external
     ? `После переключения переустановите ОС на прежнем VPS ${ip} вручную. Аренда продолжится.`
-    : `После переключения CP запросит переустановку Ubuntu на ${ip}. Диск прежнего VPS будет стёрт, аренда продолжится.`;
+    : `После переключения CP запросит переустановку Ubuntu на ${ip}, установит SSH-ключ Dedicated и отключит вход по паролю. Диск прежнего VPS будет стёрт, аренда продолжится.`;
 }
 
 export function ExternalDedicatedForm({ id, current, ip, external }: {

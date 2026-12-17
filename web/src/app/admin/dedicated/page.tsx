@@ -21,7 +21,7 @@ const kinds: Record<string, string> = {
   sync_dns: "Сверка DNS",
   issue_cert: "Перевыпуск TLS",
   release: "Отвязка VPS",
-  reinstall: "Переустановка Ubuntu",
+  reinstall: "Переустановка Ubuntu и настройка SSH",
   replace: "Замена сервера",
 };
 
@@ -33,7 +33,7 @@ function Operation({ id, job, location }: { id: string; job: DedicatedJob; locat
     job.external && job.kind === "replace"
       ? "Установка на внешнем VPS может быть частично выполнена. Перед повторным использованием переустановите ОС."
       : job.kind === "reinstall"
-        ? "Сначала проверьте в NetGrid, что старый VPS переустановлен. После удаления автоматической переустановки не будет."
+        ? "Сначала проверьте переустановку старого VPS, вход по ключу и отключение входа по паролю. После удаления CP не продолжит настройку."
         : job.dispatched_at
           ? "Сначала проверьте результат запроса. Удаление не отменяет уже отправленный запрос."
           : job.kind === "create"

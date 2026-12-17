@@ -47,15 +47,15 @@ it("requests Ubuntu reinstall only with a confirmed provider contract and a posi
   const provider = new NetGrid(request);
   try {
     Object.assign(env(), { NETGRID_API_KEY: "fake", NETGRID_CONTRACT_VERIFIED: "0" });
-    await expect(provider.reinstall("123")).rejects.toThrow();
+    await expect(provider.reinstall("123", "temporary")).rejects.toThrow();
     expect(request).not.toHaveBeenCalled();
     env().NETGRID_CONTRACT_VERIFIED = "1";
-    await provider.reinstall("123");
+    await provider.reinstall("123", "temporary");
     expect(request).toHaveBeenCalledWith(
       "https://billing.netgrid.host/api/v1/ext/vps/123/reinstall",
-      expect.objectContaining({ method: "POST", body: JSON.stringify({ os_id: "ubuntu-24.04" }) }),
+      expect.objectContaining({ method: "POST", body: JSON.stringify({ os_id: "ubuntu-24.04", password: "temporary" }) }),
     );
-    await expect(provider.reinstall("123")).rejects.toThrow();
+    await expect(provider.reinstall("123", "temporary")).rejects.toThrow();
   } finally {
     Object.assign(env(), before);
   }
@@ -63,7 +63,7 @@ it("requests Ubuntu reinstall only with a confirmed provider contract and a posi
 
 it
   .skipIf(!process.env.DEDICATED_TEST_DATABASE_URL)
-  .each(["initial issue", "success", "lost receipt", "dns failure", "partial write", "wrong VPS", "external initial", "external replace", "external to external", "external conflict"])(
+  .each(["initial issue", "success", "SSH timeout", "lost receipt", "dns failure", "partial write", "wrong VPS", "external initial", "external replace", "external to external", "external conflict"])(
   "handles Dedicated provisioning and replacement for one tenant — %s",
   async (scenario) => {
     vi.clearAllMocks();
@@ -104,8 +104,8 @@ it
         await tx`insert into users(id,email) values('pilot','pilot@example.org')`;
         await tx`insert into dedicated_servers(id,user_id,slug,status,location) values('pilot','pilot','pilot','ready','old')`;
         await tx`insert into nodes(id,name,kind,ip,tenant_user_id,secret_hash) values('old','original','dedicated','1.1.1.1','pilot','hash')`;
-        await tx`insert into dedicated_instances(id,server_id,node_id,provider_id,provider_hostname,ip,dc_id,status,monthly_cost_cents_eur)
-          values('old','pilot','old','111','original','1.1.1.1',42,'ready',298)`;
+        await tx`insert into dedicated_instances(id,server_id,node_id,provider_id,provider_hostname,ip,dc_id,status,monthly_cost_cents_eur,host_fingerprint)
+          values('old','pilot','old','111','original','1.1.1.1',42,'ready',298,'SHA256:old')`;
         await tx`insert into dedicated_certificates(server_id,fullchain,encrypted_key,expires_at,applied_at)
           values('pilot',${chain},'key',now()+interval '30 days',now())`;
         await tx`insert into dedicated_profiles(id,server_id,label,token_hash,encrypted_token) values('profile','pilot','p','hash','sealed')`;
@@ -176,7 +176,10 @@ it
           if (!initial && !externalOld) {
             env().NETGRID_CONTRACT_VERIFIED = "1";
             await tick();
-            expect(reinstall).toHaveBeenCalledWith(old.id);
+            expect(reinstall).toHaveBeenCalledWith(old.id, expect.any(String));
+            bootstrap.mockImplementationOnce(async (_ip, pin) => pin("SHA256:new"));
+            await tick();
+            expect(bootstrap).toHaveBeenCalledWith(old.ip, expect.any(Function), reinstall.mock.calls[0]![1]);
           } else {
             expect(await tx`select id from dedicated_operations where kind='reinstall'`).toHaveLength(0);
           }
@@ -277,7 +280,7 @@ it
           if (scenario === "lost receipt") reinstall.mockRejectedValueOnce(Error("timeout"));
           await tick();
           if (scenario === "wrong VPS") expect(reinstall).not.toHaveBeenCalled();
-          else expect(reinstall).toHaveBeenCalledWith(old.id);
+          else expect(reinstall).toHaveBeenCalledWith(old.id, expect.any(String));
           if (scenario === "lost receipt") {
             await expect(familyAction(admin, "pilot", "retry")).rejects.toMatchObject({ status: 409 });
             const [pending] = (await familyOverview()).servers[0]!.jobs;
@@ -287,9 +290,52 @@ it
             expect((await familyOverview()).servers[0]!.jobs).toEqual([]);
             expect(await tx`select key from settings where key='dedicated-released:111'`).toHaveLength(1);
           }
-          if (scenario === "success") {
-            expect(await tx`select key from settings where key='dedicated-released:111'`).toHaveLength(1);
+          if (scenario === "success" || scenario === "SSH timeout") {
+            const temporary = reinstall.mock.calls[0]![1];
+            expect(temporary).toHaveLength(32);
+            const [record] = await tx`select value from settings where key='dedicated-released:111'`;
+            expect(JSON.stringify(record!.value)).not.toContain(temporary);
+            const [prior] = await tx`select bootstrap_secret from dedicated_instances where id='old'`;
+            expect(prior!.bootstrap_secret).toBeTruthy();
+            expect(prior!.bootstrap_secret).not.toContain(temporary);
+            expect((await familyOverview()).servers[0]?.operation).toBe("retry_wait");
             await expect(replace()).rejects.toMatchObject({ status: 409 });
+            bootstrap.mockClear();
+            old.status = "installing";
+            await tick();
+            expect(bootstrap).not.toHaveBeenCalled();
+            old.status = "active";
+            bootstrap.mockImplementationOnce(async (_ip, pin) => pin("SHA256:old"));
+            await tick();
+            expect((await familyOverview()).servers[0]?.operation).toBe("retry_wait");
+            expect(bootstrap).toHaveBeenCalledWith(old.ip, expect.any(Function), temporary);
+            if (scenario === "SSH timeout")
+              await tx`update dedicated_operations set consecutive_errors=12 where kind='reinstall'`;
+            bootstrap.mockImplementationOnce(async (_ip, pin) => {
+              await pin("SHA256:new");
+              throw Error("SSH disconnected");
+            });
+            await tick();
+            if (scenario === "success") {
+              await tick();
+              expect(bootstrap).toHaveBeenLastCalledWith(old.ip, "SHA256:new", temporary);
+              expect((await familyOverview()).servers[0]!.jobs).toHaveLength(0);
+            } else {
+              expect((await familyOverview()).servers[0]?.operation).toBe("needs_attention");
+            }
+            expect(reinstall).toHaveBeenCalledTimes(1);
+            expect(await tx`select status,host_fingerprint,bootstrap_secret from dedicated_instances where id='old'`)
+              .toEqual([{ status: "released", host_fingerprint: "SHA256:new", bootstrap_secret: null }]);
+            expect(await tx`select id from dedicated_instances where status='ready'`).toEqual([{ id: job!.instance_id }]);
+            if (scenario === "SSH timeout") {
+              await tx`insert into users(id,email) values('other','other@example.org')`;
+              await tx`insert into dedicated_servers(id,user_id,slug,status,location) values('other','other','other','pending','')`;
+              await tx`insert into subscriptions(id,user_id,plan,status,period_end)
+                values('other','other','dedicated_family','active',now()+interval '1 day')`;
+              await expect(attachExternal(admin, "other", null, old.ip)).rejects.toMatchObject({
+                status: 409, message: "Этот IP уже занят.",
+              });
+            }
           }
         }
         throw stop;

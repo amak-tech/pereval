@@ -174,8 +174,8 @@ export class NetGrid {
     capturePassword(result, receive);
     return v;
   }
-  async reinstall(value: string) {
-    const result = await this.api("/vps/" + id.parse(value) + "/reinstall", "POST", { os_id: osItem });
+  async reinstall(value: string, password: string) {
+    const result = await this.api("/vps/" + id.parse(value) + "/reinstall", "POST", { os_id: osItem, password });
     z.object({ ok: z.literal(true) }).parse(result);
   }
   async reboot(value: string) {

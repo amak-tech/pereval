@@ -158,7 +158,9 @@ export async function attachExternal(admin: Admin, id: string, current: string |
       union all select 1 from dedicated_instances where server_id=${id} and id is distinct from ${current} and status not in ('released','deleted')`;
     if (busy) throw new HttpError(409, "Сначала завершите текущую задачу Dedicated.");
     const [used] = await tx`select 1 from nodes where ip=${ip} and enabled
-      union all select 1 from dedicated_instances where ip=${ip}::inet and status not in ('released','deleted')`;
+      union all select 1 from dedicated_instances i where i.ip=${ip}::inet and
+        (i.status not in ('released','deleted') or exists(select from dedicated_operations o
+          where o.instance_id=i.id and o.kind='reinstall' and o.status not in ('succeeded','cancelled')))`;
     if (used) throw new HttpError(409, "Этот IP уже занят.");
     const next = crypto.randomUUID();
     const kind = current ? "replace" : "create";

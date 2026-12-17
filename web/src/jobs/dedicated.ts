@@ -2,10 +2,10 @@ import {
   checkReplacement,
   completeReplacement,
   publishReplacement,
-  reinstallPrevious,
   restorePreviousDns,
   Review,
 } from "./dedicated-replacement";
+import { reinstallPrevious } from "./dedicated-reinstall";
 import { connect } from "node:tls";
 import { X509Certificate } from "node:crypto";
 import { resolve4 } from "node:dns/promises";
@@ -452,6 +452,7 @@ export async function runProvisioner(provider = new NetGrid()) {
   });
   if (!job) return;
   const provisioning = job.kind === "create" || job.kind === "replace";
+  const preparingVps = provisioning || job.kind === "reinstall";
   let waitMs = 5000;
   let status = "retry_wait",
     error: string | null = null;
@@ -460,11 +461,13 @@ export async function runProvisioner(provider = new NetGrid()) {
     if (result === true) status = "succeeded";
     // Keep the previous node serving during the A record TTL.
     else if (result === "dns_published") waitMs = 120_000;
-    else if (job.attempts >= (provisioning ? provisionPollLimit : 60)) throw new Review("Истекло время подготовки");
+    else if (job.attempts >= (preparingVps ? provisionPollLimit : 60)) throw new Review("Истекло время подготовки");
   } catch (ex) {
     error = ex instanceof Review || ex instanceof ChallengeTimeout ? ex.message : "Не удалось выполнить операцию " + job.kind;
-    if (ex instanceof Review || (provisioning ? job.consecutiveErrors + 1 >= provisionErrorLimit : job.attempts >= 10))
+    if (ex instanceof Review || (preparingVps ? job.consecutiveErrors + 1 >= provisionErrorLimit : job.attempts >= 10))
       status = "needs_attention";
+    if (job.kind === "reinstall" && job.dispatchedAt && status === "needs_attention")
+      error = (error ?? "") + " Проверьте переустановку и вход по ключу на прежнем VPS. Парольный вход мог остаться включён.";
   }
   if (job.kind === "replace" && status === "needs_attention") {
     try {
@@ -485,6 +488,11 @@ export async function runProvisioner(provider = new NetGrid()) {
       })
       .where(and(eq(op.id, job.id), eq(op.status, "running"), eq(op.attempts, job.attempts)))
       .returning({ id: op.id });
+    if (current && job.kind === "reinstall" && job.instanceId && status !== "retry_wait")
+      await tx
+        .update(instances)
+        .set({ bootstrapSecret: null })
+        .where(and(eq(instances.id, job.instanceId), eq(instances.serverId, job.serverId), eq(instances.status, "released")));
     if (current && status === "needs_attention" && provisioning) {
       await tx
         .update(instances)
