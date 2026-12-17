@@ -12,3 +12,5 @@ dist
 /web/src/generated/
 tmp
 
+
+.env.node-ssh*

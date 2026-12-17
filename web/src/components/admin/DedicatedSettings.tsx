@@ -32,7 +32,7 @@ export async function DedicatedSettings({ userId }: { userId: string }) {
     <div className="mb-5 grid min-w-0 gap-5 border-b border-line pb-5">
       <div className="grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
         <Stat
-          label={locations.find((l) => l.id === s.location)?.name || s.location || "Локация не выбрана"}
+          label={s.location === "external" ? "Внешний VPS" : locations.find((l) => l.id === s.location)?.name || s.location || "Локация не выбрана"}
           value={dedicatedStates[s.status] ?? s.status}
           hint={
             s.status === "provisioning" ? (

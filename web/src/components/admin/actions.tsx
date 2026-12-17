@@ -223,7 +223,50 @@ export function DedicatedProgressRefresh() {
   return null;
 }
 
-export function ReplaceDedicatedForm({ id, current, ip, locations }: {
+function previousVpsNotice(ip: string, external: boolean) {
+  return external
+    ? `После переключения переустановите ОС на прежнем VPS ${ip} вручную. Аренда продолжится.`
+    : `После переключения CP запросит переустановку Ubuntu на ${ip}. Диск прежнего VPS будет стёрт, аренда продолжится.`;
+}
+
+export function ExternalDedicatedForm({ id, current, ip, external }: {
+  id: string; current: string | null; ip: string; external: boolean;
+}) {
+  const [address, setAddress] = useState("");
+  const a = useAdminAction();
+  const next = address.trim();
+  const valid = /^(?:[0-9]{1,3}\.){3}[0-9]{1,3}$/.test(next) &&
+    next.split(".").every(octet => String(Number(octet)) === octet && Number(octet) <= 255) && next !== ip;
+  const notice = current ? previousVpsNotice(ip, external) : "";
+  return (
+    <details className="mt-4 border-t border-line pt-4">
+      <summary className="cursor-pointer font-medium">{current ? "Заменить на внешний VPS" : "Подключить внешний VPS"}</summary>
+      <form className="mt-3 grid gap-2" onSubmit={event => {
+        event.preventDefault();
+        if (!valid || a.busy || a.result) return;
+        if (!window.confirm(`Настроить внешний VPS ${next} по SSH? Будут установлены DNS и nginx, вход по паролю отключится. ${notice}`)) return;
+        void a.run({ action: "dedicated.external", id, current, ip: next });
+      }}>
+        <p className="text-sm">Нужен отдельный VPS с чистой Ubuntu 24.04 и входом по ключу Free или Pro на порту 22. Аренду оплачиваете у своего хостера.</p>
+        <div className="flex flex-wrap items-end gap-2">
+          <label className="grid gap-1 text-sm">Публичный IPv4 нового VPS
+            <input className={input} required autoComplete="off" placeholder="203.0.113.10" value={address}
+              onChange={event => setAddress(event.target.value)} disabled={a.busy || !!a.result} />
+          </label>
+          <button className="btn-secondary !px-3 !py-2 !text-sm" disabled={!valid || a.busy || !!a.result}>
+            {a.busy ? "Отправляем…" : current ? "Заменить сервер по IP" : "Подключить сервер по IP"}
+          </button>
+        </div>
+        {next && !valid && <p className="text-sm text-err">Введите корректный IPv4, отличный от текущего адреса.</p>}
+        {current && <p className="text-sm">Профили и привязки сохранятся. {notice}</p>}
+        <Outcome result={a.result} error={a.error}/>
+      </form>
+    </details>
+  );
+}
+
+export function ReplaceDedicatedForm({ id, current, ip, locations, external = false }: {
+  external?: boolean;
   id: string;
   current: string;
   ip: string;
@@ -236,7 +279,7 @@ export function ReplaceDedicatedForm({ id, current, ip, locations }: {
     <form className="mt-4 grid gap-2 border-t border-line pt-4" onSubmit={event => {
       event.preventDefault();
       if (!selected || a.busy || a.result) return;
-      if (!window.confirm(`Заказать VPS в локации «${selected.name}» за 2,98 € с автопродлением? После переключения диск ${ip} будет стёрт при переустановке Ubuntu. Аренда обоих VPS продолжится.`)) return;
+      if (!window.confirm(`Заказать VPS в локации «${selected.name}» за 2,98 € с автопродлением? ${previousVpsNotice(ip, external)}`)) return;
       void a.run({ action: "dedicated.replace", id, current, location });
     }}>
       <div className="flex flex-wrap items-end gap-2">
@@ -252,8 +295,7 @@ export function ReplaceDedicatedForm({ id, current, ip, locations }: {
         </button>
       </div>
       <p className="text-sm">
-        Новый VPS стоит 2,98 € в месяц. После проверки и переключения старый VPS останется в аренде.
-        Переустановка Ubuntu сотрёт его диск. Профили и привязки сохранятся.
+        Новый VPS в NetGrid стоит 2,98 € в месяц. {previousVpsNotice(ip, external)} Профили и привязки сохранятся.
       </p>
       <Outcome result={a.result} error={a.error} />
     </form>

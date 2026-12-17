@@ -1,5 +1,6 @@
 import { sql, type schema } from "@/lib/db/client";
 import { Cloudflare, serverHost } from "@/lib/cloudflare";
+import { externalLocation } from "@/lib/dedicated-external";
 import { env } from "@/lib/env";
 import { dataCenters, type NetGrid } from "@/lib/netgrid";
 
@@ -10,14 +11,15 @@ export class Review extends Error {}
 // Only the incumbent may be ready until the candidate passes the endpoint checks.
 export async function checkReplacement(job: Operation) {
   if (!job.targetLocation || !job.previousInstanceId || !job.instanceId) throw new Review("Не указана пара VPS для замены");
-  const [pair] = await sql()`select host(old.ip) as old_ip, candidate.dc_id
+  const [pair] = await sql()`select host(old.ip) as old_ip, candidate.dc_id,candidate.external
     from dedicated_instances old join dedicated_instances candidate on candidate.server_id=old.server_id
     join dedicated_servers d on d.id=old.server_id
     join nodes n on n.id=old.node_id and n.kind='dedicated' and n.tenant_user_id=d.user_id
     where old.server_id=${job.serverId} and old.id=${job.previousInstanceId} and old.status='ready'
     and candidate.id=${job.instanceId} and candidate.id<>old.id
     and candidate.status in ('ordering','booting','installing','verifying')`;
-  if (!pair || pair.dc_id !== dataCenters[job.targetLocation]) throw new Review("Проверьте локацию и привязку VPS");
+  if (!pair || (pair.external ? job.targetLocation !== externalLocation : pair.dc_id !== dataCenters[job.targetLocation]))
+    throw new Review("Проверьте локацию и привязку VPS");
   return pair.old_ip as string;
 }
 
@@ -45,7 +47,8 @@ export async function restorePreviousDns(job: Operation) {
 
 export async function completeReplacement(job: Operation, version: number) {
   await sql().begin(async (tx) => {
-    const [pair] = await tx`select old.id as old_id,old.node_id,old.provider_id,host(old.ip) as old_ip,
+    const [pair] =
+      await tx`select old.id as old_id,old.node_id,old.provider_id,old.external as old_external,host(old.ip) as old_ip,
         candidate.id as new_id,host(candidate.ip) as new_ip,u.email
       from dedicated_servers d join users u on u.id=d.user_id
       join dedicated_operations o on o.server_id=d.id
@@ -56,7 +59,7 @@ export async function completeReplacement(job: Operation, version: number) {
       and o.id=${job.id} and o.kind='replace' and o.status='running' and o.attempts=${job.attempts}
       and o.previous_instance_id=${job.previousInstanceId} and o.instance_id=${job.instanceId}
       and o.target_location=${job.targetLocation} and o.dispatched_at is not null and old.status='ready' and candidate.status='verifying'
-      and old.ip<>candidate.ip and old.provider_id<>candidate.provider_id
+      and old.ip<>candidate.ip and (old.external or candidate.external or old.provider_id<>candidate.provider_id)
       and n.last_health->>'state'='applied' and n.last_health->>'configVersion'=${String(version)}
       and exists(select from subscriptions where user_id=d.user_id and plan='dedicated_family'
         and status in ('active','cancelled') and period_end>now())
@@ -71,8 +74,13 @@ export async function completeReplacement(job: Operation, version: number) {
     await tx`update dedicated_servers set location=${job.targetLocation} where id=${job.serverId}`;
     await tx`update dedicated_operations set status='succeeded',lease_until=null,last_error=null where id=${job.id}`;
     // Never run the normal release handler here: it deletes the shared certificate.
-    await tx`insert into dedicated_operations(id,server_id,instance_id,kind,idempotency_key)
+    if (!pair.old_external)
+      await tx`insert into dedicated_operations(id,server_id,instance_id,kind,idempotency_key)
       values(${crypto.randomUUID()},${job.serverId},${pair.old_id},'reinstall',${"reinstall:" + pair.old_id})`;
+    else if (env().ADMIN_EMAIL)
+      await tx`insert into mail_outbox(id,"to",subject,text)
+      values(${crypto.randomUUID()},${env().ADMIN_EMAIL},'Dedicated · прежний внешний VPS отвязан',
+        ${"Переустановите ОС вручную у хостера перед повторным использованием " + pair.old_ip + ". Аренда продолжается."})`;
     const text = `Ваш Dedicated заменён. Если вы указывали DNS вручную, замените ${pair.old_ip} на ${pair.new_ip}. Адреса DoH и DoT, профили и привязки сохранены. ${env().PUBLIC_ORIGIN}/account/dedicated`;
     await tx`insert into mail_outbox(id,"to",subject,text) values(${crypto.randomUUID()},${pair.email},'Dedicated · новый IP сервера',${text})`;
   });
@@ -87,7 +95,7 @@ export async function reinstallPrevious(job: Operation, provider: NetGrid) {
     where i.id=${job.instanceId} and i.server_id=${job.serverId} and i.status='released'
     and n.kind='dedicated' and not n.enabled and n.tenant_user_id is null
     and o.kind='replace' and o.status='succeeded' and o.dispatched_at is not null
-    and successor.provider_id<>i.provider_id and successor.ip<>i.ip
+    and not i.external and (successor.external or successor.provider_id<>i.provider_id) and successor.ip<>i.ip
     and not exists(select from nodes where ip=host(i.ip) and enabled)
     and not exists(select from dedicated_instances where ip=i.ip and status not in ('released','deleted'))`;
   if (!old?.provider_id || !old.ip || !old.provider_hostname) throw new Review("Проверьте отвязку старого VPS");

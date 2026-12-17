@@ -138,6 +138,10 @@ jobs:
           CP_HOST: ${{ secrets.CP_HOST }}
           CP_SSH_USER: ${{ secrets.CP_SSH_USER }}
           CP_SSH_KEY: ${{ secrets.CP_SSH_KEY }}
+          SUTTON_SSH_KEY: ${{ secrets.SUTTON_SSH_KEY }}
+          SUTTON_SSH_USER: ${{ secrets.SUTTON_SSH_USER }}
+          PRO_SSH_KEY: ${{ secrets.PRO_SSH_KEY }}
+          PRO_SSH_USER: ${{ secrets.PRO_SSH_USER }}
           IMAGE: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ needs.image.outputs.tag }}
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GHCR_USER: ${{ github.actor }}
@@ -202,6 +206,19 @@ jobs:
           # синхронизация секретов в .env: KEY=VALUE построчно через stdin, на сервере upsert (значения в файл, не в командную строку)
           env | grep '^SYNC_' | sed 's/^SYNC_//' | awk -F= 'length($0) > length($1) + 1' \
             | $SSH 'cd /opt/pereval && while IFS= read -r line; do k="${line%%=*}"; if grep -q "^$k=" .env; then awk -v l="$line" -v k="$k" "index(\$0, k\"=\")==1 {print l; next} {print}" .env > .env.tmp && cat .env.tmp > .env && rm -f .env.tmp; else printf "%s\n" "$line" >> .env; fi; done; chmod 600 .env; echo "секреты синхронизированы: $(grep -cE "^(SMTP_PASSWORD|LAVA_API_KEY)=.+" .env)/2 ключевых заполнены"'
+          # Only jobs needs the node login keys. Do not put them in the app env, image or SSH arguments.
+          {
+            for role in SUTTON PRO; do
+              key_var="${role}_SSH_KEY"
+              user_var="${role}_SSH_USER"
+              user="${!user_var:-${SUTTON_SSH_USER:-root}}"
+              [[ "$user" =~ ^[a-zA-Z_][a-zA-Z0-9_-]*$ ]] || exit 1
+              printf '%s=%s\n' "$user_var" "$user"
+              printf '%s_B64=' "$key_var"
+              printf '%s\n' "${!key_var:-$SUTTON_SSH_KEY}" | base64 -w0
+              printf '\n'
+            done
+          } | $SSH 'cd /opt/pereval && umask 077 && f=$(mktemp .env.node-ssh.XXXXXX) && cat > "$f" && mv "$f" .env.node-ssh'
           # настраиваем лимиты логов (journald, docker, logrotate), автоочистку и расписание бэкапов на CP
           $SSH 'if [ "$(id -u)" -eq 0 ]; then bash -s; else sudo -n bash -s; fi' < web/deploy/setup-host-maintenance.sh
           $SSH 'if [ "$(id -u)" -eq 0 ]; then S=systemctl; else S="sudo -n systemctl"; fi; $S is-enabled --quiet pereval-cp-backup.timer && $S is-active --quiet pereval-cp-backup.timer || $S enable --now pereval-cp-backup.timer; $S is-active --quiet pereval-cp-backup.timer'

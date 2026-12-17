@@ -86,6 +86,9 @@ def is_excluded_relpath(rel_path: str) -> bool:
         return True
     if ".tmp" in lower_name or lower_name.endswith(".bak"):
         return True
+    # Node login keys are recreated by the deploy workflow from GitHub Secrets.
+    if lower_name.lstrip(".").startswith("env.node-ssh"):
+        return True
     if name.startswith(".env.tmp"):
         return True
     return False

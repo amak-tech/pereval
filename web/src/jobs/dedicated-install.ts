@@ -3,6 +3,8 @@ const { Client, utils } = ssh;
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { env } from "@/lib/env";
+import { externalAddressAllowed } from "@/lib/dedicated-external";
+import { Review } from "./dedicated-replacement";
 import { isPublicIPv4 } from "@/lib/ip";
 
 const checkOS = '. /etc/os-release; test "$ID" = ubuntu && test "$VERSION_ID" = 24.04 || exit 1';
@@ -16,7 +18,7 @@ export function publicKey() {
   return parsed.type + " " + parsed.getPublicSSH().toString("base64");
 }
 
-export async function installNode(ip: string, instance: string, secret: string, fingerprint: string) {
+export async function installNode(ip: string, instance: string, secret: string, fingerprint: string, external = false) {
   const origin = new URL(env().PUBLIC_ORIGIN);
   if (!isPublicIPv4(ip) || origin.protocol !== "https:" || !/^[a-f0-9-]{36}$/.test(instance) || !/^[a-zA-Z0-9_-]+$/.test(secret))
     throw Error("Некорректный инстанс");
@@ -40,11 +42,15 @@ export async function installNode(ip: string, instance: string, secret: string, 
     "chmod 600 /etc/pereval/node.env /etc/pereval/dedicated.env",
     "sh install.sh",
   ].join("\n");
-  await remote(ip, fingerprint, commands, Buffer.concat([Buffer.from(config + "\n"), bundle]));
+  const input = Buffer.concat([Buffer.from(config + "\n"), bundle]);
+  if (external) await externalRemote(ip, fingerprint, commands, input);
+  else await remote(ip, fingerprint, commands, input);
 }
 
 type Pin = string | ((fingerprint: string) => Promise<void>);
-async function remote(ip: string, pin: Pin, commands: string, input: Buffer, password?: string) {
+type Identity = { username: string; privateKey: Buffer };
+class AuthError extends Error {}
+async function remote(ip: string, pin: Pin, commands: string, input: Buffer, password?: string, identity?: Identity) {
   if (!isPublicIPv4(ip)) throw Error("Неизвестный адрес VPS");
   await new Promise<void>((resolve, reject) => {
     const client = new Client();
@@ -56,13 +62,18 @@ async function remote(ip: string, pin: Pin, commands: string, input: Buffer, pas
       clearTimeout(timer);
       client.end();
       if (ok) resolve();
+      else if (identity && reason === "key client-authentication") reject(new AuthError());
       else reject(Error("Установка Dedicated не завершена: " + reason));
     }
     client
       .once("close", () => finish(false))
       .once("error", (err) => finish(false, (password ? "bootstrap " : "key ") + err.level))
       .once("ready", () => {
-        client.exec(commands, (err, stream) => {
+        const command =
+          identity && identity.username !== "root"
+            ? "sudo -n /bin/bash -c '" + commands.replaceAll("'", "'\\''") + "'"
+            : commands;
+        client.exec(command, (err, stream) => {
           if (err) return finish(false);
           stream.on("error", () => finish(false)).on("close", (code: number) => finish(code === 0, "exit " + code));
           stream.resume();
@@ -73,8 +84,8 @@ async function remote(ip: string, pin: Pin, commands: string, input: Buffer, pas
       .connect({
         host: ip,
         port: 22,
-        username: "root",
-        privateKey: key(),
+        username: identity?.username ?? "root",
+        privateKey: identity?.privateKey ?? key(),
         password,
         authHandler: password ? ["publickey", "password"] : ["publickey"],
         readyTimeout: 15000,
@@ -89,6 +100,60 @@ async function remote(ip: string, pin: Pin, commands: string, input: Buffer, pas
         },
       });
   });
+}
+
+async function externalRemote(ip: string, pin: Pin, commands: string, input: Buffer) {
+  if (!externalAddressAllowed(ip)) throw new Review("Адрес недоступен для внешнего VPS.");
+  const identities: Identity[] = [];
+  for (const role of ["SUTTON", "PRO"]) {
+    const username = process.env[role + "_SSH_USER"] || "root";
+    const privateKey = Buffer.from(process.env[role + "_SSH_KEY_B64"] ?? "", "base64");
+    if (!privateKey.length || identities.some((i) => i.username === username && i.privateKey.equals(privateKey))) continue;
+    const parsed = utils.parseKey(privateKey);
+    if (!(parsed instanceof Error) && !Array.isArray(parsed) && parsed.isPrivateKey()) identities.push({ username, privateKey });
+  }
+  if (!identities.length) throw new Review("На CP не настроены ключи SSH для Free и Pro.");
+  for (const identity of identities) {
+    try {
+      await remote(ip, pin, commands, input, undefined, identity);
+      return;
+    } catch (error) {
+      if (!(error instanceof AuthError)) throw error;
+    }
+  }
+  throw new Review("SSH отклонил ключи Free и Pro. Проверьте пользователя и authorized_keys.");
+}
+
+export async function bootstrapExternalSSH(ip: string, pin: Pin, run = externalRemote) {
+  if (!externalAddressAllowed(ip)) throw new Review("Укажите отдельный публичный IPv4.");
+  const hardening = await readFile("src/generated/disable-ssh-password.sh");
+  let fingerprint = typeof pin === "string" ? pin : "";
+  const verify: Pin =
+    typeof pin === "string"
+      ? pin
+      : async (actual) => {
+          if (fingerprint && actual !== fingerprint) throw new Error("Изменился ключ хоста");
+          if (!fingerprint) await pin(actual);
+          fingerprint = actual;
+        };
+  const check = [
+    "set -eu",
+    checkOS,
+    'test "$(id -u)" = 0',
+    "test ! -e /opt/pereval && test ! -e /opt/pereval-dedicated && test ! -e /etc/pereval/node.env || exit 1",
+    "ip -4 -o address show | awk '{print $4}' | cut -d/ -f1 | grep -Fxq " + ip,
+    "sockets=$(ss -H -lnut)",
+    String.raw`if printf '%s\n' "$sockets" | awk '{print $5}' | grep -Ev '^(127\.|\[::1\])' | grep -Eq ':(53|80|443|853|9339)$'; then exit 1; fi`,
+  ].join("\n");
+  try {
+    await run(ip, verify, check, Buffer.alloc(0));
+    if (!fingerprint) throw Error("Нет отпечатка SSH");
+    await run(ip, fingerprint, "bash -s", hardening);
+    await run(ip, fingerprint, verifyHardening, Buffer.alloc(0));
+  } catch (e) {
+    if (e instanceof Review) throw e;
+    throw new Review("Проверьте SSH, ключ хоста, sudo, Ubuntu 24.04, назначение IP и свободные порты 53/80/443/853/9339.");
+  }
 }
 
 export async function bootstrapSSH(ip: string, pin: Pin, password?: string, run = remote) {
@@ -116,14 +181,11 @@ export async function bootstrapSSH(ip: string, pin: Pin, password?: string, run 
   if (!fingerprint) throw Error("Нет отпечатка SSH");
   // Separate connections: only a working key can execute the hardening script.
   await run(ip, fingerprint, "bash -s", hardening);
-  await run(
-    ip,
-    fingerprint,
-    `set -eu
+  await run(ip, fingerprint, verifyHardening, Buffer.alloc(0));
+}
+
+const verifyHardening = `set -eu
 /usr/sbin/sshd -t
 settings=$(/usr/sbin/sshd -T)
 echo "$settings" | grep -qx 'passwordauthentication no'
-echo "$settings" | grep -qx 'kbdinteractiveauthentication no'`,
-    Buffer.alloc(0),
-  );
-}
+echo "$settings" | grep -qx 'kbdinteractiveauthentication no'`;

@@ -132,7 +132,7 @@ function describe(check: Check, summary: RuProbeSummary, repeat = false) {
   return lines.join("\n");
 }
 
-type Target = { id: string; ip: string; lease: string; user_id: string; email: string; location: string; provider_id: string };
+type Target = { id: string; ip: string; lease: string; user_id: string; email: string; location: string; provider_id: string | null };
 
 export async function checkIssuedDedicated(opts: RuProbeOptions = {}) {
   const e = env();
@@ -152,7 +152,7 @@ export async function checkIssuedDedicated(opts: RuProbeOptions = {}) {
   const { status, failures, results } = await probeDedicated(target.ip, opts);
   const location = family.locations.find((l) => l.id === target.location)?.name ?? target.location;
   const text = [
-    target.email + " · " + location + " · VPS " + target.provider_id,
+    target.email + " · " + (target.provider_id ? location + " · VPS " + target.provider_id : "Внешний VPS"),
     target.ip + " · " + new Date().toLocaleString("ru-RU", { timeZone: "Europe/Moscow" }) + " МСК",
     "",
     status === "failed"

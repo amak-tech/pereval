@@ -71,6 +71,13 @@
       "when": 1797498053600,
       "tag": "0009_dedicated_ru_check",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1797500975212,
+      "tag": "0010_dedicated_external_vps",
+      "breakpoints": true
     }
   ]
 }

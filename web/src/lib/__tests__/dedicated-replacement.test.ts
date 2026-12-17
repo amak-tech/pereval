@@ -3,17 +3,19 @@ import { rootCertificates } from "node:tls";
 import postgres from "postgres";
 import { drizzle } from "drizzle-orm/postgres-js";
 import { expect, it, vi } from "vitest";
-import { runProvisioner } from "@/jobs/dedicated";
+import { lifecycle, runProvisioner } from "@/jobs/dedicated";
 import { db, schema, sql } from "../db/client";
 import { env } from "../env";
 import { family } from "../dedicated-access";
-import { familyAction, familyOverview, manageOperation, replaceDedicated } from "../family-admin";
+import { attachExternal, familyAction, familyOverview, manageOperation, replaceDedicated } from "../family-admin";
 import { NetGrid, dataCenters, hostname } from "../netgrid";
 
-const { sync, resolve, bootstrap, tls } = vi.hoisted(() => ({
+const { sync, resolve, bootstrap, external, install, tls } = vi.hoisted(() => ({
   sync: vi.fn(),
   resolve: vi.fn(),
   bootstrap: vi.fn(),
+  external: vi.fn(),
+  install: vi.fn(),
   tls: vi.fn(),
 }));
 vi.mock("../db/client", async (original) => ({
@@ -21,7 +23,7 @@ vi.mock("../db/client", async (original) => ({
   db: vi.fn(),
   sql: vi.fn(),
 }));
-vi.mock("@/jobs/dedicated-install", () => ({ publicKey: () => "test", installNode: vi.fn(), bootstrapSSH: bootstrap }));
+vi.mock("@/jobs/dedicated-install", () => ({ publicKey: () => "test", installNode: install, bootstrapExternalSSH: external, bootstrapSSH: bootstrap }));
 vi.mock("../cloudflare", () => ({
   ChallengeTimeout: class extends Error {},
   Cloudflare: class {
@@ -61,7 +63,7 @@ it("requests Ubuntu reinstall only with a confirmed provider contract and a posi
 
 it
   .skipIf(!process.env.DEDICATED_TEST_DATABASE_URL)
-  .each(["initial issue", "success", "lost receipt", "dns failure", "partial write", "wrong VPS"])(
+  .each(["initial issue", "success", "lost receipt", "dns failure", "partial write", "wrong VPS", "external initial", "external replace", "external to external", "external conflict"])(
   "handles Dedicated provisioning and replacement for one tenant — %s",
   async (scenario) => {
     vi.clearAllMocks();
@@ -111,6 +113,85 @@ it
         const replace = () => replaceDedicated(admin, "pilot", "old", location);
         await expect(replace()).rejects.toMatchObject({ status: 409 });
         await tx`insert into subscriptions(id,user_id,plan,status,period_end) values('sub','pilot','dedicated_family','cancelled',now()+interval '1 day')`;
+        if (scenario.startsWith("external")) {
+          const initial = scenario === "external initial";
+          const externalOld = scenario === "external to external";
+          const address = "8.8.8.8";
+          if (initial) {
+            await tx`update dedicated_instances set status='released' where id='old'`;
+            await tx`update dedicated_servers set status='pending' where id='pilot'`;
+          }
+          if (externalOld) await tx`update dedicated_instances set external=true,provider_id=null,provider_hostname=null where id='old'`;
+          const attach = (ip: string) => attachExternal(admin,"pilot",initial ? null : "old",ip);
+          const get = vi.spyOn(provider, "get").mockResolvedValue(old);
+          const order = vi.spyOn(provider, "order");
+          const tick = async () => {
+            await tx`update dedicated_operations set next_attempt_at=now() where server_id='pilot'`;
+            await runProvisioner(provider);
+          };
+          env().NETGRID_CONTRACT_VERIFIED = "0";
+          await expect(attach("10.1.2.3")).rejects.toMatchObject({status:400});
+          await expect(attach(old.ip)).rejects.toMatchObject({status:409});
+          await attach(address);
+          await expect(attach(address)).rejects.toMatchObject({status:409});
+          const [next] = await tx`select id from dedicated_instances where ip=${address}::inet`;
+          expect((await familyOverview()).servers[0]!.jobs).toMatchObject([{external:true,target_ip:address}]);
+          resolve.mockResolvedValue([scenario === "external conflict" ? address : old.ip]);
+          external.mockImplementation(async (_ip, pin) => pin("SHA256:pin"));
+          await tick();
+          if (scenario === "external conflict") {
+            expect(external).not.toHaveBeenCalled();
+            expect((await familyOverview()).servers[0]?.operation).toBe("needs_attention");
+            const [task] = (await familyOverview()).servers[0]!.jobs;
+            await manageOperation(admin,"pilot","delete",task);
+            await attach("9.9.9.9");
+            expect((await familyOverview()).servers[0]!.ip).toBe(old.ip);
+            throw stop;
+          }
+          expect(external).toHaveBeenCalledWith(address, expect.any(Function));
+          await tick();
+          expect(install).toHaveBeenCalledWith(address,next!.id,expect.any(String),"SHA256:pin",true);
+          expect(bootstrap).not.toHaveBeenCalled();
+          if (!initial) {
+            expect(sync).not.toHaveBeenCalled();
+            expect((await familyOverview()).servers[0]?.ip).toBe(old.ip);
+          }
+          await tx`update nodes set last_seen_at=now(),last_health=jsonb_build_object(
+            'state','applied','instance',${next!.id}::text,'configVersion',(select config_version from dedicated_servers where id='pilot'))
+            where ip=${address}`;
+          if (!initial) {
+            await tick();
+            expect((await familyOverview()).servers[0]?.ip).toBe(old.ip);
+          }
+          expect(sync).toHaveBeenCalledWith("pilot.example.org","pilot",address);
+          resolve.mockResolvedValue([address]);
+          await tick();
+          expect(order).not.toHaveBeenCalled();
+          expect(get).not.toHaveBeenCalled();
+          expect(await tx`select external,provider_id from dedicated_instances where status='ready' and ru_check_at is not null`)
+            .toEqual([{external:true,provider_id:null}]);
+          expect((await familyOverview()).servers[0]).toMatchObject({ip:address,external:true,replaceable:true});
+          expect(await tx`select id from dedicated_profiles where encrypted_token='sealed'`).toHaveLength(1);
+          expect(await tx`select id from dedicated_ip_bindings where id='binding'`).toHaveLength(1);
+          if (!initial && !externalOld) {
+            env().NETGRID_CONTRACT_VERIFIED = "1";
+            await tick();
+            expect(reinstall).toHaveBeenCalledWith(old.id);
+          } else {
+            expect(await tx`select id from dedicated_operations where kind='reinstall'`).toHaveLength(0);
+          }
+          await expect(familyAction(admin,"pilot","reboot")).rejects.toMatchObject({status:409});
+          await familyAction(admin,"pilot","sync_dns");
+          await tick();
+          expect((await familyOverview()).servers[0]!.jobs).toHaveLength(0);
+          await tx`update subscriptions set period_end=now()-interval '1 day'`;
+          await lifecycle();
+          await tick();
+          expect(sync).toHaveBeenLastCalledWith("pilot.example.org","pilot",address,true);
+          expect(await tx`select id from dedicated_instances where status='released' and id=${next!.id}`).toHaveLength(1);
+          expect(await tx`select key from settings where key='dedicated-released:null'`).toHaveLength(0);
+          throw stop;
+        }
         if (scenario === "initial issue") {
           await tx`update dedicated_servers set status='provisioning' where id='pilot'`;
           await tx`update dedicated_instances set status='verifying' where id='old'`;

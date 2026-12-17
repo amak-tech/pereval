@@ -1,3 +1,4 @@
+import { externalAddressAllowed, externalLocation } from "./dedicated-external";
 import { family } from "./dedicated-access";
 import { env, isMock } from "./env";
 import { dataCenters, starterCost } from "./netgrid";
@@ -18,11 +19,13 @@ export type DedicatedJob = {
   phase: string | null;
   instance_id: string | null;
   unordered: boolean;
+  external?: boolean;
+  target_ip?: string | null;
 };
 
 function operationFields() {
   return sql()`o.id as job,o.xmin::text as revision,o.kind,o.status as operation,o.last_error,o.dispatched_at,
-    o.target_location,o.instance_id,target.status as phase,target.provider_id as target_provider,
+    o.target_location,o.instance_id,target.external,host(target.ip) as target_ip,target.status as phase,target.provider_id as target_provider,
     (o.instance_id is null or (target.status='ordering' and target.order_sent_at is null
       and target.provider_id is null and target.node_id is null)) as unordered`;
 }
@@ -36,7 +39,11 @@ export function canDelete(job: DedicatedJob) {
   switch (job.kind) {
     case "create":
     case "replace":
-      return job.unordered && !job.dispatched_at;
+      return (
+        !job.dispatched_at &&
+        (job.unordered ||
+          (!!job.external && (job.phase === "booting" || (job.kind === "replace" && job.operation === "needs_attention"))))
+      );
     case "reinstall":
       return job.operation === "needs_attention" && job.phase === "released";
     case "reboot":
@@ -63,9 +70,9 @@ export async function familyOverview() {
     available?: number[];
   }>("netgrid");
   const servers =
-    await sql()`select d.id,d.user_id,i.id as instance_id,d.slug,d.status,d.location,u.email,host(i.ip) ip,i.provider_id,i.provider_hostname,i.paid_until,i.auto_renew,
+    await sql()`select d.id,d.user_id,i.id as instance_id,i.external,d.slug,d.status,d.location,u.email,host(i.ip) ip,i.provider_id,i.provider_hostname,i.paid_until,i.auto_renew,
  c.expires_at,c.applied_at,n.last_seen_at,
- (i.status='ready' and i.node_id is not null and i.provider_id is not null and i.provider_hostname is not null
+ (i.status='ready' and i.node_id is not null and (i.external or (i.provider_id is not null and i.provider_hostname is not null))
    and i.ip is not null and not exists(select from dedicated_instances other where other.server_id=d.id
      and other.id<>i.id and other.status not in ('released','deleted'))) as replaceable,
  (select coalesce(jsonb_agg(j),'[]'::jsonb) from (
@@ -96,7 +103,7 @@ export async function familyOverview() {
     server.phase = first?.phase ?? null;
     server.target_provider = first?.target_provider ?? null;
   }
-  return { provider, servers, revenue, locations };
+  return { provider, servers, revenue, locations, externalEnabled: !isMock() && env().DEDICATED_AUTOMATION === "1" };
 }
 
 function automationEnabled() {
@@ -111,7 +118,7 @@ export async function replaceDedicated(admin: Admin, id: string, current: string
     const [server] = await tx`select d.user_id from dedicated_servers d
       join dedicated_instances i on i.server_id=d.id and i.id=${current}
       where d.id=${id} and d.status='ready' and i.status='ready' and i.node_id is not null
-      and i.provider_id is not null and i.provider_hostname is not null and i.ip is not null
+      and (i.external or (i.provider_id is not null and i.provider_hostname is not null)) and i.ip is not null
       and exists(select from subscriptions where user_id=d.user_id and plan='dedicated_family'
         and status in ('active','cancelled') and period_end>now()) for update of d,i`;
     if (!server) throw new HttpError(409, "Обновите страницу и проверьте подписку и текущий VPS.");
@@ -129,6 +136,42 @@ export async function replaceDedicated(admin: Admin, id: string, current: string
     await tx`insert into audit_log(id,user_id,action,details) values(${crypto.randomUUID()},${admin.id},'dedicated.replace',${JSON.stringify(details)}::text::jsonb)`;
   });
 }
+
+export async function attachExternal(admin: Admin, id: string, current: string | null, ip: string) {
+  if (isMock() || env().DEDICATED_AUTOMATION !== "1") throw new HttpError(409, "Автоматизация Dedicated отключена.");
+  if (!externalAddressAllowed(ip)) throw new HttpError(400, "Укажите публичный IPv4 отдельного VPS.");
+  await sql().begin(async (tx) => {
+    const [server] = await tx`select d.user_id from dedicated_servers d where d.id=${id}
+      and d.status=${current ? "ready" : "pending"}
+      and exists(select from subscriptions where user_id=d.user_id and plan='dedicated_family'
+        and status in ('active','cancelled') and period_end>now()) for update`;
+    if (!server) throw new HttpError(409, "Обновите страницу и проверьте подписку.");
+    await tx`select pg_advisory_xact_lock(hashtext(${"dedicated-ip:" + ip}))`;
+    if (current) {
+      const [active] = await tx`select i.id from dedicated_instances i join nodes n on n.id=i.node_id
+        where i.server_id=${id} and i.id=${current} and i.status='ready' and i.ip is not null
+        and n.kind='dedicated' and n.tenant_user_id=${server.user_id} and n.enabled
+        and (i.external or (i.provider_id is not null and i.provider_hostname is not null)) for update of i`;
+      if (!active) throw new HttpError(409, "Изменилась привязка текущего VPS.");
+    }
+    const [busy] = await tx`select 1 from dedicated_operations where server_id=${id} and status not in ('succeeded','cancelled')
+      union all select 1 from dedicated_instances where server_id=${id} and id is distinct from ${current} and status not in ('released','deleted')`;
+    if (busy) throw new HttpError(409, "Сначала завершите текущую задачу Dedicated.");
+    const [used] = await tx`select 1 from nodes where ip=${ip} and enabled
+      union all select 1 from dedicated_instances where ip=${ip}::inet and status not in ('released','deleted')`;
+    if (used) throw new HttpError(409, "Этот IP уже занят.");
+    const next = crypto.randomUUID();
+    const kind = current ? "replace" : "create";
+    await tx`insert into dedicated_instances(id,server_id,external,ip,dc_id,monthly_cost_cents_eur,status)
+      values(${next},${id},true,${ip},0,0,'booting')`;
+    if (!current) await tx`update dedicated_servers set status='provisioning',location=${externalLocation} where id=${id}`;
+    await tx`insert into dedicated_operations(id,server_id,instance_id,previous_instance_id,target_location,kind,idempotency_key)
+      values(${crypto.randomUUID()},${id},${next},${current},${externalLocation},${kind},${"external:" + next})`;
+    const details = { admin: admin.email, targetUserId: server.user_id, id, current, next, ip, kind };
+    await tx`insert into audit_log(id,user_id,action,details) values(${crypto.randomUUID()},${admin.id},'dedicated.external',${JSON.stringify(details)}::text::jsonb)`;
+  });
+}
+
 type Selection = { job: string; revision: string };
 export async function manageOperation(admin: Admin, id: string, command: "retry" | "delete", selection?: Selection) {
   await sql().begin(async (tx) => {
@@ -152,10 +195,15 @@ export async function manageOperation(admin: Admin, id: string, command: "retry"
       if (!canDelete(job)) throw new HttpError(409, "Эту задачу нельзя удалить. Проверьте её состояние.");
       if (job.kind === "create" || job.kind === "replace") {
         if (job.instance_id) {
-          const [unused] = await tx`update dedicated_instances set status='deleted' where id=${job.instance_id}
-            and server_id=${id} and status='ordering' and order_sent_at is null and provider_id is null
-            and node_id is null returning id`;
-          if (!unused) throw new HttpError(409, "Сначала сверьте заказ с NetGrid.");
+          const [unused] =
+            await tx`update dedicated_instances set status='deleted',bootstrap_secret=null where id=${job.instance_id}
+            and server_id=${id} and order_sent_at is null and provider_id is null
+            and ((status='ordering' and node_id is null) or (external and status in ('booting','installing','verifying')))
+            returning id,node_id`;
+          if (!unused) throw new HttpError(409, "Проверьте состояние нового VPS.");
+          if (unused.node_id)
+            await tx`update nodes set enabled=false,tenant_user_id=null,last_health=null
+            where id=${unused.node_id} and kind='dedicated' and tenant_user_id=${server.user_id}`;
         }
         if (job.kind === "create") {
           const [reset] = await tx`update dedicated_servers set status='pending',location='',config_version=config_version+1
@@ -204,7 +252,7 @@ export async function familyAction(admin: Admin, id: string, command: Command) {
       if (server.status !== "ready") throw new HttpError(409, "Сервер ещё не готов.");
       const [job] = await tx`insert into dedicated_operations(id,server_id,instance_id,kind,idempotency_key)
         select ${crypto.randomUUID()},server_id,id,${command},${command + ":" + crypto.randomUUID()} from dedicated_instances
-        where server_id=${id} and status='ready' and provider_id is not null
+        where server_id=${id} and status='ready' and (provider_id is not null or (external and ${command}::text<>'reboot'))
         and not exists(select from dedicated_operations where server_id=${id}
           and ((kind in ('replace',${command}) and status not in ('succeeded','cancelled'))
           or (kind=${command} and (status<>'cancelled' or dispatched_at is not null)

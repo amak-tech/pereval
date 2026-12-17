@@ -43,7 +43,10 @@ services:
     image: ${APP_IMAGE:-ghcr.io/amak-tech/pereval-web:latest}
     build: .
     command: ["jobs"]
-    env_file: .env
+    env_file:
+      - .env
+      - path: .env.node-ssh
+        required: false
     environment:
       DATABASE_URL: postgres://pereval:${POSTGRES_PASSWORD}@postgres:5432/pereval
       CERT_DIR: /etc/letsencrypt/pereval

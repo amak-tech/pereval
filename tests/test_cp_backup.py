@@ -160,6 +160,8 @@ class CpBackupTest(unittest.TestCase):
 
         # Files that MUST be excluded
         (self.pereval_dir / "deploy.log").write_text("secret log", encoding="utf-8")
+        (self.pereval_dir / ".env.node-ssh").write_text("node keys", encoding="utf-8")
+        (self.pereval_dir / ".env.node-ssh.abc123").write_text("staged keys", encoding="utf-8")
         (self.pereval_dir / ".env.tmp.123").write_text("tmp", encoding="utf-8")
         (self.pereval_dir / "compose.yaml").write_text("services: {}", encoding="utf-8")
         dns01 = self.pereval_dir / "dns01"
@@ -195,6 +197,7 @@ class CpBackupTest(unittest.TestCase):
 
         for forbidden in names:
             self.assertFalse(forbidden.endswith(".log"), msg=f"log leaked: {forbidden}")
+            self.assertNotIn("env.node-ssh", forbidden)
             self.assertNotIn("dns01/", forbidden)
             self.assertNotIn(".tmp", forbidden)
             self.assertNotIn("letsencrypt/log", forbidden)

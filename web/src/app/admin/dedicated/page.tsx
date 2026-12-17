@@ -1,6 +1,6 @@
 import { requireAdminPage } from "@/lib/admin-auth";
 import { canDelete, canRetry, familyOverview, type DedicatedJob } from "@/lib/family-admin";
-import { ActionButton, DedicatedProgressRefresh, ReplaceDedicatedForm } from "@/components/admin/actions";
+import { ActionButton, DedicatedProgressRefresh, ExternalDedicatedForm, ReplaceDedicatedForm } from "@/components/admin/actions";
 const euros = (v: number) => (v / 100).toFixed(2) + " €";
 const date = (v: string) => (v ? new Date(v).toLocaleString("ru-RU") : "—");
 const phases: Record<string, string> = {
@@ -28,15 +28,17 @@ const kinds: Record<string, string> = {
 function Operation({ id, job, location }: { id: string; job: DedicatedJob; location?: string }) {
   const action = { action: "dedicated.operation", id, job: job.job, revision: job.revision } as const;
   const title = kinds[job.kind] ?? job.kind;
-  const target = job.target_provider ? " · VPS " + job.target_provider : "";
+  const target = job.external ? " · " + job.target_ip : job.target_provider ? " · VPS " + job.target_provider : "";
   const review =
-    job.kind === "reinstall"
-      ? "Сначала проверьте в NetGrid, что старый VPS переустановлен. После удаления автоматической переустановки не будет."
-      : job.dispatched_at
-        ? "Сначала проверьте результат запроса. Удаление не отменяет уже отправленный запрос."
-        : job.kind === "create"
-          ? "Клиенту потребуется заново выбрать страну."
-          : "";
+    job.external && job.kind === "replace"
+      ? "Установка на внешнем VPS может быть частично выполнена. Перед повторным использованием переустановите ОС."
+      : job.kind === "reinstall"
+        ? "Сначала проверьте в NetGrid, что старый VPS переустановлен. После удаления автоматической переустановки не будет."
+        : job.dispatched_at
+          ? "Сначала проверьте результат запроса. Удаление не отменяет уже отправленный запрос."
+          : job.kind === "create"
+            ? "Клиенту потребуется заново выбрать страну."
+            : "";
   return (
     <div className="my-3 grid gap-2 rounded-lg border border-line p-3 text-sm">
       <p>
@@ -44,10 +46,11 @@ function Operation({ id, job, location }: { id: string; job: DedicatedJob; locat
           {title}
           {target}
         </strong>
-        {job.kind === "replace" && (
+        {(job.kind === "replace" || (job.external && job.kind === "create")) && (
           <>
             {" "}
-            · {location ?? job.target_location} · {job.dispatched_at ? "проверка DNS" : (phases[job.phase ?? ""] ?? job.phase)}
+            · {job.external ? "Внешний VPS" : (location ?? job.target_location)} ·{" "}
+            {job.dispatched_at ? "проверка DNS" : (phases[job.phase ?? ""] ?? job.phase)}
           </>
         )}
         {" · "}
@@ -55,7 +58,7 @@ function Operation({ id, job, location }: { id: string; job: DedicatedJob; locat
       </p>
       {job.last_error && <p className="text-err">{job.last_error}</p>}
       {canDelete(job) && review && <p>{review}</p>}
-      {job.operation === "needs_attention" && !canDelete(job) && ["create", "replace"].includes(job.kind) && (
+      {job.operation === "needs_attention" && !job.external && !canDelete(job) && ["create", "replace"].includes(job.kind) && (
         <p>Заказ мог быть отправлен. Сверьте VPS с NetGrid перед повтором. Удаление недоступно.</p>
       )}
       {job.kind === "release" && job.operation === "needs_attention" && (
@@ -85,7 +88,7 @@ function Operation({ id, job, location }: { id: string; job: DedicatedJob; locat
 
 export default async function Page() {
   await requireAdminPage();
-  const { provider: p, servers, revenue, locations } = await familyOverview();
+  const { provider: p, servers, revenue, locations, externalEnabled } = await familyOverview();
   return (
     <>
       {servers.some((d) => d.jobs.some((j: DedicatedJob) => j.operation !== "needs_attention")) && <DedicatedProgressRefresh />}
@@ -121,14 +124,20 @@ export default async function Page() {
       {servers.map((d) => {
         const jobs: DedicatedJob[] = d.jobs;
         const busy = (kind: string) => jobs.some((j) => j.kind === kind);
-        const manage = d.status === "ready" && d.provider_id && !busy("replace");
+        const manage = d.status === "ready" && (d.provider_id || d.external) && !busy("replace");
         return (
           <section className="card scroll-mt-20" key={d.id} id={"user-" + d.user_id}>
             <h3>
               {d.email} · {d.slug}
             </h3>
             <p>
-              {d.status} · {d.location} · {d.ip} · VPS {d.provider_id} <code>{d.provider_hostname}</code> до {date(d.paid_until)}{" "}
+              {d.status} · {d.external ? "Внешний VPS" : d.location} · {d.ip}
+              {!d.external && d.provider_id && (
+                <>
+                  {" "}
+                  · VPS {d.provider_id} <code>{d.provider_hostname}</code> до {date(d.paid_until)}{" "}
+                </>
+              )}
               {d.auto_renew === false && "⚠ Автопродление VPS отключено"}
             </p>
             <p>
@@ -152,7 +161,7 @@ export default async function Page() {
                   Перевыпустить TLS
                 </ActionButton>
               )}
-              {manage && !busy("reboot") && (
+              {manage && !d.external && !busy("reboot") && (
                 <ActionButton
                   confirm="Перезагрузить VPS? Связь временно прервётся."
                   action={{ action: "dedicated.manage", id: d.id, command: "reboot" }}
@@ -169,10 +178,29 @@ export default async function Page() {
               (jobs.length > 0 ? (
                 <p className="mt-3 text-sm">Замена сервера станет доступна после завершения или удаления всех задач.</p>
               ) : d.replaceable ? (
-                <ReplaceDedicatedForm key={d.instance_id} id={d.id} current={d.instance_id} ip={d.ip} locations={locations} />
+                <ReplaceDedicatedForm
+                  key={d.instance_id}
+                  id={d.id}
+                  current={d.instance_id}
+                  ip={d.ip}
+                  locations={locations}
+                  external={d.external}
+                />
               ) : (
                 <p className="mt-3 text-sm">Для замены проверьте привязку VPS и наличие других экземпляров.</p>
               ))}
+            {externalEnabled &&
+              d.entitled &&
+              jobs.length === 0 &&
+              (d.status === "pending" || (d.status === "ready" && d.replaceable)) && (
+                <ExternalDedicatedForm
+                  key={"external-" + (d.instance_id ?? "pending")}
+                  id={d.id}
+                  current={d.status === "ready" ? d.instance_id : null}
+                  ip={d.ip ?? ""}
+                  external={!!d.external}
+                />
+              )}
           </section>
         );
       })}

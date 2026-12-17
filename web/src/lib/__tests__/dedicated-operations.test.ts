@@ -210,3 +210,20 @@ integration("returns an unsubmitted initial order to country selection", () =>
     expect(await jobs()).toMatchObject([{ kind: "create", operation: "queued" }]);
   }),
 );
+
+integration("offers an IP-only replacement independently of NetGrid, protects the current instance", () =>
+  fixture(async () => {
+    env().NETGRID_CONTRACT_VERIFIED = "0";
+    const html = renderToStaticMarkup(await DedicatedPage());
+    expect(html).toContain("Заменить сервер по IP");
+    const action = { action: "dedicated.external", id: server, current: "live", ip: "8.8.8.8" };
+    await expect(runAdminAction(admin, adminActionSchema.parse({...action,current:"stale"}))).rejects.toMatchObject(conflict);
+    await runAdminAction(admin,adminActionSchema.parse(action));
+    const pending = renderToStaticMarkup(await DedicatedPage());
+    expect(pending).toContain("8.8.8.8");
+    expect(pending).toContain("1.1.1.1");
+    expect(pending).not.toContain("Заменить сервер по IP");
+    await remove((await jobs())[0]!);
+    expect((await familyOverview()).servers[0]).toMatchObject({ip:"1.1.1.1", replaceable:true});
+  }),
+);

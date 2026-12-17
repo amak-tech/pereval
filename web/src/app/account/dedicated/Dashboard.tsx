@@ -86,7 +86,7 @@ export function Dashboard({ server: s, locations, limits }: Props) {
       <section className={panel}>
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <p className="eyebrow m-0">{locations.find((l) => l.id === s.location)?.name || s.location || "Ваш сервер"}</p>
+            <p className="eyebrow m-0">{s.location === "external" ? "Внешний VPS" : locations.find((l) => l.id === s.location)?.name || s.location || "Ваш сервер"}</p>
             <h2 className="m-0">{s.until ? state[s.status] : "Подписка неактивна"}</h2>
           </div>
           <div>{s.until && "Доступ до " + new Date(s.until).toLocaleDateString("ru-RU", { timeZone: "Europe/Minsk" })}</div>
@@ -104,6 +104,7 @@ export function Dashboard({ server: s, locations, limits }: Props) {
               <button className={button} onClick={() => router.refresh()}>
                 Проверить состояние
               </button>
+              {s.location !== "external" && (
               <button
                 className={button}
                 disabled={busy}
@@ -113,6 +114,7 @@ export function Dashboard({ server: s, locations, limits }: Props) {
               >
                 Перезагрузить
               </button>
+              )}
               <button className={button} disabled={busy} onClick={() => run({ action: "resync" })}>
                 Синхронизировать
               </button>

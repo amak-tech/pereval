@@ -325,6 +325,7 @@ const serverRef = () => text("server_id").notNull().references(() => dedicatedSe
 export const dedicatedInstances = pgTable("dedicated_instances", {
   id: dedicatedId(), serverId: serverRef(),
   nodeId: text("node_id").unique().references(() => nodes.id),
+  external: boolean("external").notNull().default(false),
   providerId: text("provider_id").unique(),
   providerHostname: text("provider_hostname").unique(),
   orderSentAt: ts("order_sent_at"),

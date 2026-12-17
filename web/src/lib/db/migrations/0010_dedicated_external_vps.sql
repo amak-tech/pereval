@@ -1,0 +1,1 @@
+ALTER TABLE "dedicated_instances" ADD COLUMN "external" boolean DEFAULT false NOT NULL;
