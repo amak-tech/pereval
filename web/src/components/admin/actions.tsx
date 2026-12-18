@@ -12,7 +12,7 @@ async function callAction(input: AdminAction): Promise<AdminActionResult> {
   const res = await fetch("/api/admin/action", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input), cache: "no-store" });
   const data = (await res.json().catch(() => ({}))) as Partial<AdminActionResult> & { ok?: boolean; message?: string };
   if (!res.ok || data.ok === false) throw new Error(data.message || `Ошибка ${res.status}`);
-  return { message: data.message ?? "Готово.", reveal: data.reveal, profile: data.profile };
+  return { message: data.message ?? "Готово.", reveal: data.reveal, profile: data.profile, topup: data.topup };
 }
 
 function useAdminAction() {
@@ -27,7 +27,7 @@ function useAdminAction() {
     try {
       const r = await callAction(input);
       setResult(r);
-      router.refresh();
+      if (input.action !== "user.topup_preview") router.refresh();
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -109,6 +109,50 @@ export function GrantForm({ userId }: { userId: string }) {
       </div>
       <Outcome result={a.result} error={a.error} />
     </form>
+  );
+}
+
+export function ProTopupRepair({ userId, email }: { userId: string; email: string }) {
+  const { busy, result, error, run, reset } = useAdminAction();
+  const preview = result?.topup;
+  return (
+    <div className="mt-4 border-t border-line pt-4 text-sm" aria-busy={busy}>
+      {preview ? (
+        <div className="grid gap-3 rounded-lg border border-line bg-bg p-3">
+          <div role="status" className="break-words">
+            <strong>{email}</strong> · {result.message}
+          </div>
+          <dl className="m-0 grid gap-2 sm:grid-cols-3">
+            <div><dt className="text-xs text-mute">Доступ сейчас до</dt><dd className="m-0">{preview.currentEnd}</dd></div>
+            <div><dt className="text-xs text-mute">Старая подписка оплачена до</dt><dd className="m-0">{preview.paidUntil}</dd></div>
+            <div><dt className="text-xs text-mute">После переноса до</dt><dd className="m-0 font-semibold text-ok">{preview.correctedEnd}</dd></div>
+          </dl>
+          <div className="grid gap-1 break-all text-xs text-mute">
+            {preview.topups.map((id) => <div key={id}>Разовое продление · <code>{id}</code></div>)}
+            <div>Новая подписка · <code>{preview.invoice}</code></div>
+          </div>
+          <p className="m-0 text-xs">Старая подписка будет закрыта. График списаний в Lava останется прежним.</p>
+          <div className="flex flex-wrap gap-2">
+            <button type="button" className="btn-primary !px-3 !py-1.5 !text-xs" disabled={busy}
+              onClick={() => void run({ action: "user.topup_apply", userId, revision: preview.revision })}>
+              Перенести остаток Pro
+            </button>
+            <button type="button" className="btn-secondary !px-3 !py-1.5 !text-xs" disabled={busy} onClick={reset}>Отмена</button>
+          </div>
+        </div>
+      ) : (
+        <>
+          <div className="flex flex-wrap items-center gap-2">
+            <button type="button" className="btn-secondary !px-3 !py-1.5 !text-xs" disabled={busy}
+              onClick={() => void run({ action: "user.topup_preview", userId })}>
+              {busy ? "Обработка…" : "Проверить top-up Pro"}
+            </button>
+            <span className="text-xs text-mute">Проверить, учтено ли разовое продление при повторной покупке Pro.</span>
+          </div>
+          <Outcome result={result} error={error} />
+        </>
+      )}
+    </div>
   );
 }
 

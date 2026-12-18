@@ -1,0 +1,184 @@
+import Link from "next/link";
+import { ChevronDown } from "lucide-react";
+import { ActionButton } from "@/components/admin/actions";
+import { Card, JsonDetails, ago, fmtD, fmtDt, fmtN } from "@/components/admin/ui";
+import { agentStale, type listNodes } from "@/lib/admin";
+import { nodeInventory, tiers } from "@/jobs/node-targets";
+import { probeMethod, type BlockWatchReport } from "@/jobs/blockwatch";
+import type { NodeLoadEntry, NodeWatchReport } from "@/jobs/nodewatch";
+
+type Props = {
+  nodes: Awaited<ReturnType<typeof listNodes>>;
+  now: Date;
+  load: NodeWatchReport | null;
+  block: BlockWatchReport | null;
+};
+
+const statusLabels = {
+  ok: "Доступен", blocked: "Возможна блокировка", degraded: "Частично",
+  skewed: "Перекос трафика", down: "Нет данных", unknown: "Нет данных",
+};
+const columns = "md:grid-cols-[1.65fr_1.2fr_1fr_1.45fr_1fr_1rem] md:gap-3";
+const mobileLabel = "block text-xs text-mute md:hidden";
+
+function serverRows({ nodes, now, load, block }: Props) {
+  const age = (time?: string) => time ? now.getTime() - Date.parse(time) : Infinity;
+  return nodeInventory(nodes).map(({ target: t, registrations, monitor, enabled }) => {
+    const matches = (entry: { tier: string; ip: string }) => entry.tier === t.tier && entry.ip === t.ip;
+    const health = monitor ? load?.health?.find(matches) : undefined;
+    const stats = monitor ? load?.nodes.find(matches) : undefined;
+    const entry = monitor ? block?.nodes.find(matches) : undefined;
+    // Older reports inferred Pro availability from traffic alone.
+    const ru = entry?.probeTcp443 || entry?.method ? entry : undefined;
+    const stale = !!health && age(load?.checkedAt) > 3 * 60_000;
+    const ruStale = !!ru && age(ru.checkedAt) > 40 * 60_000;
+    const contactLost = registrations.some((n) => agentStale(n, now));
+    const config = t.tier === "dedicated"
+      ? registrations.find((n) => n.enabled)?.lastHealth as { state?: string; configVersion?: number } | null
+      : null;
+    const problem = enabled && (!monitor || stale || health?.reachable === false ||
+      stats?.overloaded || stats?.reachable === false || ruStale || (ru && ru.status !== "ok") ||
+      contactLost || config?.state === "failed");
+    return { t, registrations, enabled, monitor, health, stale, ru, ruStale, stats, problem, contactLost, config };
+  });
+}
+
+function LoadCell({ stats, stale }: { stats?: NodeLoadEntry; stale: boolean }) {
+  return (
+    <span className={stats?.overloaded || stats?.reachable === false ? "text-warn" : ""}>
+      <span className={mobileLabel}>Клиенты · 5 мин</span>
+      {!stats ? "—" : stale ? "Устарело" : stats.onlineUsers5m === null ? "Нет данных" : fmtN(stats.onlineUsers5m) + " / " + fmtN(stats.maxClients)}
+      {stats && !stale && (
+        <span className="block text-xs">
+          {stats.overloaded && <span className="block">Перегрузка</span>}
+          {stats.activeConnections !== null && "TCP · " + fmtN(stats.activeConnections)}
+        </span>
+      )}
+    </span>
+  );
+}
+
+export function ServerGroups(props: Props) {
+  const { now, load, block } = props;
+  const rows = serverRows(props);
+  const groups = Object.entries(tiers).map(([id, title]) => {
+    const servers = rows.filter(({ t }) => t.tier === id)
+      .sort((a, b) => Number(b.problem) - Number(a.problem) || Number(b.enabled) - Number(a.enabled));
+    return { id, title, servers, problems: servers.filter((s) => s.problem).length };
+  });
+  return (
+    <>
+      <Card title="Состояние серверов" actions={<ActionButton action={{ action: "blockwatch.check" }}>Проверить из РФ</ActionButton>}>
+        <nav className="grid grid-cols-3 gap-1 sm:gap-2" aria-label="Серверы по тарифам">
+          {groups.map(({ id, title, servers, problems }) => (
+            <a key={id} href={"#" + id} className="rounded-lg border border-line bg-bg px-2 py-2 hover:border-accent sm:px-4">
+              <strong className="block text-xs sm:text-base">{title} · {servers.length}</strong>
+              <span className={problems ? "text-xs text-warn" : "text-xs text-mute"}>
+                {problems ? "Проверить " + problems : "На связи " + servers.filter((s) => s.health?.reachable && !s.stale).length}
+              </span>
+            </a>
+          ))}
+        </nav>
+        <div className="mt-3 flex flex-wrap gap-x-6 gap-y-1 text-xs text-mute">
+          <span>TCP/443 с управляющего сервера · каждую минуту · {fmtDt(load?.checkedAt)}</span>
+          <span>Из РФ · каждые 30 минут · {fmtDt(block?.checkedAt)}</span>
+        </div>
+        <p className="m-0 mt-1 text-xs text-mute">
+          У Pro-воркеров доступ к прокси ограничен по IP. ICMP показывает доступность IP из РФ и не проверяет работу прокси.
+          Раскройте строку для диагностики и управления.
+        </p>
+      </Card>
+      {groups.map(({ id, title, servers, problems }) => (
+        <Card key={id} id={id} title={title + " · " + servers.length} actions={
+          <>
+            {problems > 0 && <span className="text-sm text-warn">Требуют проверки · {problems}</span>}
+            {id === "dedicated" && <Link className="text-sm" href="/admin/dedicated">Управление VPS →</Link>}
+          </>
+        }>
+          {!servers.length ? <p className="m-0 text-sm text-mute">Нет серверов</p> : (
+            <div className={"hidden px-2 pb-2 text-xs font-medium text-mute md:grid " + columns}>
+              <span>Сервер / IP</span><span>Роль / пулы</span><span>TCP/443</span><span>Из РФ</span><span>{id === "dedicated" ? "Конфигурация" : "Клиенты · 5 мин"}</span>
+            </div>
+          )}
+          {servers.map(({ t, registrations, enabled, monitor, health, stale, ru, ruStale, stats, contactLost, config }) => {
+            const method = probeMethod(t);
+            const probe = ru?.ruProbe;
+            const skew = ru?.trafficSkew;
+            const ruLabel = ru?.status === "down" && probe?.responded
+              ? probe.ok === 0 ? "Нет ответа" : probe.ok === probe.responded ? "Доступен" : "Частично"
+              : ru && statusLabels[ru.status];
+            const role = t.kind === "worker" ? "Прокси" : t.kind === "dedicated" ? "DNS + прокси" : t.tier === "free" ? "DNS · Primary" : "DNS";
+            const inactive = !enabled ? "Отключён" : !monitor ? "Нет публичного IPv4" : null;
+            return (
+              <details key={t.ip || t.name} className="group border-t border-line open:bg-bg">
+                <summary className={"grid cursor-pointer list-none grid-cols-2 items-center gap-2 px-2 py-3 text-sm hover:bg-panel-elevated [&::-webkit-details-marker]:hidden " + columns}>
+                  <span className="min-w-0 break-all font-semibold">{t.name}
+                    <span className="block font-mono text-xs font-normal text-mute">{t.ip || "Без IP"}</span>
+                  </span>
+                  <span>{role}
+                    <span className="block text-xs text-mute">{t.pools.join(", ")}</span>
+                    {contactLost && <span className="block text-xs text-warn">Давно нет контакта</span>}
+                  </span>
+                  <span className={inactive || !health ? "text-mute" : stale ? "text-warn" : health.reachable ? "text-ok" : "font-semibold text-err"}>
+                    <span className={mobileLabel}>TCP/443</span>
+                    {inactive ?? (!health ? "Ожидание" : stale ? "Устарело" : health.reachable ? "На связи" : "Нет ответа")}
+                    {health && <span className="block text-xs text-mute">{stale || health.latencyMs === null ? fmtDt(load?.checkedAt) : health.latencyMs + " мс"}</span>}
+                  </span>
+                  <span className={!ru ? "text-mute" : ruStale ? "text-warn" : ru.status === "ok" ? "text-ok" : "font-medium text-warn"}>
+                    <span className={mobileLabel}>Из РФ</span>
+                    {inactive ? "—" : !ru ? "Ожидание" : ruStale ? "Устарело" : ruLabel}
+                    {monitor && <span className="block text-xs text-mute">{method}{probe?.responded ? " · " + probe.ok + "/" + probe.responded : ""}</span>}
+                  </span>
+                  {t.tier === "dedicated" ? (
+                    <span className={config?.state === "failed" ? "text-err" : ""}>
+                      <span className={mobileLabel}>Конфигурация</span>
+                      {config?.state === "failed" ? "Ошибка" : config?.state === "applied" ? "Применена" : "—"}
+                      {typeof config?.configVersion === "number" && <span className="block text-xs text-mute">v{config.configVersion}</span>}
+                    </span>
+                  ) : <LoadCell stats={stats} stale={stale} />}
+                  <ChevronDown size={16} className="justify-self-end text-mute group-open:rotate-180" />
+                </summary>
+                <div className="grid gap-3 px-3 pb-4 pt-1 text-sm md:grid-cols-2">
+                  <div className="min-w-0 break-words">
+                    <strong>Диагностика</strong>
+                    {health && <div>TCP/443 · {fmtDt(load?.checkedAt)} · {health.reachable ? "есть ответ" : "нет ответа"}</div>}
+                    {ru && <div>Проверка из РФ · {fmtDt(ru.checkedAt)} · {ru.reason}</div>}
+                    {ru?.status === "down" && probe?.error && <div>{probe.error}</div>}
+                    {probe?.nodes.map((n, i) => <div key={i} className="text-xs text-mute">
+                      {n.node} · {n.ok === null ? "нет данных" : !n.ok ? n.error : n.latencyMs === null ? "есть ответ" : n.latencyMs + " мс"}
+                    </div>)}
+                    {ru?.control && <div>Контроль ICMP · Германия · {ru.control.ok ? "есть ответ" : ru.control.error || "нет ответа"}</div>}
+                    {skew && <div className={skew.skewed ? "text-warn" : ""}>Пул {skew.pool} · {skew.onlineUsers5m} клиентов · база {skew.baseline} · {Math.round(skew.ratio * 100)}% с учётом веса</div>}
+                    {ru?.alertedAt && <div>Уведомление · {fmtDt(ru.alertedAt)}</div>}
+                    {stats?.alertedAt && <div>Уведомление о нагрузке · {fmtDt(stats.alertedAt)}</div>}
+                  </div>
+                  <div className="grid min-w-0 gap-3">
+                    {!registrations.length && <span className="text-mute">Из каталога, без регистрации на CP</span>}
+                    {registrations.map((n) => (
+                      <div key={n.id} className="min-w-0 break-words">
+                        <strong>{n.name}</strong> · {n.kind} · {n.enabled ? "с " + fmtD(n.createdAt) : "отключена"}
+                        {n.tenantUserId && <div><Link href={"/admin/users/" + n.tenantUserId}>Арендатор {n.tenantUserId.slice(0, 8)}…</Link></div>}
+                        <div className={agentStale(n, now) ? "text-warn" : "text-mute"}>
+                          {n.kind === "free_primary" ? "Запрос сертификата (раз в час)" : "Контакт агента"} · {ago(n.lastSeenAt, now)} · {fmtDt(n.lastSeenAt)}
+                        </div>
+                        {n.lastHealth != null && <JsonDetails summary="Данные ноды" value={n.lastHealth} />}
+                        <div className="mt-2 flex flex-wrap gap-2">
+                          <ActionButton action={{ action: "node.enabled", id: n.id, enabled: !n.enabled }} confirm={n.enabled ? `Отключить ноду ${n.name}? Её запросы к CP будут отвергаться (401).` : undefined}>
+                            {n.enabled ? "Отключить" : "Включить"}
+                          </ActionButton>
+                          <ActionButton action={{ action: "node.delete", id: n.id }} variant="danger" confirm={`Удалить ноду ${n.name} безвозвратно? Секрет перестанет работать.`}>
+                            Удалить
+                          </ActionButton>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </details>
+            );
+          })}
+        </Card>
+      ))}
+    </>
+  );
+}

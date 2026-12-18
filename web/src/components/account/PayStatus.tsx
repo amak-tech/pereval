@@ -5,7 +5,7 @@ import { useSearchParams } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { CheckCircle2, Clock, XCircle } from "lucide-react";
 
-type Status = "checking" | "paid" | "failed" | "timeout" | "invalid";
+type Status = "checking" | "topup" | "paid" | "failed" | "timeout" | "invalid";
 
 /**
  * Страница возврата после оплаты. Статус из URL (result=success) НЕ является
@@ -28,10 +28,10 @@ export function PayStatus() {
     async function poll() {
       try {
         const res = await fetch(`/api/billing/invoice/${encodeURIComponent(ref)}`, { cache: "no-store" });
-        const data = (await res.json()) as { ok: boolean; status?: string; paid?: boolean; dedicated?:boolean };
+        const data = (await res.json()) as { ok: boolean; status?: string; paid?: boolean; dedicated?:boolean; proTopup?: boolean };
         if (cancelled) return;
         if(data.ok&&data.paid&&data.dedicated){window.location.replace("/account/dedicated");return;}
-        if (data.ok && data.paid) return setStatus("paid");
+        if (data.ok && data.paid) return setStatus(data.proTopup ? "topup" : "paid");
         if (data.ok && (data.status === "failed" || data.status === "cancelled")) return setStatus("failed");
         if (!res.ok && res.status === 404) return setStatus("invalid");
       } catch {
@@ -63,6 +63,15 @@ export function PayStatus() {
         <p className="mt-2 text-mute">
           Ссылка повреждена или устарела. <Link href="/pro#buy">Вернуться к оформлению</Link>.
         </p>
+      </div>
+    );
+  }
+  if (status === "topup") {
+    return (
+      <div className="card">
+        <h1 className="m-0 text-2xl font-semibold">Pro продлён на месяц</h1>
+        <p className="mt-3 text-mute">Разовый платёж учтён. Настройки автопродления не изменились.</p>
+        <Link href="/account" className="btn-primary mt-5">Проверить срок доступа</Link>
       </div>
     );
   }

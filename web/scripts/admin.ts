@@ -11,6 +11,7 @@ import { manualDedicated } from "@/lib/dedicated-access";
  *
  *   users                         список пользователей
  *   subs                          подписки
+ *   pro-topup <email> [--apply]  проверить или перенести остаток после повторной покупки Pro
  *   grant <email> <days>          выдать/продлить доступ вручную (без оплаты)
  *   revoke <email>                отключить доступ (expired)
  *   node add <name> <kind> [ip]   зарегистрировать ноду (kind: free_primary | pro_dns | pro_worker | dedicated); печатает секрет один раз
@@ -24,6 +25,7 @@ import { manualDedicated } from "@/lib/dedicated-access";
  */
 import { desc, eq } from "drizzle-orm";
 import { db, schema, sql } from "@/lib/db/client";
+import { repairProTopup } from "@/lib/billing";
 import { findUserByEmail } from "@/lib/auth-core";
 import { buildPolicySnapshot } from "@/lib/policy";
 import { buildAclSnapshot } from "@/lib/acl";
@@ -72,6 +74,13 @@ async function main(argv: string[]): Promise<number> {
       if (!email || !["grant","revoke"].includes(command ?? "")) throw new Error("dedicated grant <email> <days> [location] | dedicated revoke <email>");
       const end=await manualDedicated(CLI,await userIdByEmail(email),command==="grant"?Number(days):null,location,rest.includes("--provision"));
       console.log("Dedicated",command,end.toISOString());
+      return 0;
+    }
+    case "pro-topup": {
+      const [email, flag] = rest;
+      if (!email || (flag && flag !== "--apply") || rest.length > 2) throw Error("pro-topup <email> [--apply]");
+      const report = await repairProTopup(await userIdByEmail(email), CLI.email, flag === "--apply");
+      console.log(report ? JSON.stringify(report, null, 2) : "Однозначного переноса не найдено. Изменений нет.");
       return 0;
     }
     case "grant": {

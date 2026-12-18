@@ -78,6 +78,13 @@
       "when": 1797500975212,
       "tag": "0010_dedicated_external_vps",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1797591735293,
+      "tag": "0011_pro_provider_period",
+      "breakpoints": true
     }
   ]
 }

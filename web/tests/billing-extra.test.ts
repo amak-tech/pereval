@@ -24,6 +24,7 @@ const { state, schemaMock } = vi.hoisted(() => {
         status: "pending" | "active" | "past_due" | "cancelled" | "expired";
         startedAt: Date | null;
         periodEnd: Date | null;
+        providerPeriodEnd?: Date | null;
         cancelledAt: Date | null;
         lastEventAt: Date | null;
         createdAt: Date;
@@ -49,6 +50,7 @@ const { state, schemaMock } = vi.hoisted(() => {
       userMails: [] as { to: string; subject: string }[],
     },
     schemaMock: {
+      auditLog: makeTable("auditLog"),
       users: makeTable("users"),
       subscriptions: makeTable("subscriptions"),
       invoices: makeTable("invoices"),
@@ -74,6 +76,7 @@ vi.mock("@/lib/db/client", () => {
       where: (cond: unknown) => {
         const filtered = matchCond(rows(), cond);
         return {
+          for: () => Promise.resolve(filtered),
           limit: (n: number) => Promise.resolve(filtered.slice(0, n)),
           orderBy: () => ({ limit: (n: number) => Promise.resolve(filtered.slice(0, n)) }),
           then: (res: (v: unknown) => void) => Promise.resolve(filtered).then(res),
@@ -88,6 +91,7 @@ vi.mock("@/lib/db/client", () => {
   return {
     schema: schemaMock,
     db: () => ({
+      transaction<T>(fn: (tx: unknown) => Promise<T>) { return fn(this); },
       select: () => ({ from: selectFrom }),
       insert: (tbl: { __table: string }) => ({
         values: (vals: Record<string, unknown>) => {
@@ -145,7 +149,7 @@ vi.mock("@/lib/db/client", () => {
             const list = tbl.__table === "subscriptions" ? state.subscriptions : tbl.__table === "invoices" ? state.invoices : [];
             const matched = matchCond(list, cond);
             for (const item of matched) Object.assign(item, patch);
-            return Promise.resolve(matched);
+            return Object.assign(Promise.resolve(matched), { returning: () => Promise.resolve(matched) });
           },
         }),
       }),
@@ -238,7 +242,7 @@ vi.mock("@/lib/crypto", async (importOriginal) => {
 });
 
 import { computeUserIpLimits, filterAllowedBoundIps, userAccessStates } from "@/lib/policy";
-import { cancelUserSubscription, checkout, getPlans, handleCancelled, handleFirstPayment } from "@/lib/billing";
+import { cancelUserSubscription, checkout, getPlans, handleCancelled, handleFirstPayment, handleRenewalSuccess, reconcileSubscriptions, repairProTopup } from "@/lib/billing";
 import * as lava from "@/lib/lava";
 
 describe("policy & IP quota for extra_ip", () => {
@@ -417,6 +421,88 @@ describe("billing extra_ip and ONE_TIME topup", () => {
     expect(state.subscriptions[0]!.periodEnd?.toISOString()).toBe("2027-02-01T00:00:00.000Z");
     expect(state.adminMails.filter((m) => m.subject.includes("ONE_TIME"))).toHaveLength(1);
     expect(state.userMails).toHaveLength(1);
+  });
+
+  it.each([true, false])("после отмены Pro учитывает оба платежа (сначала topup: %s)", async (topupFirst) => {
+    const email = "user@example.com";
+    const buyer = { email };
+    const payment = { eventType: "payment.success", buyer, currency: "RUB", amount: 500 };
+    const original = await checkout({ email, currency: "RUB" });
+    await handleFirstPayment({ ...payment, contractId: original.invoiceId, timestamp: "2026-11-24T10:00:00Z" });
+    await cancelUserSubscription("u1", email);
+    const topup = await checkout({ email, currency: "RUB", kind: "topup" });
+    const restart = await checkout({ email, currency: "RUB" });
+    const one = { ...payment, contractId: topup.invoiceId, timestamp: "2026-12-18T10:00:00Z" };
+    const monthly = { ...payment, contractId: restart.invoiceId, timestamp: "2026-12-18T10:01:00Z" };
+    lava.mockMarkPaid(restart.invoiceId, new Date(monthly.timestamp));
+    if (topupFirst) {
+      await handleFirstPayment(one);
+      expect(state.subscriptions[0]).toMatchObject({ status: "cancelled", periodEnd: new Date("2027-01-24T10:00:00Z") });
+    }
+    await handleFirstPayment(monthly);
+    await handleFirstPayment(one);
+    await handleFirstPayment(monthly);
+    expect(state.subscriptions).toHaveLength(2);
+    expect(state.subscriptions[0]?.status).toBe("expired");
+    const active = state.subscriptions[1]!;
+    expect(active).toMatchObject({
+      status: "active", periodEnd: new Date("2027-02-24T10:00:00Z"), providerPeriodEnd: new Date("2027-01-18T10:01:00Z"),
+    });
+    const snapshot = await userAccessStates(new Date("2027-02-19"));
+    expect(snapshot.get("u1")?.mode).toBe("proxy");
+    await reconcileSubscriptions(new Date("2027-01-17"));
+    expect(active.periodEnd).toEqual(new Date("2027-02-24T10:00:00Z"));
+
+    const recurring = { ...payment, eventType: "subscription.recurring.payment.success", contractId: "next",
+      parentContractId: restart.invoiceId, timestamp: "2027-01-18T10:01:00Z" };
+    if (topupFirst) {
+      // Сверка успела раньше вебхука.
+      lava.mockMarkPaid(restart.invoiceId, new Date(recurring.timestamp));
+      await reconcileSubscriptions(new Date("2027-01-19"));
+      expect(active.periodEnd).toEqual(new Date("2027-03-24T10:00:00Z"));
+    }
+    await handleRenewalSuccess(recurring);
+    await handleRenewalSuccess(recurring);
+    expect(active.periodEnd).toEqual(new Date("2027-03-24T10:00:00Z"));
+    expect(active.providerPeriodEnd).toEqual(new Date("2027-02-18T10:01:00Z"));
+    await reconcileSubscriptions(new Date("2027-02-17"));
+    expect(active.periodEnd).toEqual(new Date("2027-03-24T10:00:00Z"));
+  });
+
+  it("восстанавливает старое пересечение только по подтверждённым платежам и только один раз", async () => {
+    const buyer = { email: "user@example.com" };
+    const payment = { eventType: "payment.success", buyer, currency: "RUB" };
+    const original = await checkout({ ...buyer, currency: "RUB" });
+    await handleFirstPayment({ ...payment, contractId: original.invoiceId, timestamp: "2099-11-24T10:00:00Z" });
+    await cancelUserSubscription("u1", buyer.email);
+    const topup = await checkout({ ...buyer, currency: "RUB", kind: "topup" });
+    await handleRenewalSuccess({ ...payment, contractId: topup.invoiceId, parentContractId: original.invoiceId, timestamp: "2099-12-18T10:00:00Z" });
+    const old = state.subscriptions[0]!;
+    expect(old.status).toBe("cancelled");
+    // Имитируем две записи, созданные до исправления.
+    const restart = await checkout({ ...buyer, currency: "RUB" });
+    const end = new Date("2100-01-18T10:01:00Z");
+    const active = { ...old, id: "new", status: "active" as const, cancelledAt: null, parentContractId: restart.invoiceId,
+      startedAt: new Date("2099-12-18T10:01:00Z"), periodEnd: end, providerPeriodEnd: null };
+    state.subscriptions.push(active);
+    expect(await repairProTopup("u1", "test", true)).toBeNull();
+    Object.assign(state.invoices.find((i) => i.id === restart.invoiceId)!, { status: "completed", subscriptionId: active.id });
+    const expected = new Date("2100-02-24T10:00:00Z");
+    const { runAdminAction } = await import("@/lib/admin-actions");
+    const admin = { id: "operator", email: "admin@example.com" };
+    const preview = await runAdminAction(admin, { action: "user.topup_preview", userId: "u1" });
+    expect(preview.topup).toMatchObject({ topups: [topup.invoiceId], invoice: restart.invoiceId });
+    const apply = { action: "user.topup_apply" as const, userId: "u1", revision: preview.topup!.revision };
+    const savedEnd = old.periodEnd;
+    old.periodEnd = new Date("2100-01-25T10:00:00Z");
+    await expect(runAdminAction(admin, apply)).rejects.toMatchObject({ status: 409, code: "stale_topup" });
+    expect(active.periodEnd).toEqual(end);
+    old.periodEnd = savedEnd;
+    expect((await runAdminAction(admin, apply)).message).toContain("Остаток перенесён");
+    expect(active).toMatchObject({ periodEnd: expected, providerPeriodEnd: end });
+    expect(old.status).toBe("expired");
+    expect((await runAdminAction(admin, apply)).message).toContain("Изменений нет");
+    expect(await repairProTopup("u1", "test", true)).toBeNull();
   });
 
   it("cancelUserSubscription и handleCancelled отправляют письмо админу с указанием плана", async () => {

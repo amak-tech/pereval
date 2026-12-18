@@ -103,7 +103,11 @@ export type AdminOverview = {
   audit: (typeof schema.auditLog.$inferSelect)[];
 };
 
-export const NODE_STALE_MS = 10 * 60_000;
+export function agentStale(n: { enabled: boolean; kind: NodeKind; lastSeenAt: Date | null }, now: Date) {
+  // Free Primary contacts CP only for cert-sync (1h + up to 10min jitter).
+  const minutes = n.kind === "free_primary" ? 75 : 10;
+  return n.enabled && (!n.lastSeenAt || now.getTime() - n.lastSeenAt.getTime() > minutes * 60_000);
+}
 
 export async function adminOverview(now: Date = new Date()): Promise<AdminOverview> {
   const dayAgo = new Date(now.getTime() - 86_400_000);
@@ -170,7 +174,7 @@ export async function adminOverview(now: Date = new Date()): Promise<AdminOvervi
       ip: n.ip,
       enabled: n.enabled,
       lastSeenAt: n.lastSeenAt,
-      stale: n.enabled && (!n.lastSeenAt || now.getTime() - n.lastSeenAt.getTime() > NODE_STALE_MS),
+      stale: agentStale(n, now),
     })),
     nodewatch,
     blockwatch,

@@ -5,6 +5,7 @@ import { manualDedicated } from "./dedicated-access";
 import { checkDomain, publishList } from "./domain-registry";
 import { z } from "zod";
 import * as admin from "@/lib/admin";
+import { repairProTopup } from "@/lib/billing";
 import { fmtDate } from "@/lib/mail-templates";
 
 /**
@@ -25,6 +26,8 @@ export const adminActionSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("dedicated.grant"), userId:id, days:z.number().int().min(1).max(3660), location:z.string().max(64), provision:z.boolean() }),
   z.object({ action: z.literal("dedicated.revoke"), userId:id }),
   z.object({ action: z.literal("user.grant"), userId: id, days: z.coerce.number().int().min(1).max(3660) }),
+  z.object({ action: z.literal("user.topup_preview"), userId: id }),
+  z.object({ action: z.literal("user.topup_apply"), userId: id, revision: z.string().regex(/^[a-f0-9]{64}$/) }),
   z.object({ action: z.literal("user.revoke"), userId: id }),
   z.object({ action: z.literal("user.login_link"), userId: id }),
   z.object({ action: z.literal("user.rotate_token"), userId: id }),
@@ -50,6 +53,7 @@ export type AdminActionResult = {
   message: string;
   reveal?: { label: string; value: string };
   profile?: { doh: string; dot: string; mobileconfig: string };
+  topup?: { revision: string; topups: string[]; invoice: string; currentEnd: string; paidUntil: string; correctedEnd: string };
 };
 
 export async function runAdminAction(who: admin.Admin, input: AdminAction): Promise<AdminActionResult> {
@@ -90,6 +94,21 @@ export async function runAdminAction(who: admin.Admin, input: AdminAction): Prom
     case "user.grant": {
       const r = await admin.grantAccess(who, input.userId, input.days);
       return { message: `Доступ для ${r.email} активен до ${fmtDate(r.periodEnd)}.`, reveal: { label: "Персональный токен", value: r.token } };
+    }
+    case "user.topup_preview":
+    case "user.topup_apply": {
+      const report = input.action === "user.topup_apply"
+        ? await repairProTopup(input.userId, who.email, true, { revision: input.revision, adminId: who.id })
+        : await repairProTopup(input.userId, who.email);
+      if (!report) return { message: "Подходящего переноса Pro не найдено. Изменений нет." };
+      if (report.applied) return { message: `Остаток перенесён. График списаний сохранён. Доступ Pro до ${fmtDate(report.correctedEnd)}` };
+      return {
+        message: "Найден оплаченный остаток Pro.",
+        topup: {
+          revision: report.revision, topups: report.topups, invoice: report.invoice,
+          currentEnd: fmtDate(report.providerPeriodEnd), paidUntil: fmtDate(report.paidUntil), correctedEnd: fmtDate(report.correctedEnd),
+        },
+      };
     }
     case "user.revoke": {
       const r = await admin.revokeAccess(who, input.userId);
@@ -142,7 +161,7 @@ export async function runAdminAction(who: admin.Admin, input: AdminAction): Prom
       const r = await admin.runBlockWatchCheck(who);
       const issues = r.blocked + r.degraded + r.skewed + r.down;
       return {
-        message: `Проверено нод: ${r.checked}. Проблем: ${issues} (blocked: ${r.blocked}, degraded: ${r.degraded}, skewed: ${r.skewed}, down: ${r.down})${r.alerted.length ? `; алерты: ${r.alerted.join(", ")}` : ""}.`,
+        message: `Проверено серверов — ${r.checked}. Сбои — ${issues}, без данных — ${r.unknown}. Возможных блокировок — ${r.blocked}.`,
       };
     }
     case "settings.node_max_clients": {

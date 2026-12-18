@@ -129,7 +129,9 @@ export function AccountDashboard() {
           <h2 id="sub-h" className="m-0 text-lg font-semibold">
             Подписка
           </h2>
-          <Badge tone={label.tone}>{label.text}</Badge>
+          {proxyOn && st.status === "cancelled" ? (
+            <Badge tone="ok">Активна без автопродления</Badge>
+          ) : <Badge tone={label.tone}>{label.text}</Badge>}
         </div>
         <dl className="mt-4 grid gap-x-8 gap-y-2 text-sm sm:grid-cols-2">
           <div className="flex justify-between gap-3 border-b border-line py-1.5 sm:border-0">
@@ -138,7 +140,7 @@ export function AccountDashboard() {
           </div>
           <div className="flex justify-between gap-3 border-b border-line py-1.5 sm:border-0">
             <dt className="text-mute">Следующее списание</dt>
-            <dd className="m-0 font-semibold">{st.status === "active" ? fmt(st.periodEnd) : "—"}</dd>
+            <dd className="m-0 font-semibold">{fmt(st.nextChargeAt)}</dd>
           </div>
           <div className="flex justify-between gap-3 py-1.5">
             <dt className="text-mute">Валюта</dt>
@@ -166,26 +168,26 @@ export function AccountDashboard() {
                 run("cancel", () => api("/api/account/subscription/cancel", { method: "POST" }))
               }
             >
-              Отменить подписку
+              Отключить автопродление
             </button>
           ) : null}
           {st.canRenew ? (
             <>
               <button type="button" className="btn-primary" disabled={renewPhase !== null} onClick={() => renew("RUB")}>
-                Оплатить в рублях
+                {proxyOn ? "С автопродлением (RUB)" : "Оплатить в рублях"}
               </button>
               <button type="button" className="btn-secondary" disabled={renewPhase !== null} onClick={() => renew("USD")}>
-                Оплатить в долларах
+                {proxyOn ? "С автопродлением (USD)" : "Оплатить в долларах"}
               </button>
             </>
           ) : null}
           {data.canTopup ? (
             <>
               <button type="button" className="btn-secondary" disabled={renewPhase !== null} onClick={() => renew("RUB", "topup")}>
-                Продлить на 1 месяц заранее{data.prices.proTopup.RUB ? ` · ${data.prices.proTopup.RUB} ₽` : " (RUB)"}
+                Разово на месяц{data.prices.proTopup.RUB ? ` · ${data.prices.proTopup.RUB} ₽` : " (RUB)"}
               </button>
               <button type="button" className="btn-secondary" disabled={renewPhase !== null} onClick={() => renew("USD", "topup")}>
-                Продлить заранее (USD){data.prices.proTopup.USD ? ` · $${data.prices.proTopup.USD}` : ""}
+                Разово на месяц (USD){data.prices.proTopup.USD ? ` · $${data.prices.proTopup.USD}` : ""}
               </button>
             </>
           ) : null}
@@ -198,7 +200,8 @@ export function AccountDashboard() {
         </div>
         {data.canTopup ? (
           <p className="mt-3 text-xs text-mute">
-            Разовое продление добавит +1 месяц к текущему сроку ({fmt(st.periodEnd)}) без потери оплаченных дней.
+            Разовый платёж добавит месяц без автопродления. При оформлении подписки первый платёж спишется сразу, затем — каждый месяц.
+            {proxyOn ? " В обоих случаях оплаченный срок сохранится." : null}
           </p>
         ) : null}
         {data.extraIpSubscriptions.length > 0 || data.canBuyExtraIp ? (

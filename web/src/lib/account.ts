@@ -19,6 +19,7 @@ export type AccountSummary = {
     status: string | null;
     accessUntil: string | null;
     periodEnd: string | null;
+    nextChargeAt: string | null;
     currency: string | null;
     cancelledAt: string | null;
     canCancel: boolean;
@@ -93,6 +94,7 @@ export async function accountSummary(userId: string, email: string, detectedIp: 
       status: sub?.status ?? null,
       accessUntil: until?.toISOString() ?? null,
       periodEnd: sub?.periodEnd?.toISOString() ?? null,
+      nextChargeAt: sub?.status === "active" && sub.parentContractId ? (sub.providerPeriodEnd ?? sub.periodEnd)?.toISOString() ?? null : null,
       currency: sub?.currency ?? null,
       cancelledAt: sub?.cancelledAt?.toISOString() ?? null,
       canCancel: sub?.status === "active" || sub?.status === "past_due",

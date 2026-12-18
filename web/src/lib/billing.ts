@@ -1,5 +1,5 @@
 import { familyPayment } from "./family-billing";
-import { and, desc, eq, gt, inArray, lt } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, lt, or } from "drizzle-orm";
 import { db, schema } from "@/lib/db/client";
 import { env, isMock } from "@/lib/env";
 import { HttpError } from "@/lib/http";
@@ -16,7 +16,7 @@ import {
   pastDueMail,
   renewedMail,
 } from "@/lib/mail-templates";
-import { accessUntil, firstPeriodEnd, renewedPeriodEnd, shouldExpire } from "@/lib/subscription";
+import { accessUntil, advancePrepaidEnd, firstPeriodEnd, renewedPeriodEnd, shouldExpire } from "@/lib/subscription";
 import { bumpPolicyVersion } from "@/lib/policy";
 import { bumpAclVersion } from "@/lib/acl";
 import { generateAccessToken, sha256Hex } from "@/lib/crypto";
@@ -333,6 +333,71 @@ async function adminPayment(d: lava.WebhookFlat, ok: boolean, title: string, bef
   await enqueueAdminMail(t.subject, t.text, t.html, d.buyer.email);
 }
 
+type BillingTx = Parameters<Parameters<ReturnType<typeof db>["transaction"]>[0]>[0];
+
+// Вебхук, проверка со страницы оплаты и другой платёж одного клиента могут прийти одновременно.
+async function lockPro(tx: BillingTx, userId: string) {
+  await tx.select({ id: schema.users.id }).from(schema.users).where(eq(schema.users.id, userId)).for("no key update");
+  const rows = await tx.select().from(schema.subscriptions)
+    .where(and(eq(schema.subscriptions.userId, userId), eq(schema.subscriptions.plan, "pro"))).for("update");
+  return rows.sort((a, b) => SUB_RANK[b.status] - SUB_RANK[a.status] ||
+    (b.periodEnd?.getTime() ?? 0) - (a.periodEnd?.getTime() ?? 0));
+}
+
+async function alreadyProcessed(tx: BillingTx, id: string) {
+  const [invoice] = await tx.select({ status: schema.invoices.status }).from(schema.invoices).where(eq(schema.invoices.id, id)).limit(1);
+  return invoice && ["completed", "duplicate", "refunded"].includes(invoice.status);
+}
+
+/** Точечная сверка старых покупок до первого автоматического списания по новому контракту. */
+export async function repairProTopup(userId: string, admin: string, apply = false, confirmation?: { revision: string; adminId: string | null }) {
+  const result = await db().transaction(async (tx) => {
+    const rows = await lockPro(tx, userId);
+    const live = rows.filter((s) => s.status === "active" || s.status === "past_due");
+    const active = live[0];
+    if (live.length !== 1 || !active?.startedAt || !active.periodEnd || active.providerPeriodEnd ||
+        active.provider !== "lava" || !active.parentContractId || active.periodicity !== "MONTHLY") return null;
+    const { startedAt, periodEnd } = active;
+    const previous = rows.filter((s) => s.status === "cancelled" && s.periodEnd && s.periodEnd > startedAt);
+    const old = previous[0];
+    if (previous.length !== 1 || !old?.periodEnd || !old.startedAt || old.startedAt >= startedAt) return null;
+    // Пропускаем неоднозначные случаи, в том числе возможную ручную компенсацию.
+    if (Math.abs(periodEnd.getTime() - firstPeriodEnd(startedAt, "MONTHLY").getTime()) > 60_000) return null;
+    const paid = await tx.select().from(schema.invoices).where(and(
+      eq(schema.invoices.userId, userId), inArray(schema.invoices.subscriptionId, [old.id, active.id]),
+      eq(schema.invoices.status, "completed"),
+    ));
+    const current = paid.filter((i) => i.subscriptionId === active.id);
+    const topups = paid.filter((i) => i.subscriptionId === old.id && i.kind === "topup");
+    if (!topups.length || current.length !== 1 || current[0]?.kind !== "first" || current[0].id !== active.parentContractId) return null;
+    const end = renewedPeriodEnd(old.periodEnd, startedAt, active.periodicity);
+    if (end <= periodEnd || end <= new Date()) return null;
+    const report = {
+      previous: old.id, active: active.id, topups: topups.map((i) => i.id).sort(),
+      invoice: current[0].id, paidUntil: old.periodEnd, providerPeriodEnd: periodEnd, correctedEnd: end,
+    };
+    const revision = sha256Hex(JSON.stringify([userId, active.status, report]));
+    if (confirmation && confirmation.revision !== revision) {
+      throw new HttpError(409, "Данные подписки изменились. Проверьте платежи заново.", "stale_topup");
+    }
+    if (apply) {
+      await tx.update(schema.subscriptions).set({ periodEnd: end, providerPeriodEnd: periodEnd, updatedAt: new Date() })
+        .where(eq(schema.subscriptions.id, active.id));
+      await tx.update(schema.subscriptions).set({ status: "expired", updatedAt: new Date() }).where(eq(schema.subscriptions.id, old.id));
+      await tx.insert(schema.auditLog).values({
+        userId: confirmation?.adminId ?? null, action: "admin.repair_pro_topup",
+        details: { admin, targetUserId: userId, applied: true, ...report },
+      });
+    }
+    return { ...report, applied: apply, revision };
+  });
+  if (result?.applied) {
+    await bumpPolicyVersion("pro.topup.repair");
+    await bumpAclVersion("pro.topup.repair");
+  }
+  return result;
+}
+
 /** Первая оплата (pro, extra_ip или разовое продление topup). */
 export async function handleFirstPayment(d: lava.WebhookFlat): Promise<void> {
   const e = env();
@@ -365,34 +430,39 @@ export async function handleFirstPayment(d: lava.WebhookFlat): Promise<void> {
   }
 
   if (isTopup) {
-    let targetSub = invoice?.subscriptionId
-      ? (await db().select().from(schema.subscriptions).where(eq(schema.subscriptions.id, invoice.subscriptionId)).limit(1))[0] ?? null
-      : null;
-    if (!targetSub) {
-      const proSubs = await db()
-        .select()
-        .from(schema.subscriptions)
-        .where(and(eq(schema.subscriptions.userId, user.id), eq(schema.subscriptions.plan, "pro")));
-      targetSub = proSubs.sort((a, b) => SUB_RANK[b.status] - SUB_RANK[a.status] || b.updatedAt.getTime() - a.updatedAt.getTime())[0] ?? null;
-    }
-    if (!targetSub) {
-      await upsertInvoice(d, user.id, null, "topup", "completed");
+    const result = await db().transaction(async (tx) => {
+      const subs = await lockPro(tx, user.id);
+      if (await alreadyProcessed(tx, d.contractId)) return;
+      // После повторной покупки счёт может ещё ссылаться на старый контракт.
+      const target = subs.find((s) => ["active", "past_due", "cancelled"].includes(s.status))
+        ?? subs.find((s) => s.id === invoice.subscriptionId && s.status === "expired" && s.periodEnd && s.periodEnd <= new Date());
+      if (!target) {
+        await upsertInvoice(d, user.id, null, "topup", "completed", tx);
+        return null;
+      }
+      const before = target.status;
+      const newPeriodEnd = renewedPeriodEnd(target.periodEnd, paidAt, "MONTHLY");
+      // Разовый платёж не меняет график списаний и не включает автопродление.
+      const newStatus = before === "expired" ? "cancelled" : before === "past_due" ? "active" : before;
+      await tx.update(schema.subscriptions).set({
+        status: newStatus, periodEnd: newPeriodEnd,
+        providerPeriodEnd: target.providerPeriodEnd ?? target.periodEnd,
+        lastEventAt: paidAt, updatedAt: new Date(),
+      }).where(eq(schema.subscriptions.id, target.id));
+      await upsertInvoice(d, user.id, target.id, "topup", "completed", tx);
+      return { before, newStatus, newPeriodEnd, id: target.id };
+    });
+    if (result === undefined) return;
+    if (!result) {
       await adminPayment(d, false, "Разовое продление Pro (ONE_TIME): подписка не найдена", null, null);
       return;
     }
-    const before = targetSub.status;
-    const newPeriodEnd = renewedPeriodEnd(targetSub.periodEnd, paidAt, "MONTHLY");
-    const newStatus: SubscriptionStatus = targetSub.status === "past_due" ? "active" : targetSub.status;
-    await db()
-      .update(schema.subscriptions)
-      .set({ status: newStatus, periodEnd: newPeriodEnd, lastEventAt: paidAt, updatedAt: new Date() })
-      .where(eq(schema.subscriptions.id, targetSub.id));
-    await upsertInvoice(d, user.id, targetSub.id, "topup", "completed");
+    const { before, newStatus, newPeriodEnd } = result;
     await bumpPolicyVersion("topup.success");
     await bumpAclVersion("topup.success");
     const tpl = renewedMail(accessUntil(newStatus, newPeriodEnd, e.GRACE_DAYS));
     await enqueueMail({ to: user.email, subject: tpl.subject, text: tpl.text, html: tpl.html });
-    await adminPayment(d, true, "Разовое продление Pro (ONE_TIME)", before, newStatus, `Продлена подписка ${targetSub.id} до ${newPeriodEnd.toISOString()}`);
+    await adminPayment(d, true, "Разовое продление Pro (ONE_TIME)", before, newStatus, `Продлена подписка ${result.id} до ${newPeriodEnd.toISOString()}`);
     return;
   }
 
@@ -471,29 +541,12 @@ export async function handleFirstPayment(d: lava.WebhookFlat): Promise<void> {
     return;
   }
 
-  const existing = await db()
-    .select()
-    .from(schema.subscriptions)
-    .where(and(eq(schema.subscriptions.userId, user.id), eq(schema.subscriptions.plan, "pro"), inArray(schema.subscriptions.status, ["active", "past_due"])))
-    .limit(1);
-  if (existing[0] && existing[0].parentContractId !== d.contractId) {
-    // двойная покупка: отменяем новый контракт, деньги возвращает админ вручную
-    try {
-      await lava.cancelSubscription(d.contractId, email);
-    } catch (err) {
-      console.warn(`[billing] не удалось отменить дублирующий контракт ${d.contractId}: ${(err as Error)?.message}`);
-    }
-    await upsertInvoice(d, user.id, null, "first", "duplicate");
-    await adminPayment(d, true, "Двойная покупка — вернуть деньги вручную", existing[0].status, existing[0].status, `Новый контракт ${d.contractId} отменён автоматически.`);
-    return;
-  }
-
-  let periodEnd = firstPeriodEnd(paidAt, "MONTHLY");
+  let providerEnd = firstPeriodEnd(paidAt, "MONTHLY");
   let periodicity = "MONTHLY";
   try {
     const details = await lava.getInvoice(d.contractId);
     const exp = details.subscriptionDetails?.expiredAt ? new Date(details.subscriptionDetails.expiredAt) : null;
-    if (exp && !Number.isNaN(exp.getTime()) && exp.getTime() > paidAt.getTime()) periodEnd = exp;
+    if (exp && !Number.isNaN(exp.getTime()) && exp.getTime() > paidAt.getTime()) providerEnd = exp;
   } catch (err) {
     console.warn(`[billing] GET /api/v1/invoices/${d.contractId} не удался, используем +1 месяц: ${(err as Error)?.message}`);
   }
@@ -501,34 +554,50 @@ export async function handleFirstPayment(d: lava.WebhookFlat): Promise<void> {
     periodicity = String((invoice.raw as Record<string, unknown>)["periodicity"] ?? "MONTHLY");
   }
 
-  const before = existing[0]?.status ?? null;
-  let sub = await findSubscriptionByParent(d.contractId);
-  if (!sub) {
-    const [created] = await db()
-      .insert(schema.subscriptions)
-      .values({
-        userId: user.id,
-        plan: "pro",
-        parentContractId: d.contractId,
-        offerId: e.LAVA_OFFER_ID_PRO || null,
-        currency: d.currency ?? invoice?.currency ?? null,
-        periodicity,
-        status: "active",
-        startedAt: paidAt,
-        periodEnd,
-        lastEventAt: paidAt,
-        updatedAt: new Date(),
-      })
-      .returning();
-    sub = created!;
-  } else {
-    await db()
-      .update(schema.subscriptions)
-      .set({ status: "active", startedAt: sub.startedAt ?? paidAt, periodEnd, lastEventAt: paidAt, cancelledAt: null, updatedAt: new Date() })
-      .where(eq(schema.subscriptions.id, sub.id));
-    sub = { ...sub, status: "active", periodEnd };
+  const result = await db().transaction(async (tx) => {
+    const subs = await lockPro(tx, user.id);
+    if (await alreadyProcessed(tx, d.contractId)) return;
+    const existing = subs.find((s) => s.status === "active" || s.status === "past_due");
+    if (existing && existing.parentContractId !== d.contractId) {
+      await upsertInvoice(d, user.id, null, "first", "duplicate", tx);
+      return { duplicate: existing };
+    }
+    const same = subs.find((s) => s.parentContractId === d.contractId);
+    if (same) {
+      await upsertInvoice(d, user.id, same.id, "first", "completed", tx);
+      return;
+    }
+    // Старый periodEnd уже включает все оплаченные topup. Переносим остаток один раз.
+    const previous = subs.filter((s) => s.status === "cancelled" && s.periodEnd && s.periodEnd > paidAt);
+    const carry = previous[0]?.periodEnd;
+    const end = carry ? new Date(Math.max(providerEnd.getTime(), renewedPeriodEnd(carry, paidAt, periodicity).getTime())) : providerEnd;
+    const [created] = await tx.insert(schema.subscriptions).values({
+      userId: user.id, plan: "pro", parentContractId: d.contractId,
+      offerId: e.LAVA_OFFER_ID_PRO || null, currency: d.currency ?? invoice?.currency ?? null,
+      periodicity, status: "active", startedAt: paidAt, periodEnd: end,
+      providerPeriodEnd: carry ? providerEnd : null, lastEventAt: paidAt, updatedAt: new Date(),
+    }).returning();
+    if (previous.length) {
+      // Не отправлять напоминания и письмо об истечении по перенесённым периодам.
+      await tx.update(schema.subscriptions).set({ status: "expired", updatedAt: new Date() })
+        .where(inArray(schema.subscriptions.id, previous.map((s) => s.id)));
+    }
+    await upsertInvoice(d, user.id, created!.id, "first", "completed", tx);
+    return { end };
+  });
+  if (!result) return;
+  if (result.duplicate) {
+    // двойная покупка: отменяем новый контракт, деньги возвращает админ вручную
+    try {
+      await lava.cancelSubscription(d.contractId, email);
+    } catch (err) {
+      console.warn(`[billing] не удалось отменить дублирующий контракт ${d.contractId}: ${(err as Error)?.message}`);
+    }
+    await adminPayment(d, true, "Двойная покупка — вернуть деньги вручную", result.duplicate.status, result.duplicate.status, `Новый контракт ${d.contractId} отменён автоматически.`);
+    return;
   }
-  await upsertInvoice(d, user.id, sub.id, "first", "completed");
+
+  const periodEnd = result.end;
   await ensureAccessToken(user.id);
   await bumpPolicyVersion("payment.success");
   await bumpAclVersion("payment.success");
@@ -537,14 +606,15 @@ export async function handleFirstPayment(d: lava.WebhookFlat): Promise<void> {
   const link = await createLoginLink(user.email, 72 * 3600);
   const tpl = onboardingMail(link, until);
   await enqueueMail({ to: user.email, subject: tpl.subject, text: tpl.text, html: tpl.html });
-  await adminPayment(d, true, "Оплата Pro (первая)", before, "active");
+  await adminPayment(d, true, "Оплата Pro (первая)", null, "active");
 }
 
 export async function handleRenewalSuccess(d: lava.WebhookFlat): Promise<void> {
   const e = env();
   const paidAt = eventTime(d);
   const parent = d.parentContractId ?? d.contractId;
-  const [seen] = await db().select({ status: schema.invoices.status }).from(schema.invoices).where(eq(schema.invoices.id, d.contractId)).limit(1);
+  const [seen] = await db().select({ status: schema.invoices.status, kind: schema.invoices.kind }).from(schema.invoices).where(eq(schema.invoices.id, d.contractId)).limit(1);
+  if (seen?.kind === "topup" || seen?.kind === "extra_ip_topup") return handleFirstPayment(d);
   if (seen?.status === "completed" && d.contractId !== parent) {
     return; // это продление уже учтено
   }
@@ -555,13 +625,23 @@ export async function handleRenewalSuccess(d: lava.WebhookFlat): Promise<void> {
     return;
   }
   if(sub.plan==="dedicated_family")return familyPayment(d,parent);
-  const periodEnd = renewedPeriodEnd(sub.periodEnd, paidAt, sub.periodicity);
-  const before = sub.status;
-  await db()
-    .update(schema.subscriptions)
-    .set({ status: "active", periodEnd, lastEventAt: paidAt, updatedAt: new Date() })
-    .where(eq(schema.subscriptions.id, sub.id));
-  await upsertInvoice(d, sub.userId, sub.id, "renewal", "completed");
+  const renewal = await db().transaction(async (tx) => {
+    const [current] = await tx.select().from(schema.subscriptions).where(eq(schema.subscriptions.id, sub.id)).for("update");
+    if (!current || (d.contractId !== parent && await alreadyProcessed(tx, d.contractId))) return;
+    const { providerPeriodEnd, periodicity } = current;
+    // Сверка могла уже увидеть новый период до доставки вебхука.
+    const aligned = providerPeriodEnd && firstPeriodEnd(paidAt, periodicity).getTime() <= providerPeriodEnd.getTime() + 60_000;
+    const end = aligned && current.periodEnd ? current.periodEnd : renewedPeriodEnd(current.periodEnd, paidAt, periodicity);
+    const next = providerPeriodEnd && !aligned ? renewedPeriodEnd(providerPeriodEnd, paidAt, periodicity) : providerPeriodEnd;
+    const before = current.status;
+    await tx.update(schema.subscriptions)
+      .set({ status: "active", periodEnd: end, providerPeriodEnd: next, lastEventAt: paidAt, updatedAt: new Date() })
+      .where(eq(schema.subscriptions.id, sub.id));
+    await upsertInvoice(d, sub.userId, sub.id, "renewal", "completed", tx);
+    return { before, periodEnd: end };
+  });
+  if (!renewal) return;
+  const { before, periodEnd } = renewal;
   await bumpPolicyVersion("renewal.success");
   await bumpAclVersion("renewal.success");
   const [user] = await db().select().from(schema.users).where(eq(schema.users.id, sub.userId)).limit(1);
@@ -684,8 +764,8 @@ export async function handleRefundOrChargeback(ev: lava.WebhookEnvelope): Promis
   await enqueueAdminMail(t.subject, t.text, t.html, email || undefined);
 }
 
-async function upsertInvoice(d: lava.WebhookFlat, userId: string, subscriptionId: string | null, kind: InvoiceKind, status: string) {
-  await db()
+async function upsertInvoice(d: lava.WebhookFlat, userId: string, subscriptionId: string | null, kind: InvoiceKind, status: string, store: Pick<ReturnType<typeof db>, "insert"> = db()) {
+  await store
     .insert(schema.invoices)
     .values({
       id: d.contractId,
@@ -727,7 +807,7 @@ export async function ensureAccessToken(userId: string): Promise<string> {
 
 const onDemandChecks = new Map<string, number>();
 
-export async function invoiceStatusByRef(ref: string): Promise<{ status: string; paid: boolean; dedicated:boolean; invoiceId: string | null }> {
+export async function invoiceStatusByRef(ref: string): Promise<{ status: string; paid: boolean; dedicated:boolean; proTopup: boolean; invoiceId: string | null }> {
   const [inv] = await db().select().from(schema.invoices).where(eq(schema.invoices.ref, ref)).limit(1);
   if (!inv) throw new HttpError(404, "Инвойс не найден.", "not_found");
   let status = inv.status;
@@ -764,7 +844,7 @@ export async function invoiceStatusByRef(ref: string): Promise<{ status: string;
       }
     }
   }
-  return { status, dedicated:inv.kind==="dedicated_family", paid: paidStatuses.has(status), invoiceId: inv.id };
+  return { status, dedicated:inv.kind==="dedicated_family", proTopup: inv.kind === "topup", paid: paidStatuses.has(status), invoiceId: inv.id };
 }
 
 // ---------------------------------------------------------------- действия пользователя
@@ -814,22 +894,35 @@ export async function reconcileSubscriptions(now: Date = new Date()): Promise<{ 
   let expired = 0;
   let aligned = 0;
   let reminded = 0;
+  let changed = false;
   const soon = new Date(now.getTime() + 2 * 86_400_000);
   const candidates = await db()
     .select()
     .from(schema.subscriptions)
-    .where(and(inArray(schema.subscriptions.status, ["active", "past_due", "cancelled"]), lt(schema.subscriptions.periodEnd, soon)));
+    .where(and(inArray(schema.subscriptions.status, ["active", "past_due", "cancelled"]), or(
+      lt(schema.subscriptions.periodEnd, soon),
+      and(inArray(schema.subscriptions.status, ["active", "past_due"]), lt(schema.subscriptions.providerPeriodEnd, soon)),
+    )));
   for (const sub of candidates) {
     if(sub.plan==="dedicated_family")continue;
     let status: SubscriptionStatus = sub.status;
     let periodEnd = sub.periodEnd;
+    let providerPeriodEnd = sub.providerPeriodEnd;
     if (sub.parentContractId && (status === "active" || status === "past_due")) {
       try {
         const details = await lava.getInvoice(sub.parentContractId);
         const exp = details.subscriptionDetails?.expiredAt ? new Date(details.subscriptionDetails.expiredAt) : null;
-        if (exp && !Number.isNaN(exp.getTime()) && (!periodEnd || Math.abs(exp.getTime() - periodEnd.getTime()) > 60_000)) {
-          periodEnd = exp;
-          aligned++;
+        if (exp && !Number.isNaN(exp.getTime())) {
+          if (providerPeriodEnd && periodEnd) {
+            // Отдельный срок доступа: lava.top знает только о регулярных списаниях.
+            // Не отнимаем предоплату при запаздывании данных или отмене.
+            if (exp.getTime() > providerPeriodEnd.getTime() + 60_000) {
+              periodEnd = advancePrepaidEnd(periodEnd, providerPeriodEnd, exp, sub.periodicity);
+              providerPeriodEnd = exp;
+            }
+          } else if (!periodEnd || Math.abs(exp.getTime() - periodEnd.getTime()) > 60_000) {
+            periodEnd = exp;
+          }
         }
         if (details.subscriptionStatus === "CANCELLED") status = "cancelled";
         else if (details.subscriptionStatus === "ACTIVE" && status === "past_due") status = "active";
@@ -837,8 +930,18 @@ export async function reconcileSubscriptions(now: Date = new Date()): Promise<{ 
         console.warn(`[reconcile] ${sub.parentContractId}: ${(err as Error)?.message ?? err}`);
       }
     }
-    if (shouldExpire(status, periodEnd, e.GRACE_DAYS, now)) {
-      status = "expired";
+    if (shouldExpire(status, periodEnd, e.GRACE_DAYS, now)) status = "expired";
+    const moved = periodEnd?.getTime() !== sub.periodEnd?.getTime() || providerPeriodEnd?.getTime() !== sub.providerPeriodEnd?.getTime();
+    if (status === sub.status && !moved) continue;
+    // Пока запрашивали lava.top, вебхук мог изменить срок или перенести его на новый контракт.
+    const [saved] = await db().update(schema.subscriptions).set({ status, periodEnd, providerPeriodEnd, updatedAt: now })
+      .where(and(eq(schema.subscriptions.id, sub.id), eq(schema.subscriptions.status, sub.status),
+        sub.periodEnd ? eq(schema.subscriptions.periodEnd, sub.periodEnd) : undefined))
+      .returning({ id: schema.subscriptions.id });
+    if (!saved) continue;
+    changed = true;
+    if (moved) aligned++;
+    if (status === "expired") {
       expired++;
       const [user] = await db().select().from(schema.users).where(eq(schema.users.id, sub.userId)).limit(1);
       if (user) {
@@ -846,11 +949,8 @@ export async function reconcileSubscriptions(now: Date = new Date()): Promise<{ 
         await enqueueMail({ to: user.email, subject: tpl.subject, text: tpl.text, html: tpl.html });
       }
     }
-    if (status !== sub.status || periodEnd?.getTime() !== sub.periodEnd?.getTime()) {
-      await db().update(schema.subscriptions).set({ status, periodEnd, updatedAt: now }).where(eq(schema.subscriptions.id, sub.id));
-    }
   }
-  if (expired || aligned) {
+  if (changed) {
     await bumpPolicyVersion("reconcile");
     await bumpAclVersion("reconcile");
   }

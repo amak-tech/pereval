@@ -22,7 +22,9 @@ export default async function AdminOverviewPage() {
   const {provider,servers}=await familyOverview();
   const issues=servers.filter(s=>s.operation==="needs_attention").length;
   if(issues||provider&&(provider.level!=="ok"||provider.orphans.length||now.getTime()-provider.at>1800000))problems.push({text:"Dedicated · задач на проверку "+issues+" · NetGrid "+(provider?.level??"нет данных"),href:"/admin/dedicated"});
-  if (staleNodes.length) problems.push({ text: `Ноды без связи >10 мин: ${staleNodes.map((n) => n.name).join(", ")}`, href: "/admin/infra" });
+  if (staleNodes.length) problems.push({ text: `Нет контакта с агентом в ожидаемый срок: ${staleNodes.map((n) => n.name).join(", ")}`, href: "/admin/infra" });
+  const offline = o.nodewatch?.health?.filter((n) => !n.reachable) ?? [];
+  if (offline.length) problems.push({ text: "Не отвечают по TCP/443 с управляющего сервера: " + offline.map((n) => n.ip).join(", "), href: "/admin/infra" });
   if (blockedNodes.length)
     problems.push({
       text: `Возможная блокировка / недоступность нод из РФ: ${blockedNodes.map((n) => `${n.name} (${n.ip}: ${n.status})`).join(", ")}`,

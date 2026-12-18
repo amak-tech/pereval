@@ -97,6 +97,8 @@ export const subscriptions = pgTable(
     startedAt: ts("started_at"),
     // Чистый конец оплаченного периода; grace добавляется только при past_due (см. lib/subscription.ts)
     periodEnd: ts("period_end"),
+    // Конец периода у lava.top, если срок доступа Pro включает доплату или перенос остатка.
+    providerPeriodEnd: ts("provider_period_end"),
     cancelledAt: ts("cancelled_at"),
     lastEventAt: ts("last_event_at"),
     createdAt: ts("created_at").notNull().defaultNow(),

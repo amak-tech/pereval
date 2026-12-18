@@ -6,7 +6,7 @@ import { requireAdminPage } from "@/lib/admin-auth";
 import { userDetail } from "@/lib/admin";
 import { catalog } from "@/lib/catalog";
 import { Card, Stat, Table, Mono, SubStatus, ModeBadge, JsonDetails, fmtD, fmtDt, fmtN, ago } from "@/components/admin/ui";
-import { ActionButton, GrantForm, DedicatedGrant } from "@/components/admin/actions";
+import { ActionButton, GrantForm, DedicatedGrant, ProTopupRepair } from "@/components/admin/actions";
 import { DedicatedSettings } from "@/components/admin/DedicatedSettings";
 import { Badge } from "@/components/Section";
 
@@ -56,6 +56,7 @@ export default async function AdminUserPage({ params }: { params: Promise<{ id: 
         </div>
         <div className="mt-4">
           <GrantForm userId={id} />
+          <ProTopupRepair key={id} userId={id} email={d.user.email} />
         </div>
       </Card>
 

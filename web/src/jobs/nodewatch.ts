@@ -1,3 +1,4 @@
+import { nodeInventory, probeTcpDirect, type Tier } from "./node-targets";
 import { eq } from "drizzle-orm";
 import { catalog, type PoolInfo, type WorkerInfo } from "@/lib/catalog";
 import { db, schema } from "@/lib/db/client";
@@ -28,6 +29,8 @@ export type NodeWatchReport = {
   checkedAt: string;
   defaultMaxClients: number;
   nodes: NodeLoadEntry[];
+  // Absent in snapshots written before the common TCP check was introduced.
+  health?: { tier: Tier; ip: string; reachable: boolean; latencyMs: number | null }[];
 };
 
 function posInt(val: unknown): number | null {
@@ -189,7 +192,8 @@ export function collectMonitoredTargets(defaultMaxClients: number, disabledIps: 
     for (const w of freeWorkers) {
       addWorker(w, "free", catalog.free.pools, catalog.free.max_clients);
     }
-  } else if (catalog.free.dns_ip) {
+  }
+  if (catalog.free.dns_ip) {
     addWorker(
       { ip: catalog.free.dns_ip, name: "free-primary", weight: 1, pools: ["default"] },
       "free",
@@ -240,17 +244,18 @@ export async function checkNodesLoad(
   const cooldownMinutes = env().NODE_ALERT_COOLDOWN_MINUTES;
 
   const dbNodes = await db().select().from(schema.nodes);
-  const disabledIps = new Set<string>();
-  const dbNodesByIp = new Map<string, (typeof dbNodes)[number]>();
-  for (const n of dbNodes) {
-    if (n.ip) {
-      dbNodesByIp.set(n.ip, n);
-      if (!n.enabled) disabledIps.add(n.ip);
-    }
-  }
-
-  const targets = collectMonitoredTargets(defaultMaxClients, disabledIps);
-  const statsList = await Promise.all(targets.map((t) => fetchNodeStats(t.ip, fetcher)));
+  const inventory = nodeInventory(dbNodes);
+  const active = inventory.filter((row) => row.monitor);
+  const enabled = new Map(active.map((row) => [row.target.tier + ":" + row.target.ip, row]));
+  const targets = collectMonitoredTargets(defaultMaxClients).filter((t) => enabled.has(t.tier + ":" + t.ip));
+  const [health, statsList] = await Promise.all([
+    Promise.all(active.map(async ({ target: { tier, ip } }) => {
+      const start = performance.now();
+      const reachable = await probeTcpDirect(ip);
+      return { tier, ip, reachable, latencyMs: reachable ? Math.round(performance.now() - start) : null };
+    })),
+    Promise.all(targets.map((t) => fetchNodeStats(t.ip, fetcher))),
+  ]);
 
   const entries: NodeLoadEntry[] = [];
   const alerted: string[] = [];
@@ -310,7 +315,7 @@ export async function checkNodesLoad(
     };
     entries.push(entry);
 
-    const dbNode = dbNodesByIp.get(target.ip);
+    const dbNode = enabled.get(target.tier + ":" + target.ip)?.registrations.find((n) => n.enabled);
     if (dbNode && st.reachable) {
       const prevHealth =
         dbNode.lastHealth && typeof dbNode.lastHealth === "object" && !Array.isArray(dbNode.lastHealth)
@@ -336,11 +341,12 @@ export async function checkNodesLoad(
     checkedAt,
     defaultMaxClients,
     nodes: entries,
+    health,
   };
   await setSetting(NODEWATCH_STATUS_KEY, report);
 
   return {
-    checked: entries.length,
+    checked: health.length,
     overloaded: entries.filter((e) => e.overloaded).length,
     alerted,
   };

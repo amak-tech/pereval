@@ -1,5 +1,5 @@
-import net from "node:net";
-import { catalog, type WorkerInfo } from "@/lib/catalog";
+import { nodeInventory, probeTcpDirect, tiers, type NodeTarget, type Registration, type Tier } from "./node-targets";
+import { catalog } from "@/lib/catalog";
 import { db, schema } from "@/lib/db/client";
 import { env } from "@/lib/env";
 import { enqueueAdminMail } from "@/lib/mail";
@@ -7,19 +7,8 @@ import { adminAlertMail } from "@/lib/mail-templates";
 import { getSetting, setSetting } from "@/lib/settings";
 import { getNodeWatchStatus, type NodeWatchReport } from "@/jobs/nodewatch";
 
-/**
- * Фоновый мониторинг сетевых блокировок (ТСПУ/РКН) и недоступности нод из РФ.
- *
- * Комбинирует два независимых сигнала:
- *   1. Активные HTTPS :443 пробы (/healthz) из российских узлов Globalping (для DNS-нод и Free-воркеров,
- *      где порт 443 открыт для всех). Все цели проверяются параллельно; при подозрении на полную
- *      блокировку (0/N) выполняется контрольная перепроверка, чтобы исключить разовый сбой.
- *   2. Пассивный анализ перекоса трафика внутри пула (по данным nodewatch /node-stats.json):
- *      если в пуле >= 2 здоровых воркеров с достаточной нагрузкой (baseline >= 20 клиентов),
- *      и у ноды online_users_5m/weight < 50% от среднего по верхней половине пула — это
- *      сигнал блокировки (в том числе для Pro-воркеров, у которых порт 443 закрыт nftables).
- */
-
+// Compare CP reachability with Russian Globalping results. A traffic imbalance
+// is a separate, indirect signal when the external probes are inconclusive.
 export const BLOCKWATCH_STATUS_KEY = "blockwatch:status";
 const STATE_KEY_PREFIX = "blockwatch:state:";
 
@@ -30,21 +19,16 @@ export const SKEW_MIN_BASELINE = 20;
 export const SKEW_RATIO_THRESHOLD = 0.5;
 export const NODEWATCH_MAX_AGE_MS = 10 * 60_000;
 
-export type BlockNodeKind = "dns" | "worker";
+export type BlockNodeKind = NodeTarget["kind"];
 export type BlockStatus = "ok" | "blocked" | "degraded" | "skewed" | "down" | "unknown";
 
-export type BlockWatchTarget = {
-  ip: string;
-  name: string;
-  tier: "free" | "pro";
-  kind: BlockNodeKind;
-  pools: string[];
-  weight: number;
-  /** Можно ли проверять HTTPS/TCP :443 извне (у Pro-воркеров порт закрыт nftables). */
-  probeTcp443: boolean;
-  /** SNI / Host для HTTPS-пробы /healthz на порту 443. */
-  probeHost: string;
-};
+export type BlockWatchTarget = NodeTarget;
+export type ProbeMethod = "HTTPS/443" | "TCP/443" | "ICMP";
+
+export function probeMethod(t: Pick<NodeTarget, "tier" | "probeTcp443">): ProbeMethod {
+  if (!t.probeTcp443) return "ICMP";
+  return t.tier === "dedicated" ? "TCP/443" : "HTTPS/443";
+}
 
 export type RuProbeNodeResult = {
   node: string;
@@ -74,12 +58,14 @@ export type TrafficSkewInfo = {
 export type BlockWatchEntry = {
   ip: string;
   name: string;
-  tier: "free" | "pro";
+  tier: Tier;
   kind: BlockNodeKind;
   pools: string[];
   probeTcp443: boolean;
   cpReachable: boolean;
   ruProbe: RuProbeSummary | null;
+  method?: ProbeMethod;
+  control?: RuProbeSummary | null;
   trafficSkew: TrafficSkewInfo | null;
   status: BlockStatus;
   reason: string;
@@ -151,92 +137,8 @@ const defaultSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(r
 
 // ---------------------------------------------------------------- сбор целей
 
-export function collectBlockWatchTargets(disabledIps: Set<string> = new Set()): BlockWatchTarget[] {
-  const targets: BlockWatchTarget[] = [];
-  const seen = new Set<string>();
-
-  const push = (t: BlockWatchTarget) => {
-    const ip = t.ip.trim();
-    if (!ip || ip.startsWith("203.0.113.") || disabledIps.has(ip)) return;
-    const key = `${t.tier}:${t.kind}:${ip}`;
-    if (seen.has(key)) return;
-    seen.add(key);
-    targets.push({ ...t, ip });
-  };
-
-  const freeHost = catalog.free.domain || "free.pereval.top";
-  const proHost = catalog.pro?.domain || "pro.pereval.top";
-
-  if (catalog.free.dns_ip) {
-    push({
-      ip: catalog.free.dns_ip,
-      name: "free-primary",
-      tier: "free",
-      kind: "dns",
-      pools: ["dns"],
-      weight: 1,
-      probeTcp443: true,
-      probeHost: freeHost,
-    });
-  }
-
-  for (const w of catalog.free.workers ?? []) {
-    push(workerToTarget(w, "free", true, freeHost));
-  }
-
-  if (catalog.pro?.dns_ip) {
-    push({
-      ip: catalog.pro.dns_ip,
-      name: "pro-dns",
-      tier: "pro",
-      kind: "dns",
-      pools: ["dns"],
-      weight: 1,
-      probeTcp443: true,
-      probeHost: proHost,
-    });
-  }
-
-  if (catalog.pro) {
-    for (const w of catalog.pro.workers ?? []) {
-      if (w.pools?.length === 1 && w.pools[0] === "reserve") continue;
-      push(workerToTarget(w, "pro", false, proHost));
-    }
-  }
-
-  return targets;
-}
-
-function workerToTarget(w: WorkerInfo, tier: "free" | "pro", probeTcp443: boolean, probeHost: string): BlockWatchTarget {
-  return {
-    ip: (w.ip ?? "").trim(),
-    name: w.name || w.ip,
-    tier,
-    kind: "worker",
-    pools: w.pools?.length ? w.pools : ["default"],
-    weight: typeof w.weight === "number" && w.weight > 0 ? w.weight : 1,
-    probeTcp443,
-    probeHost,
-  };
-}
-
-// ---------------------------------------------------------------- пробы с CP
-
-export function probeTcpDirect(ip: string, port = 443, timeoutMs = 4_000): Promise<boolean> {
-  return new Promise((resolve) => {
-    let settled = false;
-    const done = (ok: boolean) => {
-      if (settled) return;
-      settled = true;
-      sock.destroy();
-      resolve(ok);
-    };
-    const sock = net.createConnection({ host: ip, port });
-    sock.setTimeout(timeoutMs);
-    sock.once("connect", () => done(true));
-    sock.once("timeout", () => done(false));
-    sock.once("error", () => done(false));
-  });
+export function collectBlockWatchTargets(nodes: Registration[] = []): BlockWatchTarget[] {
+  return nodeInventory(nodes).filter((row) => row.monitor).map((row) => row.target);
 }
 
 // ---------------------------------------------------------------- Globalping API
@@ -304,6 +206,55 @@ export async function probeHttpsFromRussia(
       request: { host: host || "free.pereval.top", path: "/healthz", method: "HEAD" },
     },
   }, parseGlobalpingHttpResult, opts);
+}
+
+export function parsePingResult(raw: GlobalpingMeasurementResponse, expected: number): RuProbeSummary {
+  const nodes = (raw.results ?? []).map(({ probe, result }): RuProbeNodeResult => {
+    const city = probe?.city || probe?.country || "";
+    const node = probe?.network ? city + " (" + probe.network + ")" : city;
+    const stats = result?.stats;
+    // A completed ping with 100% packet loss is still marked "finished".
+    const ok = result?.status === "finished" && stats?.total && typeof stats.rcv === "number"
+      ? stats.rcv > 0
+      : result?.status === "failed" && /timed? out|timeout|no reply|unreachable|connection refused/i.test(result.rawOutput ?? "")
+        ? false : null;
+    return {
+      node, city, ok,
+      latencyMs: ok && typeof stats?.avg === "number" ? Math.round(stats.avg) : null,
+      error: ok === false ? "нет ответа" : null,
+    };
+  });
+  return {
+    requestId: raw.id ?? null, nodes, total: expected, error: null,
+    ok: nodes.filter((n) => n.ok).length,
+    responded: nodes.filter((n) => n.ok !== null).length,
+  };
+}
+
+function ping(ip: string, protocol: "TCP" | "ICMP", country: "RU" | "DE", opts: RuProbeOptions) {
+  return runGlobalping({
+    type: "ping", target: ip,
+    locations: [{ country, limit: country === "DE" ? 1 : opts.probeLimit ?? DEFAULT_RU_PROBE_LIMIT }],
+    measurementOptions: protocol === "TCP" ? { protocol, port: 443, packets: 2 } : { protocol, packets: 2 },
+  }, parsePingResult, opts);
+}
+
+export async function probeFromRussia(target: BlockWatchTarget, opts: RuProbeOptions) {
+  const method = probeMethod(target);
+  const measure = () => method === "HTTPS/443"
+    ? probeHttpsFromRussia(target.ip, target.probeHost, opts)
+    : ping(target.ip, method === "TCP/443" ? "TCP" : "ICMP", "RU", opts);
+  let ruProbe = await measure();
+  let control: RuProbeSummary | null = null;
+  if (ruProbe.responded && !ruProbe.ok) {
+    await (opts.sleep ?? defaultSleep)(opts.recheckDelayMs ?? 3_000);
+    // An IP may drop ICMP everywhere. Require a positive control before
+    // attributing a repeated loss to the path from Russia.
+    [ruProbe, control] = await Promise.all([
+      measure(), method === "ICMP" ? ping(target.ip, "ICMP", "DE", opts) : null,
+    ]);
+  }
+  return { method, ruProbe, control };
 }
 
 export async function runGlobalping(
@@ -409,7 +360,7 @@ export async function runGlobalping(
 
 export type WorkerTrafficSample = {
   ip: string;
-  tier: "free" | "pro";
+  tier: Tier;
   pools: string[];
   weight: number;
   reachable: boolean;
@@ -475,63 +426,32 @@ export function classifyNodeBlockStatus(input: {
   cpReachable: boolean;
   probeTcp443: boolean;
   ruProbe: RuProbeSummary | null;
+  method?: ProbeMethod;
+  control?: RuProbeSummary | null;
   trafficSkew: TrafficSkewInfo | null;
 }): { status: BlockStatus; reason: string } {
   if (!input.cpReachable) {
-    return { status: "down", reason: "Нода недоступна даже с control plane (TCP :443 / stats)" };
+    return { status: "down", reason: "Нет соединения с управляющего сервера по TCP/443" };
   }
-
   const ru = input.ruProbe;
-  if (input.probeTcp443) {
-    if (ru && ru.responded > 0) {
-      if (ru.ok === 0) {
-        return {
-          status: "blocked",
-          reason: `HTTPS :443 недоступен из РФ (${ru.ok}/${ru.responded} RU-узлов Globalping)`,
-        };
-      }
-      if (ru.ok < ru.responded) {
-        return {
-          status: "degraded",
-          reason: `Частичная недоступность из РФ (${ru.ok}/${ru.responded} RU-узлов Globalping)`,
-        };
-      }
-      // Из РФ все ответившие узлы достучались
-      if (input.trafficSkew?.skewed) {
-        return {
-          status: "ok",
-          reason: `Доступна из РФ (${ru.ok}/${ru.responded}); перекос трафика ${Math.round(input.trafficSkew.ratio * 100)}% (вероятно, прогрев)`,
-        };
-      }
-      return { status: "ok", reason: `Доступна из РФ (${ru.ok}/${ru.responded} RU-узлов)` };
+  const method = input.method ?? (input.probeTcp443 ? "HTTPS/443" : "ICMP");
+  const noControl = method === "ICMP" && ru?.ok === 0 && !!ru.responded && !input.control?.ok;
+  if (ru?.responded && !noControl) {
+    const count = method + " · " + ru.ok + "/" + ru.responded;
+    if (!ru.ok) return { status: "blocked", reason: "Возможная блокировка из РФ · " + count };
+    if (ru.ok < ru.responded) return { status: "degraded", reason: "Доступна из части сетей РФ · " + count };
+    if (method === "ICMP" && input.trafficSkew?.skewed) {
+      return { status: "skewed", reason: "IP отвечает из РФ · " + count + ". Перекос трафика в пуле " + input.trafficSkew.pool };
     }
-
-    // Globalping не ответил — опираемся на пассивный перекос трафика
-    if (input.trafficSkew?.skewed) {
-      return {
-        status: "skewed",
-        reason: `Перекос трафика в пуле ${input.trafficSkew.pool}: ${input.trafficSkew.onlineUsers5m} клиентов против базы ${input.trafficSkew.baseline} (${Math.round(input.trafficSkew.ratio * 100)}%); Globalping не ответил`,
-      };
-    }
-    return {
-      status: "unknown",
-      reason: ru?.error ? `Globalping: ${ru.error}` : "RU-узлы Globalping не вернули ответ",
-    };
+    return { status: "ok", reason: "Доступна из РФ · " + count };
   }
-
-  // Pro-воркеры (порт 443 закрыт nftables): ориентируемся на перекос трафика в пуле
-  if (input.trafficSkew?.skewed) {
-    return {
-      status: "skewed",
-      reason: `Перекос трафика в пуле ${input.trafficSkew.pool}: ${input.trafficSkew.onlineUsers5m} клиентов против базы ${input.trafficSkew.baseline} (${Math.round(input.trafficSkew.ratio * 100)}%)`,
-    };
+  const reason = noControl ? "Контрольная проба ICMP из Германии тоже не дала ответа"
+    : ru?.error || "Нет результатов Globalping из РФ";
+  const skew = input.trafficSkew;
+  if (skew?.skewed) {
+    return { status: "skewed", reason: reason + ". Перекос в пуле " + skew.pool + " (" + Math.round(skew.ratio * 100) + "% от базы)" };
   }
-  return {
-    status: "ok",
-    reason: input.trafficSkew
-      ? `Нагрузка в норме (${input.trafficSkew.onlineUsers5m} / база ${input.trafficSkew.baseline})`
-      : "Доступна с CP (порт 443 закрыт nftables, недостаточно трафика для сравнения в пуле)",
-  };
+  return { status: "unknown", reason };
 }
 
 export function evaluateBlockAlertState(input: {
@@ -557,7 +477,7 @@ export function evaluateBlockAlertState(input: {
   }
 
   if (input.status === "unknown") {
-    // Не сбрасываем и не наращиваем счётчик, чтобы сбой check-host.net не ломал состояние
+    // Не сбрасываем и не наращиваем счётчик, чтобы сбой Globalping не ломал состояние
     return {
       shouldAlert: false,
       recovered: false,
@@ -626,7 +546,7 @@ export function formatBlockWatchLine(e: BlockWatchEntry): string {
             : e.status === "down"
               ? "DOWN    "
               : "UNKNOWN ";
-  const ruStr = e.probeTcp443 ? `RU=${formatRuNodesShort(e.ruProbe)}` : "RU=n/a(nft)";
+  const ruStr = `RU=${e.method ?? probeMethod(e)} ${formatRuNodesShort(e.ruProbe)}`;
   const skewStr = e.trafficSkew
     ? ` skew=${e.trafficSkew.onlineUsers5m}/${e.trafficSkew.baseline}(${Math.round(e.trafficSkew.ratio * 100)}%)`
     : "";
@@ -659,11 +579,10 @@ export async function checkNodesBlocking(
   degraded: number;
   skewed: number;
   down: number;
+  unknown: number;
   alerted: string[];
   recovered: string[];
 }> {
-  const sleep = opts.sleep ?? defaultSleep;
-  const recheckDelayMs = opts.recheckDelayMs ?? 3_000;
   const cooldownMinutes = env().BLOCK_ALERT_COOLDOWN_MINUTES;
   const probeOpts: RuProbeOptions = {
     ...opts,
@@ -675,28 +594,18 @@ export async function checkNodesBlocking(
     getNodeWatchStatus().catch(() => null),
   ]);
 
-  const disabledIps = new Set<string>();
-  for (const n of dbNodes) {
-    if (n.ip && !n.enabled) disabledIps.add(n.ip);
-  }
-
-  const targets = collectBlockWatchTargets(disabledIps);
+  const targets = collectBlockWatchTargets(dbNodes);
   const nwMap = getFreshNodeWatchMap(nodewatch, now);
-
-  // 1. Проверяем доступность с CP (из свежего nodewatch для воркеров или прямым TCP :443)
-  const cpReachableList = await Promise.all(
-    targets.map(async (t) => {
-      const cached = nwMap.get(t.ip);
-      if (cached && cached.reachable) return true;
-      return probeTcpDirect(t.ip, 443, 4_000);
-    }),
-  );
+  const [cpReachableList, measurements] = await Promise.all([
+    Promise.all(targets.map((t) => probeTcpDirect(t.ip))),
+    Promise.all(targets.map((t) => probeFromRussia(t, probeOpts))),
+  ]);
 
   // 2. Считаем пассивный перекос трафика по пулам (из свежего nodewatch)
   const workerSamples: WorkerTrafficSample[] = [];
   for (let i = 0; i < targets.length; i++) {
     const t = targets[i]!;
-    if (t.kind !== "worker") continue;
+    if (t.kind !== "worker" || !t.pools.length) continue;
     const cached = nwMap.get(t.ip);
     workerSamples.push({
       ip: t.ip,
@@ -709,36 +618,9 @@ export async function checkNodesBlocking(
   }
   const skewMap = detectPoolTrafficSkew(workerSamples);
 
-  // 3. Параллельно проверяем все открытые цели из РФ через Globalping
-  const ruProbes: Array<RuProbeSummary | null> = await Promise.all(
-    targets.map(async (t, i) => {
-      if (!t.probeTcp443 || !cpReachableList[i]) return null;
-      return probeHttpsFromRussia(t.ip, t.probeHost, probeOpts);
-    }),
-  );
-
-  // Контрольная перепроверка для целей с 0/N (тоже параллельно), чтобы исключить разовый сбой
-  const recheckIdx: number[] = [];
-  for (let i = 0; i < ruProbes.length; i++) {
-    const p = ruProbes[i];
-    if (p && p.responded > 0 && p.ok === 0) recheckIdx.push(i);
-  }
-  if (recheckIdx.length > 0) {
-    if (recheckDelayMs > 0) await sleep(recheckDelayMs);
-    await Promise.all(
-      recheckIdx.map(async (i) => {
-        const t = targets[i]!;
-        const recheck = await probeHttpsFromRussia(t.ip, t.probeHost, probeOpts);
-        if (recheck.responded > 0) {
-          ruProbes[i] = recheck;
-        }
-      }),
-    );
-  }
-
   const ruNodeSet = new Set<string>();
-  for (const p of ruProbes) {
-    for (const n of p?.nodes ?? []) ruNodeSet.add(n.node);
+  for (const { ruProbe } of measurements) {
+    for (const n of ruProbe?.nodes ?? []) ruNodeSet.add(n.node);
   }
   const ruNodes = [...ruNodeSet].sort();
 
@@ -750,17 +632,17 @@ export async function checkNodesBlocking(
   for (let i = 0; i < targets.length; i++) {
     const t = targets[i]!;
     const cpReachable = cpReachableList[i]!;
-    const trafficSkew = skewMap.get(t.ip) ?? null;
-    const ruProbe = ruProbes[i] ?? null;
+    const trafficSkew = t.kind === "worker" ? skewMap.get(t.ip) ?? null : null;
+    const { ruProbe, method, control } = measurements[i]!;
 
     const { status, reason } = classifyNodeBlockStatus({
       cpReachable,
       probeTcp443: t.probeTcp443,
-      ruProbe,
+      ruProbe, method, control,
       trafficSkew,
     });
 
-    const stateKey = `${STATE_KEY_PREFIX}${t.ip}`;
+    const stateKey = STATE_KEY_PREFIX + (t.tier === "dedicated" ? "dedicated:" : "") + t.ip;
     const prevState = await getSetting<NodeBlockState>(stateKey);
     const decision = evaluateBlockAlertState({
       status,
@@ -780,7 +662,7 @@ export async function checkNodesBlocking(
       pools: t.pools,
       probeTcp443: t.probeTcp443,
       cpReachable,
-      ruProbe,
+      ruProbe, method, control,
       trafficSkew,
       status,
       reason,
@@ -802,15 +684,14 @@ export async function checkNodesBlocking(
       ``,
       ...toAlert.flatMap((e) => [
         `• ${e.name} (${e.ip}) — [${e.status.toUpperCase()}]`,
-        `  Кластер: ${e.tier === "pro" ? "Pro" : "Free"} · роль: ${e.kind} · пулы: ${e.pools.join(", ")}`,
+        `  Кластер: ${tiers[e.tier]} · роль: ${e.kind} · пулы: ${e.pools.join(", ")}`,
         `  Причина: ${e.reason}`,
-        e.probeTcp443 ? `  RU-пробы (HTTPS :443): ${formatRuNodesShort(e.ruProbe)}` : `  RU-пробы: порт 443 закрыт nftables (оценка по перекосу трафика)`,
+        `  Пробы из РФ (${e.method}): ${formatRuNodesShort(e.ruProbe)}`,
+        e.control ? `  Контроль ICMP из Германии: ${formatRuNodesShort(e.control)}` : "",
         e.trafficSkew ? `  Трафик пула ${e.trafficSkew.pool}: ${e.trafficSkew.onlineUsers5m} клиентов против базы ${e.trafficSkew.baseline} (${Math.round(e.trafficSkew.ratio * 100)}%)` : "",
         ``,
       ]).filter((l, idx, arr) => l !== "" || (idx > 0 && arr[idx - 1] !== "")),
-      `Что делать:`,
-      `  1. Перепроверить ноду: pnpm admin blockwatch check ${toAlert.map((e) => e.ip).join(" ")}`,
-      `  2. Если IP фильтруется в РФ — заменить воркер в services.yaml (новый IP предварительно проверить той же командой) и выкатить через ./deploy.sh.`,
+      "Перепроверить тем же методом можно на /admin/infra. ICMP показывает доступность IP, но не проверяет прокси за ACL.",
       ``,
       `Повторное уведомление по этим нодам не будет отправляться в течение ${cooldownMinutes} мин (или до восстановления).`,
     ];
@@ -843,6 +724,7 @@ export async function checkNodesBlocking(
     degraded: entries.filter((e) => e.status === "degraded").length,
     skewed: entries.filter((e) => e.status === "skewed").length,
     down: entries.filter((e) => e.status === "down").length,
+    unknown: entries.filter((e) => e.status === "unknown").length,
     alerted: toAlert.map((e) => e.name),
     recovered: recoveredEntries.map((e) => e.name),
   };

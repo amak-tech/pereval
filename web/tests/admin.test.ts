@@ -30,7 +30,7 @@ describe("grantPeriodEnd", () => {
 });
 
 describe("bestSubscription", () => {
-  const base = { id: "", userId: "u", plan: "pro", provider: "lava", parentContractId: null, offerId: null, currency: null, periodicity: "MONTHLY", startedAt: null, periodEnd: null, cancelledAt: null, lastEventAt: null, createdAt: new Date(0) };
+  const base = { id: "", userId: "u", plan: "pro", provider: "lava", parentContractId: null, offerId: null, currency: null, periodicity: "MONTHLY", startedAt: null, periodEnd: null, providerPeriodEnd: null, cancelledAt: null, lastEventAt: null, createdAt: new Date(0) };
   it("active важнее expired; при равном статусе — более свежая", () => {
     const a = { ...base, id: "a", status: "expired" as const, updatedAt: new Date("2026-05-01") };
     const b = { ...base, id: "b", status: "active" as const, updatedAt: new Date("2026-01-01") };
@@ -41,6 +41,14 @@ describe("bestSubscription", () => {
 });
 
 describe("adminActionSchema", () => {
+  it("подтверждение переноса Pro требует версии расчёта, срок задаёт сервер", () => {
+    const preview = { action: "user.topup_preview", userId: "u1" };
+    expect(adminActionSchema.parse({ ...preview, apply: true })).toEqual(preview);
+    const apply = { action: "user.topup_apply", userId: "u1" };
+    expect(adminActionSchema.safeParse(apply).success).toBe(false);
+    const revision = "a".repeat(64);
+    expect(adminActionSchema.parse({ ...apply, revision, correctedEnd: "2099-01-01" })).toEqual({ ...apply, revision });
+  });
   it("принимает известные действия и приводит days к числу", () => {
     const r = adminActionSchema.parse({ action: "user.grant", userId: "u1", days: "30" });
     expect(r).toEqual({ action: "user.grant", userId: "u1", days: 30 });

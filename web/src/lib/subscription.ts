@@ -39,6 +39,16 @@ export function renewedPeriodEnd(prevPeriodEnd: Date | null, paidAt: Date, perio
   return addPeriod(base, periodicity);
 }
 
+/** Пропущенные регулярные платежи продлевают предоплаченный доступ календарными периодами. */
+export function advancePrepaidEnd(end: Date, previous: Date, next: Date, periodicity: string): Date {
+  // Дата списания может немного отличаться от расчётной (например, после короткого февраля).
+  while (addPeriod(previous, periodicity).getTime() <= next.getTime() + 60_000) {
+    previous = addPeriod(previous, periodicity);
+    end = addPeriod(end, periodicity);
+  }
+  return new Date(end.getTime() + Math.max(0, next.getTime() - previous.getTime()));
+}
+
 /** Доступ: до period_end; при past_due — плюс grace. */
 export function accessUntil(status: SubscriptionStatus, periodEnd: Date | null, graceDays: number): Date | null {
   if (!periodEnd) return null;
