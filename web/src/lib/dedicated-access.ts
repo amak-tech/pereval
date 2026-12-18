@@ -7,7 +7,7 @@ import raw from "@/generated/services.json";
 import { generateAccessToken } from "./crypto";
 import { db, schema as s } from "./db/client";
 import { normalizeDomain } from "./domain-list";
-import { env } from "./env";
+import { env, isMock } from "./env";
 import { HttpError } from "./http";
 
 export const family: Omit<typeof raw.dedicated, "locations"> & {
@@ -21,6 +21,14 @@ export function familySalesOpen(email?: string | null) {
 }
 
 export const plan = "dedicated_family";
+export function dedicatedChecksEnabled() {
+  return !isMock() && env().DEDICATED_AUTOMATION === "1" && !!env().ADMIN_EMAIL;
+}
+
+export function supportsProxyProbe(software: string | null) {
+  return Number(/^dedicated-(\d+)$/.exec(software ?? "")?.[1]) >= 6;
+}
+
 export type Tx = Parameters<Parameters<ReturnType<typeof db>["transaction"]>[0]>[0];
 export const invalid = (message: string): never => {
   throw new HttpError(400, message);

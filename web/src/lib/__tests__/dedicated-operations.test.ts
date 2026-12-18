@@ -102,6 +102,38 @@ it("rejects a negative NetGrid reboot receipt even with HTTP 200", async () => {
 });
 
 const integration = it.skipIf(!process.env.DEDICATED_TEST_DATABASE_URL);
+integration("queues one audited RU check for the displayed instance and shows its progress and report", () =>
+  fixture(async (tx) => {
+    const check = adminActionSchema.parse({ action: "dedicated.check", id: server, current: "live" });
+    const page = async () => renderToStaticMarkup(await DedicatedPage());
+    const label = "Проверить DNS и прокси из РФ";
+    expect(await page()).toContain(label);
+    await expect(runAdminAction(admin, { action: "dedicated.check", id: server, current: "old" })).rejects.toMatchObject(conflict);
+    env().DEDICATED_AUTOMATION = "0";
+    expect(await page()).not.toContain(label);
+    await expect(runAdminAction(admin, check)).rejects.toMatchObject(conflict);
+    env().DEDICATED_AUTOMATION = "1";
+    await tx`update dedicated_instances set software_version='dedicated-6' where id='live'`;
+    await runAdminAction(admin, check);
+    await expect(runAdminAction(admin, check)).rejects.toMatchObject(conflict);
+    const pending = await page();
+    expect(pending).not.toContain(label);
+    expect(pending).toContain("Идёт проверка DNS и прокси");
+    expect(await tx`select id from dedicated_instances where ru_check_at is not null`).toEqual([{ id: "live" }]);
+    expect(await tx`select details from audit_log where action='dedicated.check'`).toMatchObject([
+      { details: { id: server, current: "live", admin: admin.email, ip: "1.1.1.1" } },
+    ]);
+    expect(await jobs()).toEqual([]);
+    await tx`update dedicated_instances set ru_check_at=null where id='live'`;
+    await tx`insert into settings(key,value) values('dedicated-ru:live','{"status":"ok","report":"HTTPS/443 · 9/9","ip":"1.1.1.1"}')`;
+    const done = await page();
+    expect(done).toContain(label);
+    expect(done).toContain("Последняя проверка из РФ");
+    expect(done).toContain("HTTPS/443 · 9/9");
+    await runAdminAction(admin, check);
+  }),
+);
+
 integration("unblocks replacement after a lost reboot receipt without re-dispatching or deleting the VPS", () =>
   fixture(async (tx) => {
     const provider = new NetGrid(vi.fn());

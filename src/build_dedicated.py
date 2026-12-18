@@ -13,7 +13,8 @@ def build(root=ROOT):
         "supercell_proxy", "cert_sync", "pro_dns", "dnscommon", "poolrouting", "healthcheck", "pro_node_agent", "dedicated_config")]
     files += [root / "templates/nginx/dedicated-nginx.conf"]
     files += sorted((root / "templates/dedicated").glob("*.service"))
-    files += [root / "templates/dedicated/install.sh", root / "templates/dedicated/README.md"]
+    files += [root / "templates/dedicated/install.sh", root / "templates/dedicated/upgrade.sh",
+              root / "templates/dedicated/README.md"]
     target = out / "dedicated.tar.gz"
     with tarfile.open(target, "w:gz") as archive:
         for file in files:

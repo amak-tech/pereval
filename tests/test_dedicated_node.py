@@ -27,6 +27,20 @@ class DedicatedNode(unittest.TestCase):
         self.file = self.root / "snapshot.json"
         self.file.write_text(json.dumps(self.data))
 
+    @patch.dict(os.environ, CP_ORIGIN="https://pereval.test")
+    def test_proxy_probe_is_pinned_and_does_not_authorize_clients(self):
+        target = "check-dedicated-proxy.pereval.test pereval.test:443;"
+        active = dict(self.data, proxy_probe=True)
+        config = sync.render(active, self.template)
+        self.assertIn(target, config)
+        self.assertIn("default $client_target;", config)
+        self.assertIn("default 127.0.0.1:9;", config)
+        self.assertIn('"1:1" $ssl_preread_server_name:443;', config)
+        self.assertEqual(config.count("192.0.2.2 1;"), 2)
+        self.assertIn("if ($client_allowed = 0) { return 403; }", config)
+        for data in (self.data, dict(active, mode="plain"), dict(active, proxy_probe=False)):
+            self.assertNotIn(target, sync.render(data, self.template))
+
     def test_initial_tls_activation_starts_dns_once(self):
         ack = self.root / "ack.json"
         def command(*args):

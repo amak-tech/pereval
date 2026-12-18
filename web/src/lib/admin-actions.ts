@@ -1,4 +1,4 @@
-import { attachExternal, familyAction, manageOperation, replaceDedicated } from "./family-admin";
+import { attachExternal, familyAction, manageOperation, queueDedicatedCheck, replaceDedicated } from "./family-admin";
 import { connection } from "./dedicated-account";
 import { dedicatedMobileconfig } from "./mobileconfig";
 import { manualDedicated } from "./dedicated-access";
@@ -21,6 +21,7 @@ export const adminActionSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("dedicated.profile"), userId: id, profileId: id }),
   z.object({ action: z.literal("dedicated.external"), id, current: id.nullable(), ip: z.ipv4() }),
   z.object({ action: z.literal("dedicated.replace"), id, current: id, location: id }),
+  z.object({ action: z.literal("dedicated.check"), id, current: id }),
   z.object({ action: z.literal("dedicated.operation"), id, job: id, revision: id, command: z.enum(["retry", "delete"]) }),
   z.object({ action: z.literal("dedicated.manage"), id, command: z.enum(["resync", "reboot", "sync_dns", "issue_cert"]) }),
   z.object({ action: z.literal("dedicated.grant"), userId:id, days:z.number().int().min(1).max(3660), location:z.string().max(64), provision:z.boolean() }),
@@ -80,6 +81,9 @@ export async function runAdminAction(who: admin.Admin, input: AdminAction): Prom
     case "dedicated.replace":
       await replaceDedicated(who, input.id, input.current, input.location);
       return { message: "Замена поставлена в очередь. До переключения клиент продолжит пользоваться текущим VPS." };
+    case "dedicated.check":
+      await queueDedicatedCheck(who, input.id, input.current);
+      return { message: "Проверка DNS и прокси из 9 точек РФ поставлена в очередь." };
     case "dedicated.operation":
       await manageOperation(who, input.id, input.command, input);
       return { message: input.command === "delete" ? "Задача удалена из очереди." : "Задача возвращена в очередь." };

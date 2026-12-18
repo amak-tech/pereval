@@ -69,6 +69,11 @@ async function main(argv: string[]): Promise<number> {
       return 0;
     }
     case "dedicated": {
+      if (rest[0] === "status" || rest[0] === "upgrade-6") {
+        const { maintainDedicated } = await import("@/jobs/dedicated-upgrade");
+        await maintainDedicated(rest[0] === "upgrade-6");
+        return 0;
+      }
       if(rest[0]==="datacenters"){console.table(await new NetGrid().datacenters());return 0;}
       const [command,email,days,location] = rest;
       if(command==="list"){console.log(JSON.stringify(await familyOverview(),null,2));return 0;}

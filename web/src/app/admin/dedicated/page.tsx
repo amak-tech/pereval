@@ -1,8 +1,14 @@
 import { requireAdminPage } from "@/lib/admin-auth";
+import { supportsProxyProbe } from "@/lib/dedicated-access";
 import { canDelete, canRetry, familyOverview, type DedicatedJob } from "@/lib/family-admin";
 import { ActionButton, DedicatedProgressRefresh, ExternalDedicatedForm, ReplaceDedicatedForm } from "@/components/admin/actions";
 const euros = (v: number) => (v / 100).toFixed(2) + " €";
 const date = (v: string) => (v ? new Date(v).toLocaleString("ru-RU") : "—");
+const checkLabels = {
+  ok: "все проверки пройдены",
+  failed: "есть повторные сбои",
+  unknown: "неполные данные",
+};
 const phases: Record<string, string> = {
   ordering: "заказ VPS",
   booting: "запуск VPS",
@@ -88,10 +94,11 @@ function Operation({ id, job, location }: { id: string; job: DedicatedJob; locat
 
 export default async function Page() {
   await requireAdminPage();
-  const { provider: p, servers, revenue, locations, externalEnabled } = await familyOverview();
+  const { provider: p, servers, revenue, locations, externalEnabled, checksEnabled } = await familyOverview();
   return (
     <>
-      {servers.some((d) => d.jobs.some((j: DedicatedJob) => j.operation !== "needs_attention")) && <DedicatedProgressRefresh />}
+      {servers.some((d) => (checksEnabled && d.ru_check_at && d.status === "ready") ||
+        d.jobs.some((j: DedicatedJob) => j.operation !== "needs_attention")) && <DedicatedProgressRefresh />}
       <h2>Dedicated · Семья</h2>
       <section className="card">
         <h3>NetGrid</h3>
@@ -125,6 +132,8 @@ export default async function Page() {
         const jobs: DedicatedJob[] = d.jobs;
         const busy = (kind: string) => jobs.some((j) => j.kind === kind);
         const manage = d.status === "ready" && (d.provider_id || d.external) && !busy("replace");
+        const checkable = d.checkable && d.status === "ready" && d.entitled && d.ip && !busy("replace");
+        const report = d.ru_report?.ip === d.ip ? d.ru_report : null;
         return (
           <section className="card scroll-mt-20" key={d.id} id={"user-" + d.user_id}>
             <h3>
@@ -147,6 +156,13 @@ export default async function Page() {
               <Operation key={job.job} id={d.id} job={job} location={locations.find((l) => l.id === job.target_location)?.name} />
             ))}
             <div className="flex flex-wrap gap-2">
+              {checkable && checksEnabled && (d.ru_check_at ? (
+                <span role="status" className="self-center text-sm text-mute">Идёт проверка DNS и прокси из РФ…</span>
+              ) : (
+                <ActionButton action={{ action: "dedicated.check", id: d.id, current: d.instance_id }}>
+                  Проверить DNS и прокси из РФ
+                </ActionButton>
+              ))}
               <ActionButton action={{ action: "dedicated.manage", id: d.id, command: "resync" }}>
                 Обновить конфигурацию
               </ActionButton>
@@ -170,6 +186,24 @@ export default async function Page() {
                 </ActionButton>
               )}
             </div>
+            {checkable && !checksEnabled && (
+              <p className="mt-2 text-sm text-mute">Проверки из РФ отключены. Проверьте автоматизацию Dedicated и адрес администратора.</p>
+            )}
+            {checkable && checksEnabled && !supportsProxyProbe(d.software_version) && (
+              <p className="mt-2 text-sm text-mute">
+                Для подтверждения HTTPS через прокси нужна версия dedicated-6 или новее. Проверки DNS и доступности портов работают.
+              </p>
+            )}
+            {report && (
+              <details className="mt-3 text-sm" key={d.ru_checked_at}>
+                <summary className="cursor-pointer font-medium">
+                  Последняя проверка из РФ · {date(d.ru_checked_at)} · {checkLabels[report.status as keyof typeof checkLabels]}
+                </summary>
+                <pre className="mt-2 max-h-96 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-line p-3 text-xs">
+                  {report.report}
+                </pre>
+              </details>
+            )}
             {d.status === "ready" && !d.entitled && (
               <p className="mt-3 text-sm">Замена сервера доступна при действующей подписке.</p>
             )}

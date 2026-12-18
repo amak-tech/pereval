@@ -1,11 +1,12 @@
 import { externalAddressAllowed, externalLocation } from "./dedicated-external";
-import { family } from "./dedicated-access";
+import { dedicatedChecksEnabled, family } from "./dedicated-access";
 import { env, isMock } from "./env";
 import { dataCenters, starterCost } from "./netgrid";
 import { sql } from "./db/client";
 import { getSetting } from "./settings";
 import type { Admin } from "./admin";
 import { HttpError } from "./http";
+import { isPublicIPv4 } from "./ip";
 
 export type DedicatedJob = {
   job: string;
@@ -71,7 +72,9 @@ export async function familyOverview() {
   }>("netgrid");
   const servers =
     await sql()`select d.id,d.user_id,i.id as instance_id,i.external,d.slug,d.status,d.location,u.email,host(i.ip) ip,i.provider_id,i.provider_hostname,i.paid_until,i.auto_renew,
- c.expires_at,c.applied_at,n.last_seen_at,
+ c.expires_at,c.applied_at,n.last_seen_at,i.ru_check_at,i.software_version,
+ (i.status='ready' and n.enabled and n.kind='dedicated' and n.tenant_user_id=d.user_id) as checkable,
+ report.value as ru_report,report.updated_at as ru_checked_at,
  (i.status='ready' and i.node_id is not null and (i.external or (i.provider_id is not null and i.provider_hostname is not null))
    and i.ip is not null and not exists(select from dedicated_instances other where other.server_id=d.id
      and other.id<>i.id and other.status not in ('released','deleted'))) as replaceable,
@@ -84,6 +87,7 @@ export async function familyOverview() {
  from dedicated_servers d join users u on d.user_id=u.id left join lateral (select * from dedicated_instances where server_id=d.id and status not in ('deleted','released')
  order by (status='ready') desc,created_at desc limit 1) i on true
  left join dedicated_certificates c on c.server_id=d.id left join nodes n on n.id=i.node_id
+ left join settings report on report.key='dedicated-ru:' || i.id
  order by d.created_at desc`;
   const revenue =
     await sql()`select s.currency,sum(i.amount::numeric) gross,round(sum(i.amount::numeric)*0.92,2) net from subscriptions s
@@ -103,7 +107,31 @@ export async function familyOverview() {
     server.phase = first?.phase ?? null;
     server.target_provider = first?.target_provider ?? null;
   }
-  return { provider, servers, revenue, locations, externalEnabled: !isMock() && env().DEDICATED_AUTOMATION === "1" };
+  return { provider, servers, revenue, locations, externalEnabled: !isMock() && env().DEDICATED_AUTOMATION === "1",
+    checksEnabled: dedicatedChecksEnabled() };
+}
+
+export async function queueDedicatedCheck(admin: Admin, id: string, current: string) {
+  if (!dedicatedChecksEnabled()) throw new HttpError(409, "Проверки Dedicated отключены или не указан адрес администратора.");
+  await sql().begin(async (tx) => {
+    // The form pins the instance, never an arbitrary IP. A queued check also
+    // covers the six-minute lease held by the automatic post-install worker.
+    const [target] = await tx`select d.user_id,host(i.ip) ip,i.ru_check_at
+      from dedicated_servers d join dedicated_instances i on i.server_id=d.id
+      join nodes n on n.id=i.node_id and n.kind='dedicated' and n.enabled and n.tenant_user_id=d.user_id
+      where d.id=${id} and i.id=${current} and i.status='ready' and d.status='ready'
+      and exists(select from subscriptions where user_id=d.user_id and plan='dedicated_family'
+        and status in ('active','cancelled') and period_end>now())
+      and not exists(select from dedicated_operations where server_id=d.id and kind='replace'
+        and status not in ('succeeded','cancelled')) for update of d,i`;
+    if (!target?.ip || !isPublicIPv4(target.ip)) throw new HttpError(409, "Обновите страницу и проверьте подписку и текущий VPS.");
+    if (target.ru_check_at) throw new HttpError(409, "Проверка уже в очереди или выполняется.");
+    // Allow config long-poll and nginx reload to enable the temporary probe.
+    await tx`update dedicated_instances set ru_check_at=now()+interval '10 seconds' where id=${current}`;
+    const details = { admin: admin.email, targetUserId: target.user_id, id, current, ip: target.ip };
+    await tx`insert into audit_log(id,user_id,action,details)
+      values(${crypto.randomUUID()},${admin.id},'dedicated.check',${JSON.stringify(details)}::text::jsonb)`;
+  });
 }
 
 function automationEnabled() {

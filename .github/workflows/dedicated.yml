@@ -1,0 +1,39 @@
+name: Dedicated maintenance
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: "Проверить версии или последовательно обновить Dedicated"
+        required: true
+        default: status
+        type: choice
+        options:
+          - status
+          - upgrade-6
+
+permissions:
+  contents: read
+concurrency:
+  group: dedicated-maintenance
+  cancel-in-progress: false
+
+jobs:
+  dedicated:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: pereval-top
+    timeout-minutes: 30
+    steps:
+      - name: Run pinned Dedicated maintenance on the control plane
+        env:
+          CP_HOST: ${{ secrets.CP_HOST }}
+          CP_SSH_USER: ${{ secrets.CP_SSH_USER }}
+          CP_SSH_KEY: ${{ secrets.CP_SSH_KEY }}
+          OPERATION: ${{ inputs.operation }}
+        run: |
+          case "$OPERATION" in status|upgrade-6) ;; *) exit 1 ;; esac
+          KEY="$(mktemp)"
+          trap 'rm "$KEY"' EXIT
+          printf '%s\n' "$CP_SSH_KEY" > "$KEY"
+          ssh -i "$KEY" -o StrictHostKeyChecking=accept-new -o BatchMode=yes "$CP_SSH_USER@$CP_HOST" \
+            "cd /opt/pereval && docker compose exec -T jobs node dist/admin.mjs dedicated $OPERATION"

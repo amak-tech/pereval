@@ -102,6 +102,10 @@ export type GlobalpingMeasurementResult = {
   result?: {
     status?: string;
     statusCode?: number;
+    failureSource?: string | null;
+    rawBody?: string;
+    resolvedAddress?: string;
+    tls?: { authorized?: boolean } | null;
     stats?: { total?: number; rcv?: number; avg?: number | null };
     rawOutput?: string;
     timings?: {
@@ -261,7 +265,7 @@ export async function runGlobalping(
   request: {
     type: "http" | "ping" | "dns";
     target: string;
-    locations: { country: string; asn?: number; limit: number }[];
+    locations: { country: string; city?: string; asn?: number; limit: number }[];
     measurementOptions: Record<string, unknown>;
   },
   parse: (raw: GlobalpingMeasurementResponse, expected: number) => RuProbeSummary,

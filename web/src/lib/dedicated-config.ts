@@ -2,6 +2,7 @@ import type { TransactionSql } from "postgres";
 import { isIPv4 } from "node:net";
 import raw from "@/generated/services.json";
 import { catalog } from "./catalog";
+import { supportsProxyProbe } from "./dedicated-access";
 import { sql, type schema } from "./db/client";
 import { sha256Hex } from "./crypto";
 import { HttpError } from "./http";
@@ -16,8 +17,10 @@ export const CONFIG_CHANNEL = "pereval_node_config";
 // Recheck the assignment even when a long poll was authenticated before a reassignment.
 async function binding(tx: TransactionSql, node: Node) {
   if (node.kind !== "dedicated" || !node.tenantUserId) throw new HttpError(403, "Нет арендатора.");
-  const [row] = await tx`select s.id, s.slug, s.config_version, s.disabled_categories, s.status,
+  const [record] = await tx`select s.id, s.slug, s.config_version, s.disabled_categories, s.status,
       i.id as instance, host(i.ip) as ip, i.status as phase,
+      i.software_version,
+      (i.status in ('installing','verifying') or i.ru_check_at is not null) as proxy_probe,
       exists(select 1 from subscriptions sub where sub.user_id=s.user_id
         and sub.plan='dedicated_family' and sub.status in ('active','cancelled')
         and sub.period_end>now()) as entitled
@@ -26,8 +29,11 @@ async function binding(tx: TransactionSql, node: Node) {
     where n.id=${node.id} and n.enabled and n.kind='dedicated' and n.secret_hash=${node.secretHash}
       and n.tenant_user_id=${node.tenantUserId} and i.status in ('installing','verifying','ready')
       and s.status in ('provisioning','ready','suspended','expired')`;
-  if (!row || !isIPv4(row.ip)) throw new HttpError(403, "Нет действующей привязки Dedicated.");
-  const version = sha256Hex(JSON.stringify([revision, row]));
+  if (!record || !isIPv4(record.ip)) throw new HttpError(403, "Нет действующей привязки Dedicated.");
+  const { software_version, ...row } = record;
+  // A manual check cannot enable a route on a legacy VPS. Avoid reloading it.
+  if (row.phase === "ready" && !supportsProxyProbe(software_version)) row.proxy_probe = false;
+  const version = sha256Hex(JSON.stringify([revision, { ...row, proxy_probe: row.proxy_probe || undefined }]));
   return { row, version };
 }
 
@@ -83,6 +89,7 @@ export async function dedicatedSnapshot(node: Node) {
     const [cert] = await tx`select fullchain from dedicated_certificates where server_id=${row.id}`;
     const domain = cfg.domain ? normalizeDomain(row.slug + "." + cfg.domain) : null;
     return { version, instance: row.instance, kind: "dedicated", ip: row.ip, domain, mode,
+      proxy_probe: mode === "proxy" && row.proxy_probe,
       cert_sha: cert ? sha256Hex(cert.fullchain) : null, limits: cfg.limits, profiles, ips: ips.map(i => i.ip), ...domains };
   });
 }

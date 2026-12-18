@@ -10,11 +10,12 @@ import subprocess
 import tempfile
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from pro_node_agent import DOMAIN_RE
 
 API = "/api/internal/v1/node/config"
-SOFTWARE = "dedicated-5"
+SOFTWARE = "dedicated-6"
 ROOT = Path("/var/lib/pereval-dedicated")
 ACK = Path("/run/pereval-dedicated/dns.json")
 
@@ -71,6 +72,15 @@ def render(data, template, directory=None):
     host = data.get("domain") if data.get("cert_sha") else None
     doh = DOH.replace("{{host}}", host).replace("{{dir}}", str(directory)) if host else ""
     target = host + " 127.0.0.1:18443;" if host else ""
+    # A probe never chooses an upstream or joins the subscriber ACL. Pin the
+    # single diagnostic SNI to the configured control plane, even on retries.
+    probe = ""
+    if data.get("proxy_probe") is True and data["mode"] == "proxy":
+        cp = urlsplit(os.environ["CP_ORIGIN"]).hostname
+        if not cp or not DOMAIN_RE.fullmatch(cp):
+            raise ValueError("invalid probe origin")
+        probe = "check-dedicated-proxy.%s %s:443;" % (cp, cp)
+    template = template.replace("{{probe_target}}", probe)
     games = """
     map $client_allowed $game_target { default 127.0.0.1:9; 1 127.0.0.1:19339; }
     server { listen {{ip}}:9339; proxy_pass $game_target; }
