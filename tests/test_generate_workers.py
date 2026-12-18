@@ -40,11 +40,11 @@ class WorkerSecretEnvTests(unittest.TestCase):
             self.assertRegex(w["secret_env"], r"^[A-Z][A-Z0-9_]*_SECRET$", w)
             names[w["name"]] = w["secret_env"]
         self.assertEqual(len(set(names.values())), len(names), "secret_env должны быть уникальны")
-        # deploy.yml должен пробрасывать переменную каждого воркера, иначе нода откатится на общий PRO_WORKER_SECRET
+        # Для добавления нового воркера больше не требуется отдельная запись в deploy.yml.
         workflow = (ROOT / ".github" / "workflows" / "deploy.yml").read_text(encoding="utf-8")
-        for name, var in names.items():
-            self.assertIn("%s: ${{ secrets.%s }}" % (var, var), workflow,
-                          "deploy.yml не пробрасывает %s для воркера %s" % (var, name))
+        self.assertIn("secrets.NODE_DEPLOY_SECRET", workflow)
+        self.assertIn("src/enroll_nodes.py", workflow)
+        self.assertNotIn("secrets.PRO_WORKER_SECRET", workflow)
 
     def test_service_slugs_and_notes_in_services_json(self):
         doc = generate.parse(str(ROOT / "services.yaml"))

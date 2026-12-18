@@ -1,6 +1,7 @@
+import { createReadStream, readFileSync } from "node:fs";
+import { enrollNodes } from "@/lib/node-enrollment";
 import { NetGrid } from "@/lib/netgrid";
 import {checkDomain,previewList,publishList,registryOverview} from "@/lib/domain-registry";
-import {createReadStream} from "node:fs";
 import {Readable} from "node:stream";
 import {familyOverview,familyAction} from "@/lib/family-admin";
 import { manualDedicated } from "@/lib/dedicated-access";
@@ -15,6 +16,7 @@ import { manualDedicated } from "@/lib/dedicated-access";
  *   grant <email> <days>          выдать/продлить доступ вручную (без оплаты)
  *   revoke <email>                отключить доступ (expired)
  *   node add <name> <kind> [ip]   зарегистрировать ноду (kind: free_primary | pro_dns | pro_worker | dedicated); печатает секрет один раз
+ *   node enroll                  зарегистрировать ноды из JSON в stdin (GitHub Actions)
  *   node list
  *   resend-link <email>           отправить ссылку входа
  *   webhook replay <id>           переиграть сохранённый вебхук
@@ -100,6 +102,19 @@ async function main(argv: string[]): Promise<number> {
     }
     case "node": {
       const [sub, name, kind, ip] = rest;
+      if (sub === "enroll") {
+        const input = readFileSync(0, "utf8");
+        let manifest: unknown;
+        try {
+          manifest = JSON.parse(input);
+        } catch {
+          throw new Error("node enroll ожидает JSON в stdin");
+        }
+        const { created, disabled } = await enrollNodes(manifest, CLI.email);
+        console.log("Новые ноды:", created.join(", ") || "нет");
+        if (disabled.length) console.warn("Остались отключены:", disabled.join(", "));
+        return 0;
+      }
       if (sub === "list") {
         for (const n of await admin.listNodes()) console.log(`${n.name}\t${n.kind}\t${n.ip ?? "-"}\t${n.enabled ? "on" : "off"}\tlast_seen=${n.lastSeenAt?.toISOString() ?? "-"}`);
         return 0;
@@ -191,7 +206,7 @@ async function main(argv: string[]): Promise<number> {
       console.log(JSON.stringify(await buildAclSnapshot(), null, 2));
       return 0;
     default:
-      console.log("команды: dedicated grant <email> <days> [location] [--provision] | dedicated revoke <email> | users | subs | grant <email> <days> | revoke <email> | node add <name> <kind> [ip] | node list | resend-link <email> | webhook replay <id> | cert names|status | supercell status|check | blockwatch status|check [ip...] | policy | acl");
+      console.log("команды: dedicated grant <email> <days> [location] [--provision] | dedicated revoke <email> | users | subs | grant <email> <days> | revoke <email> | node add <name> <kind> [ip] | node enroll | node list | resend-link <email> | webhook replay <id> | cert names|status | supercell status|check | blockwatch status|check [ip...] | policy | acl");
       return cmd ? 1 : 0;
   }
 }

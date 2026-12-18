@@ -3,7 +3,7 @@ name: Deploy (DNS/proxy nodes)
 # Раскатывает конфиги и демоны на Python/nginx-ноды:
 #   * Free-кластер (primary 153.80.200.170 + воркеры из cluster-nodes.json) — всегда;
 #   * Pro-ноды (pro.dns_ip + pro.workers из services.yaml) — при deploy_pro=true
-#     (нужны секреты PRO_DNS_SECRET и по одному на Pro-воркер — <NAME>_SECRET, выданные `pnpm admin node add`).
+#     Новые ноды регистрируются через SSH на CP. NODE_DEPLOY_SECRET остаётся на runner.
 #   Единый TLS-сертификат раздаёт control plane: Free primary забирает его по FREE_PRIMARY_SECRET.
 # Сайт/кабинет/API (pereval.top) деплоит отдельный workflow web.yml.
 
@@ -49,12 +49,42 @@ jobs:
           python3 src/generate.py services.yaml "$SUTTON_IP_ADDRESS"
           python3 -m unittest discover -s tests
 
+      - name: Prepare node credentials and register new nodes
+        env:
+          NODE_DEPLOY_SECRET: ${{ secrets.NODE_DEPLOY_SECRET }}
+          DEPLOY_PRO: ${{ inputs.deploy_pro }}
+          CP_HOST: ${{ secrets.CP_HOST }}
+          CP_SSH_KEY: ${{ secrets.CP_SSH_KEY }}
+          CP_SSH_USER: ${{ secrets.CP_SSH_USER }}
+          # Сохраняем ключи уже зарегистрированных нод. Для новых строк здесь не нужно.
+          LEGACY_FREE_PRIMARY_SECRET: ${{ secrets.FREE_PRIMARY_SECRET }}
+          LEGACY_PRO_DNS_SECRET: ${{ secrets.PRO_DNS_SECRET }}
+          LEGACY_WORKER_PWEU_D_1_SECRET: ${{ secrets.PWEU_D_1_SECRET }}
+          LEGACY_WORKER_PWUS_D_2_SECRET: ${{ secrets.PWUS_D_2_SECRET }}
+          LEGACY_WORKER_PWEU_AI_1_SECRET: ${{ secrets.PWEU_AI_1_SECRET }}
+          LEGACY_WORKER_PWEU_AI_2_SECRET: ${{ secrets.PWEU_AI_2_SECRET }}
+          LEGACY_WORKER_PWUS_AI_3_SECRET: ${{ secrets.PWUS_AI_3_SECRET }}
+          LEGACY_WORKER_PWUS_AI_4_SECRET: ${{ secrets.PWUS_AI_4_SECRET }}
+        run: |
+          set -euo pipefail
+          umask 077
+          dir="$(mktemp -d)"
+          trap 'rm -rf "$dir"' EXIT
+          args=()
+          if [[ "$DEPLOY_PRO" == true ]]; then args+=(--pro); fi
+          python3 src/enroll_nodes.py "$RUNNER_TEMP/node-credentials" "${args[@]}" > "$dir/manifest"
+          if [[ -s "$dir/manifest" ]]; then
+            printf '%s\n' "$CP_SSH_KEY" > "$dir/key"
+            ssh -i "$dir/key" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new \
+              "$CP_SSH_USER@$CP_HOST" 'cd /opt/pereval && docker compose exec -T app ./docker-entrypoint.sh admin node enroll' < "$dir/manifest"
+          fi
+          echo "NODE_SECRETS_DIR=$RUNNER_TEMP/node-credentials" >> "$GITHUB_ENV"
+
       - name: Deploy Free cluster (workers, then primary)
         env:
           SUTTON_IP_ADDRESS: ${{ secrets.SUTTON_IP_ADDRESS }}
           SUTTON_SSH_KEY: ${{ secrets.SUTTON_SSH_KEY }}
           SUTTON_SSH_USER: ${{ secrets.SUTTON_SSH_USER }}
-          FREE_PRIMARY_SECRET: ${{ secrets.FREE_PRIMARY_SECRET }}
           CP_ORIGIN: ${{ secrets.CP_ORIGIN }}
           # Optional per-worker secrets (referenced via ssh_user_env / ssh_key_env in services.yaml):
 #          WORKER1_SSH_USER: ${{ secrets.WORKER1_SSH_USER }}
@@ -73,17 +103,6 @@ jobs:
           SUTTON_IP_ADDRESS: ${{ secrets.SUTTON_IP_ADDRESS }}
           SUTTON_SSH_KEY: ${{ secrets.PRO_SSH_KEY || secrets.SUTTON_SSH_KEY }}
           SUTTON_SSH_USER: ${{ secrets.PRO_SSH_USER || secrets.SUTTON_SSH_USER }}
-          PRO_DNS_SECRET: ${{ secrets.PRO_DNS_SECRET }}
-          # Секрет на каждый Pro-воркер: <NAME>_SECRET по имени воркера в services.yaml (или его secret_env).
-          # Выдаётся `pnpm admin node add <name> pro_worker <ip>`; при добавлении воркера — добавить строку сюда.
-          PWEU_D_1_SECRET: ${{ secrets.PWEU_D_1_SECRET }}
-          PWUS_D_2_SECRET: ${{ secrets.PWUS_D_2_SECRET }}
-          PWEU_AI_1_SECRET: ${{ secrets.PWEU_AI_1_SECRET }}
-          PWEU_AI_2_SECRET: ${{ secrets.PWEU_AI_2_SECRET }}
-          PWUS_AI_3_SECRET: ${{ secrets.PWUS_AI_3_SECRET }}
-          PWUS_AI_4_SECRET: ${{ secrets.PWUS_AI_4_SECRET }}
-          # Общий запасной секрет: используется, если переменная воркера не задана (нода в CP видна как одна).
-          PRO_WORKER_SECRET: ${{ secrets.PRO_WORKER_SECRET }}
           CP_ORIGIN: ${{ secrets.CP_ORIGIN }}
         run: |
           SSH_KEY_FILE="$(mktemp)"
@@ -91,3 +110,36 @@ jobs:
           chmod 600 "$SSH_KEY_FILE"
           printf '%s\n' "$SUTTON_SSH_KEY" > "$SSH_KEY_FILE"
           ./deploy.sh "$SUTTON_IP_ADDRESS" "$SSH_KEY_FILE" "$SUTTON_SSH_USER" --pro
+
+      - name: Remove node credentials
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/node-credentials"
+
+      - name: Check node connectivity from control plane
+        if: ${{ inputs.deploy_pro }}
+        env:
+          CP_HOST: ${{ secrets.CP_HOST }}
+          CP_SSH_KEY: ${{ secrets.CP_SSH_KEY }}
+          CP_SSH_USER: ${{ secrets.CP_SSH_USER }}
+        run: |
+          set -euo pipefail
+          key="$(mktemp)"
+          trap 'rm -f "$key"' EXIT
+          printf '%s\n' "$CP_SSH_KEY" > "$key"
+          # Wait for the next one-minute nodewatch cycle and an agent long poll.
+          sleep 70
+          ssh -i "$key" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new \
+            "$CP_SSH_USER@$CP_HOST" 'cd /opt/pereval && docker compose exec -T postgres psql -X -v ON_ERROR_STOP=1 -U pereval -d pereval -P pager=off' <<'SQL'
+          select now() as checked_at, value->>'checkedAt' as nodewatch_at
+          from settings where key='nodewatch:status';
+          select h->>'tier' as cluster, h->>'ip' as ip, h->>'reachable' as tcp443,
+                 h->>'latencyMs' as ms, s->>'reachable' as stats
+          from settings cross join lateral jsonb_array_elements(value->'health') h
+          left join lateral jsonb_array_elements(value->'nodes') s
+            on s->>'tier'=h->>'tier' and s->>'ip'=h->>'ip'
+          where key='nodewatch:status' and h->>'tier' in ('free','pro') order by 1,2;
+          select name, kind, ip, enabled, round(extract(epoch from now()-last_seen_at)) as last_seen_seconds
+          from nodes where kind in ('free_primary','pro_dns','pro_worker') order by kind,name;
+          select count(*) as dedicated_enabled, count(*) filter (where last_seen_at > now()-interval '10 minutes') as dedicated_recent
+          from nodes where kind='dedicated' and enabled;
+          SQL

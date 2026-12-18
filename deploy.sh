@@ -121,7 +121,8 @@ usage() {
   ./deploy.sh 203.0.113.10 ~/.ssh/id_ed25519 root --role pro-dns
   ./deploy.sh 153.80.200.170 ~/.ssh/id_ed25519 ubuntu --port 2222 --dry-run
 
-Секреты нод (см. web: pnpm admin node add): FREE_PRIMARY_SECRET (Free primary: забирает единый TLS-сертификат
+В Actions ключи готовит src/enroll_nodes.py в NODE_SECRETS_DIR.
+При ручном запуске секреты нод (см. web: pnpm admin node add): FREE_PRIMARY_SECRET (Free primary: забирает единый TLS-сертификат
 с control plane), PRO_DNS_SECRET, и по одному на Pro-воркер — в переменных окружения, попадут в /etc/pereval/node.env.
 Секрет Pro-воркера берётся из переменной secret_env воркера в services.yaml (по умолчанию <NAME>_SECRET,
 например PRO_WORKER_AI_1_SECRET), а если она пуста — из общего PRO_WORKER_SECRET.
@@ -448,30 +449,38 @@ resolve_pro_worker_secret_var() {
 	fi
 }
 
-# Готовит $LOCAL_STAGE/node.pro-worker.env для конкретного воркера (вызывается перед каждым deploy_node pro-worker).
-# Без секрета файл удаляется: на ноде останется прежний /etc/pereval/node.env.
-stage_pro_worker_env() {
-	local w_name="$1" secret_env="$2"
-	local var
-	var=$(resolve_pro_worker_secret_var "$secret_env")
-	rm -f "$LOCAL_STAGE/node.pro-worker.env"
-	if [[ -z $var ]]; then
-		[[ -n $w_name ]] && warn "pro-worker $w_name: нет секрета ни в ${secret_env:-secret_env}, ни в PRO_WORKER_SECRET — node.env на ноде не обновляется"
-		return 0
-	fi
-	cat >"$LOCAL_STAGE/node.pro-worker.env" <<EOF
-CP_ORIGIN=$CP_ORIGIN
-NODE_SECRET=${!var}
-TRUSTED_IPS=$PRO_DNS_IP,$PRO_CP_IP,$CLUSTER_PRIMARY
-EOF
-	chmod 600 "$LOCAL_STAGE/node.pro-worker.env"
-	if [[ -n $w_name ]]; then
-		if [[ $var == PRO_WORKER_SECRET && -n $secret_env ]]; then
-			warn "pro-worker $w_name: переменная $secret_env не задана — используется общий PRO_WORKER_SECRET (в CP нода будет видна как общая)"
-		else
-			info "pro-worker $w_name: node.env из $var"
+# LOCAL_STAGE переиспользуется: в архиве допустим только ключ текущей ноды.
+stage_node_env() {
+	local role="$1" ip="$2" secret_env="$3" var="" token=""
+	local dst="$LOCAL_STAGE/node.env"
+	rm -f "$dst"
+	[[ $role != worker ]] || return 0
+	if [[ -n ${NODE_SECRETS_DIR:-} ]]; then
+		local file="$NODE_SECRETS_DIR/$role-$ip"
+		[[ -s $file ]] || die "нет подготовленного ключа для $role ($ip)"
+		token=$(<"$file")
+	else
+		case "$role" in
+			primary) var=FREE_PRIMARY_SECRET ;;
+			pro-dns) var=PRO_DNS_SECRET ;;
+			pro-worker) var=$(resolve_pro_worker_secret_var "$secret_env") ;;
+		esac
+		if [[ -z $var || -z ${!var:-} ]]; then
+			warn "$role ($ip): секрет не задан, node.env на ноде не обновляется"
+			return 0
 		fi
+		[[ $var != PRO_WORKER_SECRET ]] || warn "$role ($ip): используется старый общий PRO_WORKER_SECRET"
+		token=${!var}
 	fi
+	(
+		umask 077
+		printf 'CP_ORIGIN=%s\nNODE_SECRET=%s\n' "$CP_ORIGIN" "$token"
+		case "$role" in
+			pro-dns) printf 'PRO_DNS_IP=%s\nPRO_DOMAIN=%s\n' "$PRO_DNS_IP" "$PRO_DOMAIN" ;;
+			pro-worker) printf 'TRUSTED_IPS=%s,%s,%s\n' "$PRO_DNS_IP" "$PRO_CP_IP" "$CLUSTER_PRIMARY" ;;
+		esac
+	) > "$dst"
+	chmod 600 "$dst"
 }
 
 # ----------------------------------------- формирование apply.sh в stage
@@ -486,27 +495,6 @@ prepare_local_stage() {
 	for f in "${LOCAL_FILES[@]}"; do
 		info "$f ($(wc -c <"$f" | tr -d ' ') байт)"
 	done
-
-	# секреты нод (из GitHub Secrets / окружения) — попадут в /etc/pereval/node.env
-	if [[ -n ${FREE_PRIMARY_SECRET:-} ]]; then
-		cat >"$LOCAL_STAGE/node.primary.env" <<EOF
-CP_ORIGIN=$CP_ORIGIN
-NODE_SECRET=$FREE_PRIMARY_SECRET
-EOF
-		chmod 600 "$LOCAL_STAGE/node.primary.env"
-		info "подготовлен node.env для Free primary (cert_sync)"
-	fi
-	if [[ -n ${PRO_DNS_SECRET:-} ]]; then
-		cat >"$LOCAL_STAGE/node.pro-dns.env" <<EOF
-CP_ORIGIN=$CP_ORIGIN
-NODE_SECRET=$PRO_DNS_SECRET
-PRO_DNS_IP=$PRO_DNS_IP
-PRO_DOMAIN=$PRO_DOMAIN
-EOF
-		chmod 600 "$LOCAL_STAGE/node.pro-dns.env"
-		info "подготовлен node.env для pro-dns"
-	fi
-	stage_pro_worker_env "" ""
 
 	cat >"$LOCAL_STAGE/apply.sh" <<'REMOTE'
 #!/usr/bin/env bash
@@ -1563,7 +1551,9 @@ deploy_node() {
 	if ((DRY_RUN)); then
 		step "Пробный запуск [$node_role: $node_name ($target:$node_port)], изменений не будет"
 		info "SSH-пользователь: $node_user | SSH-ключ: $node_key | порт: $node_port | роль: $node_role"
-		if [[ $node_role == "pro-worker" ]]; then
+		if [[ -n ${NODE_SECRETS_DIR:-} && $node_role != worker ]]; then
+			info "секрет ноды: NODE_SECRETS_DIR/$node_role-$node_ip"
+		elif [[ $node_role == "pro-worker" ]]; then
 			local dry_secret_var
 			dry_secret_var=$(resolve_pro_worker_secret_var "$node_secret_env")
 			info "секрет ноды: ${dry_secret_var:-не задан (${node_secret_env:-secret_env} / PRO_WORKER_SECRET пусты — node.env не обновится)}"
@@ -1741,7 +1731,7 @@ PRE
 		|| die "на сервере $node_ip отсутствует tar после автоустановки"
 
 	prepare_local_stage
-	[[ $node_role == "pro-worker" ]] && stage_pro_worker_env "$node_name" "$node_secret_env"
+	stage_node_env "$node_role" "$node_ip" "$node_secret_env"
 
 	local stamp
 	stamp=$(date +%Y%m%d-%H%M%S)
@@ -1749,7 +1739,7 @@ PRE
 
 	step "Передаю файлы на $node_ip в $stage"
 	if ! COPYFILE_DISABLE=1 tar -cf - -C "$LOCAL_STAGE" . \
-		| ssh "${ssh_opts[@]}" "$target" "mkdir -p '$stage' && (tar --warning=no-unknown-keyword -xf - -C '$stage' 2>/dev/null || tar -xf - -C '$stage')"; then
+		| ssh "${ssh_opts[@]}" "$target" "umask 077 && mkdir '$stage' && (tar --warning=no-unknown-keyword -xf - -C '$stage' 2>/dev/null || tar -xf - -C '$stage')"; then
 		die "не удалось передать файлы на сервер $node_ip"
 	fi
 
@@ -1758,10 +1748,10 @@ PRE
 	if ((is_pro)); then
 		local trusted="$PRO_DNS_IP,$PRO_CP_IP,$CLUSTER_PRIMARY"
 		ssh "${ssh_opts[@]}" "$target" \
-			"$sudo_cmd bash -c 'if [ -f \"$stage/node.$node_role.env\" ]; then cp \"$stage/node.$node_role.env\" \"$stage/node.env\"; fi; bash \"$stage/apply-pro.sh\" \"$stage\" \"$stamp\" \"$node_ip\" \"$PRO_DOMAIN\" \"$node_role\" \"$PRO_DNS_IP\" \"$trusted\" \"$CP_ORIGIN\"'" || apply_rc=$?
+			"$sudo_cmd bash -c 'bash \"$stage/apply-pro.sh\" \"$stage\" \"$stamp\" \"$node_ip\" \"$PRO_DOMAIN\" \"$node_role\" \"$PRO_DNS_IP\" \"$trusted\" \"$CP_ORIGIN\"'" || apply_rc=$?
 	else
 		ssh "${ssh_opts[@]}" "$target" \
-			"$sudo_cmd bash -c 'if [ -f \"$stage/node.$node_role.env\" ]; then cp \"$stage/node.$node_role.env\" \"$stage/node.env\"; fi; bash \"$stage/apply.sh\" \"$stage\" \"$stamp\" \"$node_ip\" \"$DOMAIN\" \"$node_role\" \"$FREE_DOMAINS\" \"$CP_ORIGIN\" \"$CERT_DOMAINS\"'" || apply_rc=$?
+			"$sudo_cmd bash -c 'bash \"$stage/apply.sh\" \"$stage\" \"$stamp\" \"$node_ip\" \"$DOMAIN\" \"$node_role\" \"$FREE_DOMAINS\" \"$CP_ORIGIN\" \"$CERT_DOMAINS\"'" || apply_rc=$?
 	fi
 
 	ssh "${ssh_opts[@]}" "$target" "rm -rf '$stage'" 2>/dev/null || true
