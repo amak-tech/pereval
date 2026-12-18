@@ -18,6 +18,8 @@ import {
   UserCheck,
 } from "lucide-react";
 import { CopyButton } from "@/components/CopyButton";
+import { ProxyRoutes, RouteNode } from "@/components/check/ProxyRoutes";
+import { proxyRoutes, type PoolProbes } from "@/lib/proxy-routes";
 import { AdvancedCommands } from "@/components/check/AdvancedCommands";
 import { catalog } from "@/lib/catalog";
 import { SITE } from "@/content/site";
@@ -120,6 +122,7 @@ function formatDateTime(iso: string | null): string {
 export function DiagnosticsClient() {
   const [context, setContext] = useState<CheckContextResponse | null>(null);
   const [beacon, setBeacon] = useState<BeaconResult | null>(null);
+  const [poolProbes, setPoolProbes] = useState<PoolProbes | null>(null);
   const [beaconRunning, setBeaconRunning] = useState(false);
 
   const [nodeProbes, setNodeProbes] = useState<LiveNodeProbe[]>(() => {
@@ -142,7 +145,7 @@ export function DiagnosticsClient() {
   const runIdRef = useRef(0);
 
   const running =
-    beaconRunning ||
+    beaconRunning || poolProbes === null ||
     serviceProbes.some((p) => p.state === "running") ||
     nodeProbes.some((n) => n.state === "running");
 
@@ -150,6 +153,8 @@ export function DiagnosticsClient() {
     const myRun = ++runIdRef.current;
     setBeaconRunning(true);
     setBeacon(null);
+    setContext(null);
+    setPoolProbes(null);
     setIpv6({ state: "skipped" });
     setServiceProbes((ps) => ps.map((p) => ({ ...p, state: "running", ms: null })));
     setNodeProbes((ns) => ns.map((n) => ({ ...n, state: "running", ms: null })));
@@ -184,6 +189,12 @@ export function DiagnosticsClient() {
       setBeaconRunning(false);
     });
 
+    const poolPromise = Promise.all(Object.entries(catalog.meta.proxy_checks ?? {}).map(
+      async ([pool, host]) => [pool, await runBeaconProbe(`https://${host}/ping`)] as const,
+    )).then(entries => {
+      if (runIdRef.current === myRun) setPoolProbes(Object.fromEntries(entries));
+    });
+
     const nodeTargets: { id: "free" | "pro"; host: string }[] = [{ id: "free", host: freeHost }];
     if (proHost) nodeTargets.push({ id: "pro", host: proHost });
 
@@ -210,7 +221,7 @@ export function DiagnosticsClient() {
         })
       : Promise.resolve();
 
-    await Promise.all([beaconPromise, ...nodePromises, ...servicePromises, ipv6Promise]);
+    await Promise.all([beaconPromise, poolPromise, ...nodePromises, ...servicePromises, ipv6Promise]);
     if (runIdRef.current === myRun) {
       setLastRunAt(new Date().toISOString());
     }
@@ -255,11 +266,20 @@ export function DiagnosticsClient() {
   const proAccount = dedicatedActive || (beacon?.state === "ok" && beacon.tier === "none" && context?.dedicated)
     ? null
     : context?.account ?? null;
-  const disabledCategories = dedicatedActive ? context?.dedicated?.disabledCategories : proAccount?.disabledCategories;
+  const routes = beacon ? proxyRoutes(context, beacon, poolProbes ?? {}) : [];
+  const disabledCategories = dedicatedActive || (context?.dedicated && routes[0]?.tier === "dedicated")
+    ? context?.dedicated?.disabledCategories
+    : routes.some(r => r.tier === "free") ? undefined : proAccount?.disabledCategories;
   const domainCheck = useMemo(() => {
     if (!domainInput.trim()) return null;
     return lookupDomainInCatalog(domainInput, catalog, disabledCategories);
   }, [domainInput, disabledCategories]);
+
+  const domainRoutes = domainCheck && (domainCheck.status === "free" || domainCheck.status === "pro") && !domainCheck.categoryDisabled
+    ? routes.filter(r => r.tier === "dedicated" ||
+      (r.pool === domainCheck.pool && (r.tier === "pro" || domainCheck.status === "free") &&
+        !(r.tier === "pro" && proAccount?.disabledCategories.includes(domainCheck.categoryId))))
+    : [];
 
   const targetDomain =
     domainCheck && domainCheck.status !== "invalid" ? domainCheck.normalizedHost : "claude.ai";
@@ -268,13 +288,14 @@ export function DiagnosticsClient() {
     if (!beacon || running) return null;
     return computeVerdict({
       beacon,
+      poolProbes,
       probes: completedProbes,
       account: proAccount,
       dedicated: context?.dedicated,
       ipv6,
       domainCheck,
     });
-  }, [beacon, running, completedProbes, proAccount, context?.dedicated, ipv6, domainCheck]);
+  }, [beacon, poolProbes, running, completedProbes, proAccount, context?.dedicated, ipv6, domainCheck]);
 
   const supportReport = useMemo(() => {
     if (!verdict || !beacon) return "";
@@ -472,7 +493,7 @@ export function DiagnosticsClient() {
               </span>
             </div>
             <p className="m-0 mt-2 font-mono text-[14.5px] font-semibold text-ink">
-              {context?.detectedIp || "Определяем…"}
+              {context?.detectedIp || (beaconRunning ? "Определяем…" : "Не удалось определить IP")}
             </p>
             <p className="m-0 mt-1 text-xs text-mute">
               {ipv6.state === "reachable" ? (
@@ -487,6 +508,10 @@ export function DiagnosticsClient() {
             </p>
           </div>
         </div>
+
+        {beacon && (
+          <ProxyRoutes routes={routes} ip={context?.detectedIp} pending={!poolProbes} signedIn={!!context?.account} />
+        )}
 
         {/* Состояние Pro-аккаунта (если авторизован) */}
         {proAccount ? (
@@ -664,6 +689,13 @@ export function DiagnosticsClient() {
                   {domainCheck.note ? ` · ${domainCheck.note}` : ""}
                 </p>
 
+                {domainRoutes.map(route => (
+                  <div key={route.tier} className="flex flex-wrap items-baseline gap-2">
+                    <span>Прокси {BEACON_TIER_NAMES[route.tier]}</span>
+                    <RouteNode route={route} pending={!poolProbes} />
+                  </div>
+                ))}
+
                 {domainCheck.categoryDisabled ? (
                   <p className="m-0 rounded-lg bg-warn-bg px-3 py-2 text-warn">
                     Категория «{domainCheck.categoryName}» сейчас отключена.{" "}
@@ -679,7 +711,7 @@ export function DiagnosticsClient() {
                     </Link>
                     .
                   </p>
-                ) : beacon?.state === "ok" && beacon.tier === "none" ? (
+                ) : beacon?.state === "ok" && beacon.tier === "none" && !domainRoutes.some(r => r.observed) ? (
                   <p className="m-0 rounded-lg bg-err-bg px-3 py-2 text-err">
                     Сайт поддерживается, но DNS Перевала сейчас не активен в этом браузере — сначала примените настройки DNS.
                   </p>

@@ -1,3 +1,4 @@
+import { catalog } from "@/lib/catalog";
 import { sql } from "@/lib/db/client";
 import { handle, json } from "@/lib/http";
 import { clientIp, isPublicIPv4 } from "@/lib/ip";
@@ -5,6 +6,13 @@ import { clientIp, isPublicIPv4 } from "@/lib/ip";
 export async function GET(req: Request) {
   return handle(async () => {
     const ip = clientIp(req.headers);
+    // A pool probe reaches us over a TCP connection opened by the relay.
+    // Never echo the visitor's IP when the request came directly.
+    for (const tier of ["free", "pro"] as const) {
+      if ((tier === "free" && ip === catalog.free.dns_ip) || catalog[tier]?.workers.some(w => w.ip === ip)) {
+        return json({ pereval: true, tier, mode: "proxy", nodeIp: ip });
+      }
+    }
     // The Dedicated SNI relay opens the upstream TCP connection from its own IPv4.
     const [node] = isPublicIPv4(ip)
       ? await sql()`select 1 from dedicated_instances i
@@ -18,7 +26,7 @@ export async function GET(req: Request) {
         limit 1`
       : [];
     return json(node
-      ? { pereval: true, tier: "dedicated", mode: "proxy" }
+      ? { pereval: true, tier: "dedicated", mode: "proxy", nodeIp: ip }
       : { pereval: false, tier: "none", mode: "none" });
   });
 }

@@ -1101,6 +1101,7 @@ def free_policy_map_json(doc, primary_ip):
         ("free_domains", free_domains(doc)),
         ("check_domain", check_domain(doc)),
         ("check_ip", primary_ip),
+        ("proxy_checks", proxy_checks(doc, doc.nodes)),
         ("dns_ip", primary_ip),
         ("primary", primary_ip),
         ("include_primary_in_dns", bool(doc.nodes.include_primary_in_dns)),
@@ -1153,6 +1154,7 @@ def pro_policy_map_json(doc):
         ("domain", doc.pro.domain),
         ("check_domain", check_domain(doc)),
         ("check_ip", doc.pro.dns_ip),
+        ("proxy_checks", proxy_checks(doc, doc.pro)),
         ("dns_ip", doc.pro.dns_ip),
         ("probe_sni", doc.nodes.probe_sni or "claude.ai"),
         ("max_clients", doc.pro.max_clients),
@@ -1221,6 +1223,7 @@ def services_json(doc, primary_ip):
             ("name", doc.meta.get("name", "")),
             ("origin", doc.meta.get("origin", "").rstrip("/")),
             ("check_domain", check_domain(doc)),
+            ("proxy_checks", {**proxy_checks(doc, doc.nodes), **proxy_checks(doc, doc.pro)}),
             ("cert_domains", cert_domains(doc)),
         ])),
         ("free", OrderedDict([
@@ -1302,6 +1305,17 @@ def check_domain(doc):
     return "check.%s" % site if site else "check.%s" % extract_domain(doc)
 
 
+def proxy_checks(doc, cluster):
+    """Имена в зоне wildcard-сертификата. Пулы допускают подчёркивания, DNS-имена — нет."""
+    return {pool: "check-%s-proxy.%s" % (pool.replace("_", "-"), site_domain(doc))
+            for pool in cluster.pools}
+
+
+def proxy_check_targets(doc, cluster):
+    return "\n".join("        %-32s %s:443;" % (host, site_domain(doc))
+                     for host in proxy_checks(doc, cluster).values())
+
+
 def free_domains(doc):
     """Все имена, по которым доступен Free DNS: основное, затем legacy."""
     main = extract_domain(doc)
@@ -1360,6 +1374,7 @@ def build_values(doc, ip, source):
     pools = doc.nodes.pools_dict()
     by_pool = doc.free_healthy_by_pool(ip)
     dpools = domain_pools(doc.categories)
+    dpools.update({host: pool for pool, host in proxy_checks(doc, doc.nodes).items()})
     pro_domain = doc.pro.domain or "pro.%s" % site_domain(doc)
     values = {
         "name": doc.meta.get("name", ""),
@@ -1367,6 +1382,8 @@ def build_values(doc, ip, source):
         "origin": doc.meta.get("origin", "").rstrip("/"),
         "site_domain": site_domain(doc),
         "check_domain": check_domain(doc),
+        "proxy_check_targets": proxy_check_targets(doc, doc.nodes),
+        "route_preview_allow": "allow %s;" % doc.pro.cp_ip if doc.pro.cp_ip else "",
         "domain": domain,
         "free_domain": domain,
         "free_domains": " ".join(fdomains),
@@ -1405,6 +1422,7 @@ def pro_values(doc, base):
         "service_count": str(sum(len(c.services) for c in cats)),
         "sni_entries": map_entries(cats, "$ssl_preread_server_name:443", exclude_value="127.0.0.1:9"),
         "host_entries": map_entries(cats, "$host", exclude_value='""'),
+        "proxy_check_targets": proxy_check_targets(doc, doc.pro),
         "pro_worker_ips": " ".join(pro_workers_ips),
         "pro_worker_ips_nft": ", ".join(pro_workers_ips),
         "trusted_probe_ips_nft": ", ".join(ipx for ipx in [doc.pro.dns_ip, doc.pro.cp_ip, doc.nodes.primary] if ipx),

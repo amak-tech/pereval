@@ -147,6 +147,8 @@ class PolicyMap:
             except (TypeError, ValueError):
                 self.max_clients = None
         self.pools = poolrouting.normalize_pools(data.get("pools") or {})
+        self.proxy_checks = {host: pool for pool, host in (data.get("proxy_checks") or {}).items()
+                             if pool in self.pools}
         self.regions = dict(data.get("regions") or {}) if isinstance(data.get("regions"), dict) else {}
         self.workers = [
             dict(w) for w in (data.get("workers") or [])
@@ -934,6 +936,14 @@ class ProDnsServer:
 
     # ------------------------------------------------------------- решения
 
+    def pick_worker(self, key, pool, region=None, now=None, preview=False):
+        return poolrouting.pick_for_client(
+            key, pool, self.policy_map.pools, self.healthy_by_pool,
+            last_resort=self.last_resort_ips, weights=self.weights,
+            node_limits=self.node_limits, quota_tracker=self.quota_tracker, now=now,
+            preferred_region=region, worker_regions=self.worker_regions, preview=preview,
+        )
+
     def decide(self, q: dnscommon.Question, ident: Identity, now: float = None):
         """Чистая функция решения: (действие, детали). Действия: refused | ratelimited |
         forward | synth_a | nodata. Для synth_a детали = IP воркера (или None, если
@@ -965,6 +975,17 @@ class ProDnsServer:
             if q.qtype in NODATA_QTYPES:
                 return D_NODATA, self.check_domain, None
             return D_FORWARD, "qtype", None
+        pool = self.policy_map.proxy_checks.get(qname_norm)
+        if pool and self.tier != "dedicated":
+            # Проба проходит через настоящий SNI-релей, но не занимает место в пуле.
+            if q.qtype in NODATA_QTYPES:
+                return D_NODATA, qname_norm, None
+            if q.qtype == dnscommon.QTYPE_A:
+                region = ident.user.get("preferred_region") if self.tier == "pro" else None
+                ip = self.pick_worker(self._sticky_client_key(ident), pool, region, now, preview=True)
+                if ip:
+                    return D_SYNTH_A, ip, None
+            return D_NODATA, qname_norm, None
         if self.policy_map.is_passthrough(q.qname):
             return D_FORWARD, "passthrough", None
         dom, info = self.policy_map.match(q.qname)
@@ -981,19 +1002,7 @@ class ProDnsServer:
                 return D_NODATA, dom, info
             sticky_key = self._sticky_client_key(ident, info["service"])
             preferred_region = ident.user.get("preferred_region") if self.tier == "pro" else None
-            ip = poolrouting.pick_for_client(
-                sticky_key,
-                info["pool"],
-                self.policy_map.pools,
-                self.healthy_by_pool,
-                last_resort=self.last_resort_ips,
-                weights=self.weights,
-                node_limits=self.node_limits,
-                quota_tracker=self.quota_tracker,
-                now=now,
-                preferred_region=preferred_region,
-                worker_regions=self.worker_regions,
-            )
+            ip = self.pick_worker(sticky_key, info["pool"], preferred_region, now)
             if ip is None:
                 if self.all_worker_ips or self.last_resort_ips:
                     self.counters["over_quota"] += 1
@@ -1459,6 +1468,7 @@ class ProDnsServer:
             d: info.get("pool") or poolrouting.DEFAULT_POOL
             for d, info in self.policy_map.domains.items()
         }
+        domain_pools.update(self.policy_map.proxy_checks)
         workers = self.workers()
         if self.fail_open or not workers:
             healthy_workers = []
@@ -1925,6 +1935,21 @@ class ProDohServer(dnscommon.DohHttpServer):
         return resp
 
     async def handle_other(self, writer, req):
+        # Доступ через nginx только с адреса CP. Не вызываем resolve(): чтение
+        # маршрутов не должно менять квоты, ACL и время последнего DNS-запроса.
+        if req.path == "/check-routes" and req.method == "GET" and self.server.tier != "dedicated":
+            srv = self.server
+            region = None
+            if srv.tier == "free":
+                ip = dnscommon.normalize_ip(req.headers.get("x-check-ip"))
+                key = srv.identify_free(ip).key if ip else None
+            else:
+                key = req.headers.get("x-check-user")
+                region = req.headers.get("x-check-region")
+            routes = {p: srv.pick_worker(key, p, region, preview=True)
+                      for p in srv.policy_map.pools} if key else {}
+            await self.send_json(writer, 200, routes, keep_alive=req.keep_alive)
+            return req.keep_alive
         if req.path == "/metrics.json" and req.method in ("GET", "HEAD"):
             await self.send_json(writer, 200, self.server.metrics(), keep_alive=req.keep_alive)
             return req.keep_alive

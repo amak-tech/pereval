@@ -452,8 +452,11 @@ def pick_for_client(
     now: float = None,
     preferred_region: str = None,
     worker_regions: dict = None,
+    preview: bool = False,
 ):
     """Выбирает IP ноды пула для пользователя с учётом региона, sticky-сессии, весов и квоты max_clients.
+
+    preview=True проверяет те же условия без регистрации клиента и продления TTL.
 
     1. Строит упорядоченные тиры через iter_pool_candidate_tiers() («пул важнее региона»).
     2. Внутри тира упорядочивает ноды по взвешенному HRW от ключа '<pool>\\x00<client_key>'.
@@ -478,15 +481,17 @@ def pick_for_client(
         if quota_tracker is None:
             return ordered[0] if ordered else None
 
+        active = quota_tracker.has_active if preview else quota_tracker.refresh_if_active
+        admit = quota_tracker.can_admit if preview else quota_tracker.admit_or_refresh
         # Сначала сохраняем привязку, если у клиента уже есть активная сессия в этом тире
         for ip in ordered:
-            if quota_tracker.refresh_if_active(ip, ck, now=now):
+            if active(ip, ck, now=now):
                 return ip
 
         # Для нового клиента ищем первую ноду со свободным слотом
         for ip in ordered:
             limit = _node_limit(ip, pname, pools, node_limits)
-            if quota_tracker.admit_or_refresh(ip, ck, limit, now=now):
+            if admit(ip, ck, limit, now=now):
                 return ip
 
     return None

@@ -144,6 +144,27 @@ class DecisionTests(unittest.TestCase):
         self.assertFalse(srv.identify_ip("198.51.100.9").known)
         self.assertFalse(srv.identify_ip("garbage").known)
 
+    def test_pool_beacon_matches_assignment_without_reserving_or_refreshing_slots(self):
+        host = "check-ai-proxy.pereval.test"
+        pm = dict(POLICY_MAP, proxy_checks={"ai": host}, max_clients=1)
+        srv = make_server(self.tmp, policy_map=pm)
+        ident = srv.identify_token(TOK_PROXY, "198.51.100.10")
+        srv.worker_regions = {W1: "us", W2: "eu", W3: "us"}
+        ident.user["preferred_region"] = "eu"
+        self.assertEqual(srv.decide(self.q(host), ident, now=10), (pro_dns.D_SYNTH_A, W2))
+        self.assertEqual(srv.quota_tracker.active_by_node(now=10), {})
+        self.assertEqual(srv.decide(self.q("claude.ai"), ident, now=10), (pro_dns.D_SYNTH_A, W2))
+        self.assertEqual(srv.decide(self.q(host), ident, now=300), (pro_dns.D_SYNTH_A, W2))
+        self.assertEqual(srv.quota_tracker.active_by_node(now=311), {})
+        for ip in (W1, W2, W3):
+            srv.quota_tracker.touch(ip, "other", now=312)
+        self.assertEqual(srv.decide(self.q(host), ident, now=313)[0], pro_dns.D_NODATA)
+        self.assertEqual(srv.decide(self.q("claude.ai"), ident, now=313)[:2], (pro_dns.D_FORWARD, "over_quota"))
+        for qt in pro_dns.NODATA_QTYPES:
+            self.assertEqual(srv.decide(self.q(host, qt), ident, now=314)[0], pro_dns.D_NODATA)
+        self.assertEqual(srv.decide(self.q(host), srv.identify_token(TOK_PLAIN, "1.1.1.1"))[0], pro_dns.D_FORWARD)
+        self.assertEqual(srv.decide(self.q(host), srv.identify_token(TOK_DENY, "1.1.1.1"))[0], pro_dns.D_REFUSED)
+
     def test_proxy_decisions(self):
         srv = self.srv
         ident = srv.identify_token(TOK_PROXY, "1.1.1.1")
@@ -768,6 +789,14 @@ class LiveServerTests(unittest.TestCase):
         rh = dict((k.strip().lower(), v.strip()) for k, v in (ln.split(":", 1) for ln in lines[1:] if ":" in ln))
         return status, rh, rbody
 
+    def test_pro_preview_matches_dns(self):
+        status, headers, body = self._http("GET", "/check-routes", {"X-Check-User": "u-proxy"})
+        self.assertEqual(status, 200)
+        self.assertIn("no-store", headers["cache-control"])
+        self.assertNotIn(b"u-proxy", body)
+        self.assertEqual(json.loads(body)["ai"], self.srv.pick_worker("u-proxy", "ai", preview=True))
+        self.assertEqual(json.loads(self._http("GET", "/check-routes")[2]), {})
+
     def test_doh_requires_token(self):
         q = tu.make_query("claude.ai", 1, qid=51)
         path = "/dns-query?dns=" + dnscommon.encode_base64url_dns(q)
@@ -910,6 +939,12 @@ class FreeTierAndQuotaTests(unittest.TestCase):
                     r_gpt = await srv.resolve(tu.make_query("chatgpt.com", 1), ident, "udp")
                     self.assertEqual(tu.a_answers(r_gpt)[0], ans)
                 self.assertEqual(set(ips_picked.values()), {W1, W2})
+                for ip in ("198.51.100.1", "198.51.100.2"):
+                    preview = await dnscommon.http_request(
+                        "http://127.0.0.1:%d/check-routes" % doh_port,
+                        headers={"X-Check-IP": ip, "X-Check-User": "ignored"},
+                    )
+                    self.assertEqual(json.loads(preview.body)["ai"], ips_picked[ip])
 
                 # IPv4-mapped IPv6 нормализуется к /32, IPv6 — к /64
                 self.assertEqual(srv.identify_ip("::ffff:198.51.100.5").key, "198.51.100.5/32")

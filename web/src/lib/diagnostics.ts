@@ -15,7 +15,10 @@ export const CONTROL_PROBES: { id: string; name: string; host: string; url: stri
   { id: "jetbrains", name: "JetBrains", host: "jetbrains.com", url: "https://www.jetbrains.com/favicon.ico" },
 ];
 
+export type PoolRoutes = Record<string, string | null>;
+
 export type CheckAccountContext = {
+  routes?: PoolRoutes;
   authenticated: true;
   mode: "proxy" | "plain" | "deny";
   subscriptionStatus: string | null;
@@ -46,6 +49,7 @@ export type CheckContextResponse = {
     dohUrl: string;
     dotHost: string;
     workerIps: string[];
+    routes: PoolRoutes;
   };
   pro: {
     domain: string;
@@ -62,6 +66,7 @@ export type BeaconResult =
   | {
       state: "ok";
       pereval: boolean;
+      nodeIp?: string;
       tier: keyof typeof BEACON_TIER_NAMES | "none";
       mode: "proxy" | "none";
       ms: number;
@@ -72,10 +77,11 @@ export type BeaconResult =
       ms: number;
     };
 
-export function decodeBeacon(data: { pereval?: unknown; tier?: unknown; mode?: unknown }, ms: number): BeaconResult {
+export function decodeBeacon(data: { pereval?: unknown; tier?: unknown; mode?: unknown; nodeIp?: unknown }, ms: number): BeaconResult {
   const { tier, mode } = data;
   if (data.pereval === true && mode === "proxy" && (tier === "free" || tier === "pro" || tier === "dedicated")) {
-    return { state: "ok", pereval: true, tier, mode, ms };
+    const nodeIp = typeof data.nodeIp === "string" ? data.nodeIp : undefined;
+    return { state: "ok", pereval: true, tier, mode, ms, nodeIp };
   }
   return { state: "ok", pereval: false, tier: "none", mode: "none", ms };
 }
@@ -293,6 +299,7 @@ export function lookupDomainInCatalog(
 }
 
 export type VerdictInput = {
+  poolProbes?: Record<string, BeaconResult> | null;
   beacon: BeaconResult;
   probes: readonly ServiceProbeResult[];
   account: CheckAccountContext | null;
@@ -306,6 +313,19 @@ export function computeVerdict(input: VerdictInput): VerdictResult {
   const { beacon, probes, account, dedicated, ipv6, domainCheck } = input;
   const total = probes.length;
   const okCount = probes.filter((p) => p.ok).length;
+
+  const mixedRoutes = Object.values(input.poolProbes ?? {}).some(p =>
+    p.state === "ok" && p.nodeIp && (beacon.state === "error" || p.tier !== beacon.tier));
+  if (mixedRoutes) {
+    return {
+      kind: "partial",
+      tone: "warn",
+      causeLabel: "Разные результаты проверок",
+      title: "Прокси ответил, но проверка DNS дала другой результат",
+      summary: "Браузер мог сохранить старый адрес после смены DNS или сети. Подтверждённые узлы видны ниже.",
+      steps: [{ text: "Переподключитесь к сети и повторите проверку, чтобы обновить DNS-кэш." }],
+    };
+  }
 
   // 1. Маячок не ответил (сетевая ошибка / таймаут / блокировка)
   if (beacon.state === "error") {

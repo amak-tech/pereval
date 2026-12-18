@@ -2,7 +2,7 @@ import { and, desc, eq, gt, sql as dsql } from "drizzle-orm";
 import { auth } from "@/lib/auth";
 import { catalog } from "@/lib/catalog";
 import { db, schema } from "@/lib/db/client";
-import { type CheckAccountContext, type CheckContextResponse, type CheckDedicatedContext } from "@/lib/diagnostics";
+import { type CheckAccountContext, type CheckContextResponse, type CheckDedicatedContext, type PoolRoutes } from "@/lib/diagnostics";
 import { env } from "@/lib/env";
 import { handle, json } from "@/lib/http";
 import { clientIp, isPublicIPv4 } from "@/lib/ip";
@@ -10,6 +10,22 @@ import { dnsMode } from "@/lib/subscription";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+
+async function previewRoutes(domain: string, headers: Record<string, string>): Promise<PoolRoutes> {
+  try {
+    const response = await fetch(`https://${domain}/check-routes`, {
+      headers, cache: "no-store", redirect: "error", signal: AbortSignal.timeout(1500),
+    });
+    if (!response.ok) return {};
+    const data = await response.json();
+    // null означает, что DNS не нашёл свободного узла. Отсутствие ключа — сбой проверки.
+    return Object.fromEntries(Object.keys(catalog.meta.proxy_checks ?? {})
+      .filter(pool => data[pool] === null || isPublicIPv4(data[pool]))
+      .map(pool => [pool, data[pool]]));
+  } catch {
+    return {};
+  }
+}
 
 async function loadAccountContext(userId: string, detectedIp: string | null): Promise<CheckAccountContext> {
   const e = env();
@@ -58,7 +74,7 @@ async function loadAccountContext(userId: string, detectedIp: string | null): Pr
   }
 
   const [policy] = await db()
-    .select({ disabledCategories: schema.userPolicy.disabledCategories })
+    .select({ disabledCategories: schema.userPolicy.disabledCategories, preferredRegion: schema.userPolicy.preferredRegion })
     .from(schema.userPolicy)
     .where(eq(schema.userPolicy.userId, userId))
     .limit(1);
@@ -72,6 +88,10 @@ async function loadAccountContext(userId: string, detectedIp: string | null): Pr
 
   return {
     authenticated: true,
+    routes: mode === "proxy" && catalog.pro ? await previewRoutes(proDomain, {
+      "X-Check-User": userId,
+      "X-Check-Region": policy?.preferredRegion ?? "",
+    }) : {},
     mode,
     subscriptionStatus: sub?.status ?? null,
     ipBound,
@@ -115,6 +135,7 @@ export async function GET(req: Request) {
     const checkUrl = `https://${checkDomain}/ping`;
     const ipv6CheckUrl = e.IPV6_CHECK_URL.trim() || null;
 
+    const freeRoutes = detectedIp ? previewRoutes(catalog.free.domain, { "X-Check-IP": detectedIp }) : {};
     let account: CheckAccountContext | null = null;
     let dedicated: CheckDedicatedContext | null = null;
     try {
@@ -149,6 +170,7 @@ export async function GET(req: Request) {
         dohUrl: catalog.free.doh_url,
         dotHost: catalog.free.dot_host,
         workerIps: freeWorkers,
+        routes: await freeRoutes,
       },
       pro: catalog.pro
         ? {

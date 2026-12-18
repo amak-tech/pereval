@@ -1,5 +1,5 @@
-import { describe, expect, it, vi, beforeEach } from "vitest";
-import type { Catalog } from "@/lib/catalog";
+import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
+import { catalog, type Catalog } from "@/lib/catalog";
 import {
   buildSupportReport,
   computeVerdict,
@@ -272,13 +272,32 @@ describe("buildSupportReport", () => {
   });
 });
 
+describe("GET /api/check/ping", () => {
+  it("recognizes a relay from the trusted remote IP even with a spoofed forwarded header", async () => {
+    const { GET } = await import("@/app/api/check/ping/route");
+    for (const tier of ["free", "pro"] as const) {
+      for (const worker of catalog[tier]?.workers ?? []) {
+        const res = await GET(new Request("https://pereval.test/api/check/ping", {
+          headers: { "x-real-ip": worker.ip, "x-forwarded-for": "192.0.2.1" },
+        }));
+        expect(await res.json()).toEqual({ pereval: true, mode: "proxy", tier, nodeIp: worker.ip });
+      }
+    }
+  });
+});
+
 describe("GET /api/check/context", () => {
+  afterEach(() => vi.unstubAllGlobals());
   beforeEach(() => {
     delete process.env.IPV6_CHECK_URL;
     resetEnvCache();
   });
 
   it("returns 200 with account=null and Cache-Control: no-store for unauthenticated requests", async () => {
+    const fetchPreview = vi.fn().mockResolvedValue(Response.json({
+      default: catalog.free.dns_ip, unrelated: "192.0.2.1",
+    }));
+    vi.stubGlobal("fetch", fetchPreview);
     const { GET } = await import("@/app/api/check/context/route");
     const req = new Request("https://pereval.top/api/check/context", {
       headers: { "x-real-ip": "198.51.100.42" },
@@ -294,5 +313,13 @@ describe("GET /api/check/context", () => {
     expect(body.account).toBeNull();
     expect(body.dedicated).toBeNull();
     expect(body.free.dnsIp).toBeTruthy();
+    expect(body.free.routes).toEqual({ default: catalog.free.dns_ip });
+    expect(fetchPreview).toHaveBeenCalledWith(`https://${catalog.free.domain}/check-routes`,
+      expect.objectContaining({ headers: { "X-Check-IP": body.detectedIp }, redirect: "error" }));
+
+    fetchPreview.mockRejectedValue(new Error("timeout"));
+    const failed = await (await GET(req)).json();
+    expect(failed.free.routes).toEqual({});
+    expect(failed.detectedIp).toBe(body.detectedIp);
   });
 });

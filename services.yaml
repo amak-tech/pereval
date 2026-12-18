@@ -87,37 +87,40 @@ nodes:
       name: fwus-ai-2
       pools: [ ai ]
 
-
     - ip: 45.91.138.24
-      name: fwus-ai-3-
+      name: fwus-ai-3
       pools: [ ai ]
 
     - ip: 144.31.159.147
-      name: fweu-ai-1
+      name: fweu-ai-4
       pools: [ ai ]
 
     - ip: 144.31.159.185
-      name: fweu-ai-2
+      name: fweu-ai-5
       pools: [ ai ]
 
     - ip: 151.247.25.223
-      name: fweu-ai-4-
-      pools: [ ai ]
-
-    - ip: 144.31.159.214
-      name: fweu-ai-5-
-      pools: [ ai ]
-
-    - ip: 144.31.159.229
       name: fweu-ai-6
       pools: [ ai ]
 
-    - ip: 144.31.159.235
+    - ip: 144.31.159.214
       name: fweu-ai-7
       pools: [ ai ]
 
-    - ip: 144.31.159.55
+    - ip: 144.31.159.229
       name: fweu-ai-8
+      pools: [ ai ]
+
+    - ip: 144.31.159.235
+      name: fweu-ai-9
+      pools: [ ai ]
+
+#    - ip: 144.31.159.55
+#      name: fweu-ai-8
+#      pools: [ ai ]
+
+    - ip: 162.35.36.52
+      name: fwus-ai-10
       pools: [ ai ]
 
 

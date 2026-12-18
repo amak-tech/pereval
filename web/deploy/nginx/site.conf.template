@@ -30,11 +30,11 @@ server {
     return 301 https://${SITE_DOMAIN}$request_uri;
 }
 
-# Маячок для прямых запросов и HTTPS-соединений через Dedicated.
+# Маячки для прямых запросов и HTTPS-соединений через прокси.
 server {
     listen 443 ssl;
     http2 on;
-    server_name check.${SITE_DOMAIN};
+    server_name check.${SITE_DOMAIN} ~^check-[a-z0-9-]+-proxy\.\Q${SITE_DOMAIN}\E$;
 
     ssl_certificate     /etc/letsencrypt/pereval/fullchain.pem;
     ssl_certificate_key /etc/letsencrypt/pereval/privkey.pem;
@@ -85,6 +85,11 @@ server {
 
     location /api/auth/ {
         limit_req zone=auth burst=20 nodelay;
+        proxy_pass http://app;
+    }
+
+    location = /api/check/context {
+        limit_req zone=check burst=10 nodelay;
         proxy_pass http://app;
     }
 

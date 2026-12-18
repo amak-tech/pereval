@@ -315,6 +315,13 @@ class BuildConsistencyTests(unittest.TestCase):
         self.assertEqual(fpm["check_ip"], primary)
         self.assertEqual(ppm["check_domain"], check_dom)
         self.assertEqual(ppm["check_ip"], ppm["dns_ip"])
+        pro_worker = (self.build / "pro-worker-nginx.conf").read_text(encoding="utf-8")
+        for policy, relay, dns in [(fpm, nginx_conf, nginx_conf), (ppm, pro_worker, pro_nginx)]:
+            self.assertEqual(set(policy["proxy_checks"]), set(policy["pools"]))
+            for host in policy["proxy_checks"].values():
+                self.assertIn(host, relay)
+                self.assertNotIn("_", host)
+            self.assertRegex(dns, r"location = /check-routes \{[^}]*deny all;")
 
     def test_local_caching_dnsmasq_and_nginx_resolvers(self):
         cache_conf = (self.build / "cache-dnsmasq.conf").read_text(encoding="utf-8")
