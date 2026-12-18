@@ -134,8 +134,8 @@ jobs:
           from settings where key='nodewatch:status';
           select h->>'tier' as cluster, h->>'ip' as ip, h->>'reachable' as tcp443,
                  h->>'latencyMs' as ms, s->>'reachable' as stats
-          from settings cross join lateral jsonb_array_elements(value->'health') h
-          left join lateral jsonb_array_elements(value->'nodes') s
+          from settings cross join lateral jsonb_array_elements(settings.value->'health') h
+          left join lateral jsonb_array_elements(settings.value->'nodes') s
             on s->>'tier'=h->>'tier' and s->>'ip'=h->>'ip'
           where key='nodewatch:status' and h->>'tier' in ('free','pro') order by 1,2;
           select name, kind, ip, enabled, round(extract(epoch from now()-last_seen_at)) as last_seen_seconds
