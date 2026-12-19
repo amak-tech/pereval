@@ -424,3 +424,27 @@ export const diagnosticReports = pgTable("diagnostic_reports", {
   provider: text("provider"),
   report: jsonb("report").$type<DiagnosticReport>().notNull(),
 }, t => [index("diagnostic_reports_created_idx").on(t.createdAt)]);
+
+// One row per requested RU location and protocol, including missing observations.
+export const blockwatchHistory = pgTable("blockwatch_history", {
+  id: text("id").primaryKey().$defaultFn(() => crypto.randomUUID()),
+  checkedAt: ts("checked_at").notNull(),
+  tier: text("tier").notNull(),
+  node: text("node").notNull(),
+  ip: text("ip").notNull(),
+  asn: integer("asn").notNull(),
+  city: text("city").notNull(),
+  method: text("method").notNull(),
+  ok: boolean("ok"),
+  latencyMs: integer("latency_ms"),
+  stage: text("stage"),
+  detail: text("detail"),
+  first: jsonb("first").$type<{ok: boolean | null; latencyMs: number | null; error: string | null}>(),
+  cpReachable: boolean("cp_reachable").notNull(),
+  cpHttps: boolean("cp_https"),
+  control: boolean("control"),
+  closed: boolean("closed"),
+}, t => [
+  index("blockwatch_history_time_idx").on(t.checkedAt),
+  index("blockwatch_history_point_idx").on(t.asn, t.city, t.checkedAt),
+]);

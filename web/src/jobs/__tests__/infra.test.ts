@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { ServerGroups } from "@/app/admin/infra/ServerGroups";
 import { agentStale } from "@/lib/admin";
 import { catalog } from "@/lib/catalog";
+import { withProbeWindow } from "@/lib/probe-window";
 import { getSetting, setSetting } from "@/lib/settings";
 import { nodeInventory, probeTcpDirect, type Registration } from "../node-targets";
 import { checkNodesLoad, type NodeWatchReport } from "../nodewatch";
@@ -12,9 +13,10 @@ import {
   probeAdhocIps, probeFromRussia, probeWindowFromRussia, formatBlockWatchLine, type BlockWatchReport,
 } from "../blockwatch";
 
+vi.mock("../blockwatch-history", () => ({ saveBlockwatchHistory: vi.fn(), withBlockwatchLock: (run: () => unknown) => run() }));
 vi.mock("@/lib/probe-window", () => ({
-  withProbeWindow: async (id: string, measure: (deadline: number) => Promise<unknown>) =>
-    id === "no-ack" ? { error: "Нет подтверждения" } : { result: await measure(Date.now() + 55_000), closed: true },
+  withProbeWindow: vi.fn(async (id: string, measure: (deadline: number) => Promise<unknown>) =>
+    id === "no-ack" ? { error: "Нет подтверждения" } : { result: await measure(Date.now() + 55_000), closed: true }),
 }));
 vi.mock("next/navigation", () => ({ useRouter: () => ({}) }));
 vi.mock("../node-targets", async (original) => ({
@@ -54,6 +56,8 @@ const worker: Registration = { name: "test-pro", ip: "192.0.2.48", kind: "pro_wo
 function probes(received: number[], relayFailures = 0) {
   const requests: { type: string; target: string; locations: {country: string}[]; measurementOptions: unknown }[] = [];
   const fetcher: typeof fetch = async (url, init) => {
+    if (String(url).endsWith("/probes")) return Response.json([]);
+    if (String(url).endsWith("/limits")) return Response.json({rateLimit: {measurements: {create: {limit:250,remaining:250,reset:0}}}});
     if (init?.method === "POST") {
       const id = requests.push(JSON.parse(String(init.body)));
       return Response.json({ id: String(id), probesCount: 1 });
@@ -196,6 +200,9 @@ describe("инфраструктура", () => {
     vi.mocked(getSetting).mockResolvedValueOnce(load);
     await checkNodesBlocking(now, opts);
     const block = vi.mocked(setSetting).mock.calls.find(([key]) => key === "blockwatch:status")![1] as BlockWatchReport;
+    expect(block.quota?.requested).toBe(2 * requests.length);
+    expect(block.quota?.requested).toBe(block.quota?.baseline);
+    expect(requests.filter(r => r.type !== "dns").every(r => r.locations.length === 2)).toBe(true);
     expect(requests.filter(r => r.type !== "dns").map(r => r.target)).toEqual(load.health?.map(h => h.ip));
     for (const n of block.nodes) {
       if (n.tier === "pro" && n.kind === "worker") {
@@ -212,6 +219,7 @@ describe("инфраструктура", () => {
     });
     const render = (time: Date) => renderToStaticMarkup(createElement(ServerGroups, { nodes: [dedicated], now: time, load, block }));
     const html = render(now);
+    expect(html).toContain("/admin/infra/blockwatch");
     expect(html).toContain("HTTPS через Dedicated с CP");
     expect(html).toContain("Сервер подтвердил закрытие");
     if (catalog.pro?.workers.length) {
@@ -227,5 +235,20 @@ describe("инфраструктура", () => {
     expect(html).not.toContain(dedicated.secretHash);
     expect(html).not.toContain("Устарело");
     expect(render(new Date(+now + 45 * 60_000))).toContain("Устарело");
+  });
+  it("при пустой квоте не открывает маршруты и не принимает пропуск за блокировку", async () => {
+    vi.mocked(withProbeWindow).mockClear();
+    const fetcher = vi.fn(async (url: Parameters<typeof fetch>[0]) => String(url).endsWith("/limits")
+      ? Response.json({rateLimit: {measurements: {create: {limit:250,remaining:0,reset:1400}}}})
+      : Response.json([]));
+    const result = await checkNodesBlocking(now, { fetcher });
+    expect(result.checked).toBeGreaterThan(0);
+    expect(result.unknown).toBe(result.checked);
+    expect(result.alerted).toEqual([]);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(withProbeWindow).not.toHaveBeenCalled();
+    const block = vi.mocked(setSetting).mock.calls.filter(([key]) => key === "blockwatch:status").at(-1)![1] as BlockWatchReport;
+    expect(block.quota).toMatchObject({budget:0,requested:0,skipped:result.checked});
+    expect(block.nodes.every(n => n.ruProbe?.nodes.every(p => p.ok === null))).toBe(true);
   });
 });

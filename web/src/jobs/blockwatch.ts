@@ -1,3 +1,5 @@
+import { availablePoints, pointLabel, pinnedResults, planRound, readLimits, type MonitorPoint, type QuotaReport } from "./blockwatch-plan";
+import { HISTORY_MS, blockwatchDue, saveBlockwatchHistory, withBlockwatchLock } from "./blockwatch-history";
 import { withProbeWindow } from "@/lib/probe-window";
 import { formatProRelay, matchesRelay, probeRelay, probeProRelays, type ProRelayResult } from "./pro-relay";
 import { nodeInventory, probeTcpDirect, tiers, type NodeTarget, type Registration, type Tier } from "./node-targets";
@@ -44,6 +46,7 @@ export type RuProbeNodeResult = {
 };
 
 export type RuProbeSummary = {
+  first?: RuProbeSummary;
   requestId: string | null;
   ok: number;
   responded: number;
@@ -63,6 +66,7 @@ export type TrafficSkewInfo = {
 type PublicProbe = { host: string; closed?: boolean; error?: string };
 
 export type BlockWatchEntry = {
+  unavailable?: MonitorPoint[];
   ip: string;
   name: string;
   tier: Tier;
@@ -86,12 +90,14 @@ export type BlockWatchEntry = {
 };
 
 export type BlockWatchReport = {
+  quota?: QuotaReport;
   checkedAt: string;
   ruNodes: string[];
   nodes: BlockWatchEntry[];
 };
 
 export type NodeBlockState = {
+  pending?: Record<string, { at: number; count: number }>;
   consecutiveBad: number;
   lastAlertedAt: string | null;
   lastStatus: BlockStatus;
@@ -151,6 +157,9 @@ export type RuProbeOptions = {
   /** Опциональный API-токен Globalping (увеличивает лимит с 250 до 500 проб/ч). */
   token?: string;
   deadline?: number;
+  points?: readonly MonitorPoint[];
+  quota?: ReturnType<typeof planRound>["quota"];
+  skip?: boolean;
 };
 
 const defaultSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -241,6 +250,7 @@ async function probeDns(target: BlockWatchTarget, base: RuProbeSummary, opts: Ru
 }
 
 function ruLocations(opts: RuProbeOptions) {
+  if (opts.points) return opts.points.map(({ asn, city }) => ({ country: "RU", asn, city, limit: 1 }));
   return [{ country: "RU", limit: Math.max(1, opts.probeLimit ?? DEFAULT_RU_PROBE_LIMIT), asn: opts.asn }];
 }
 
@@ -300,13 +310,17 @@ export async function probeFromRussia(target: BlockWatchTarget, opts: RuProbeOpt
     : ping(target.ip, method === "TCP/443" ? "TCP" : "ICMP", "RU", opts, reuse);
   let ruProbe = await measure();
   let control: RuProbeSummary | null = null;
-  if (ruProbe.responded && !ruProbe.ok) {
+  if (ruProbe.responded && !ruProbe.ok && opts.quota && !opts.quota.reserveRetry(ruProbe.total + Number(method === "ICMP"))) {
+    ruProbe.error = "Недостаточно квоты для подтверждения сбоя";
+  } else if (ruProbe.responded && !ruProbe.ok) {
+    const first = ruProbe;
     await (opts.sleep ?? defaultSleep)(opts.recheckDelayMs ?? 3_000);
     // An IP may drop ICMP everywhere. Require a positive control before
     // attributing a repeated loss to the path from Russia.
     [ruProbe, control] = await Promise.all([
       measure(ruProbe.requestId ?? undefined), method === "ICMP" ? ping(target.ip, "ICMP", "DE", opts) : null,
     ]);
+    ruProbe.first = first;
   }
   const dns = await probeDns(target, ruProbe, opts);
   return { method, ruProbe, control, dns };
@@ -331,12 +345,15 @@ export async function probeWindowFromRussia(target: BlockWatchTarget, opts: RuPr
         ]);
         let ruProbe = first;
         let control: RuProbeSummary | null = null;
-        if (ruProbe.responded && !ruProbe.ok) {
+        if (ruProbe.responded && !ruProbe.ok && opts.quota && !opts.quota.reserveRetry(ruProbe.total + 1)) {
+          ruProbe.error = "Недостаточно квоты для подтверждения сбоя";
+        } else if (ruProbe.responded && !ruProbe.ok) {
           await (opts.sleep ?? defaultSleep)(opts.recheckDelayMs ?? 3_000);
           [ruProbe, control] = await Promise.all([
             probeHttpsFromRussia(target.ip, host, options, tier, ruProbe.requestId ?? undefined),
             probeHttpsFromRussia(target.ip, host, options, tier, undefined, "DE"),
           ]);
+          ruProbe.first = first;
         }
         return { ruProbe, control, dedicatedHttps };
       }, dedicated ? target.ip : undefined);
@@ -363,7 +380,8 @@ export async function runGlobalping(
 ): Promise<RuProbeSummary> {
   const fetcher = opts.fetcher ?? fetch;
   const sleep = opts.sleep ?? defaultSleep;
-  const probeLimit = typeof request.locations === "string" ? opts.probeLimit ?? DEFAULT_RU_PROBE_LIMIT
+  const points = typeof request.locations !== "string" && request.locations[0]?.country === "DE" ? undefined : opts.points;
+  const probeLimit = typeof request.locations === "string" ? points?.length ?? opts.probeLimit ?? DEFAULT_RU_PROBE_LIMIT
     : request.locations.reduce((n, location) => n + location.limit, 0);
   const pollDelays = opts.pollDelaysMs ?? [1_500, 1_500, 2_000, 2_000, 2_000, 2_000, 2_000, 2_000, 2_000, 2_000];
   const token = (opts.token ?? process.env.GLOBALPING_TOKEN ?? "").trim();
@@ -380,6 +398,12 @@ export async function runGlobalping(
   let expectedCount = probeLimit;
   try {
     if (remaining() <= 0) throw new Error("Истекло время проверки HTTPS");
+    if (opts.quota) {
+      const q = opts.quota.report;
+      if (q.throttled || q.requested + probeLimit > q.budget)
+        return { requestId: null, ok: 0, responded: 0, total: probeLimit, nodes: [], error: "Недостаточно квоты Globalping" };
+      q.requested += probeLimit;
+    }
     const startRes = await fetcher(`${GLOBALPING_API_BASE}/measurements`, {
       method: "POST",
       signal: timeout(),
@@ -388,6 +412,7 @@ export async function runGlobalping(
       body: JSON.stringify(request),
     });
     if (!startRes.ok) {
+      if (startRes.status === 429 && opts.quota) opts.quota.report.throttled = true;
       let detail = `Globalping HTTP ${startRes.status}`;
       try {
         const errBody = (await startRes.json()) as GlobalpingCreateResponse;
@@ -409,7 +434,7 @@ export async function runGlobalping(
       };
     }
     measurementId = started.id;
-    if (typeof started.probesCount === "number" && started.probesCount > 0) {
+    if (!points && typeof started.probesCount === "number" && started.probesCount > 0) {
       expectedCount = started.probesCount;
     }
   } catch (err) {
@@ -444,11 +469,14 @@ export async function runGlobalping(
       });
       if (!pollRes.ok) {
         latest.error = "Globalping HTTP " + pollRes.status;
-        if (pollRes.status === 429) break;
+        if (pollRes.status === 429) {
+          if (opts.quota) opts.quota.report.throttled = true;
+          break;
+        }
         continue;
       }
       const raw = (await pollRes.json()) as GlobalpingMeasurementResponse;
-      latest = parse(raw, expectedCount);
+      latest = points ? pinnedResults(raw, points, parse) : parse(raw, expectedCount);
       latest.requestId ??= measurementId;
       if (raw.status && raw.status !== "in-progress") break;
       if (latest.responded >= latest.total && latest.total > 0) break;
@@ -564,6 +592,7 @@ export function classifyNodeBlockStatus(input: {
     return { status: "unknown", reason: "Неполные результаты DNS из РФ" };
   if (ru && ru.responded < ru.total && ru.responded && (ru.ok === ru.responded || !ru.ok))
     return { status: "unknown", reason: "Часть точек не вернула результат " + method };
+  if (ru?.error && !ru.ok) return { status: "unknown", reason: ru.error };
   const noControl = (method === "ICMP" || !!input.publicProbe) && ru?.ok === 0 && !!ru.responded && !input.control?.ok;
   if (ru?.responded && !noControl) {
     const count = method + " · " + ru.ok + "/" + ru.responded;
@@ -594,6 +623,7 @@ export function classifyNodeBlockStatus(input: {
 }
 
 export function evaluateBlockAlertState(input: {
+  observations?: Record<string, RuProbeSummary>;
   status: BlockStatus;
   ruResponded: number;
   prev: NodeBlockState | null;
@@ -606,8 +636,32 @@ export function evaluateBlockAlertState(input: {
 } {
   const prev = input.prev ?? { consecutiveBad: 0, lastAlertedAt: null, lastStatus: "ok" as BlockStatus };
 
+  // Changing the selected cities cannot confirm recovery of a previously failed path.
+  const pending = { ...prev.pending };
+  let expired = false;
+  for (const [key, record] of Object.entries(pending)) {
+    if (+input.now - record.at >= HISTORY_MS) {
+      expired = true;
+      delete pending[key];
+    }
+  }
+  let pointFailures = 0;
+  for (const [method, summary] of Object.entries(input.observations ?? {})) {
+    for (const point of summary.nodes) {
+      if (!point.asn || point.ok === null) continue;
+      const key = [method, point.asn, point.city].join("/");
+      if (point.ok) delete pending[key];
+      else if (input.status === "degraded" || input.status === "blocked") {
+        const count = (pending[key]?.count ?? 0) + 1;
+        pending[key] = { at: +input.now, count };
+        pointFailures = Math.max(pointFailures, count);
+      }
+    }
+  }
   if (input.status === "ok") {
-    const recovered = Boolean(prev.lastAlertedAt);
+    if (Object.keys(pending).length)
+      return { shouldAlert: false, recovered: false, nextState: { ...prev, pending } };
+    const recovered = !expired && Boolean(prev.lastAlertedAt);
     return {
       shouldAlert: false,
       recovered,
@@ -620,11 +674,11 @@ export function evaluateBlockAlertState(input: {
     return {
       shouldAlert: false,
       recovered: false,
-      nextState: prev,
+      nextState: prev.pending ? { ...prev, pending } : prev,
     };
   }
 
-  const consecutiveBad = prev.consecutiveBad + 1;
+  const consecutiveBad = pointFailures || (prev.consecutiveBad + 1);
   // Подтверждённая полная блокировка (>= 2 RU-узлов дали 0/N) — алертим сразу;
   // частичная деградация, перекос трафика или падение с CP — после 2 подряд проверок.
   const thresholdReached =
@@ -640,6 +694,7 @@ export function evaluateBlockAlertState(input: {
       recovered: false,
       nextState: {
         consecutiveBad,
+        pending,
         lastAlertedAt: input.now.toISOString(),
         lastStatus: input.status,
       },
@@ -651,6 +706,7 @@ export function evaluateBlockAlertState(input: {
     recovered: false,
     nextState: {
       consecutiveBad,
+      pending,
       lastAlertedAt: prev.lastAlertedAt,
       lastStatus: input.status,
     },
@@ -719,7 +775,13 @@ async function measureTarget(target: BlockWatchTarget, opts: RuProbeOptions, reg
     ? registrations.find(n => n.kind === "dedicated" && n.enabled && n.ip === target.ip)
     : worker && registrations.find(n => n.kind === "pro_worker" && n.enabled &&
     (n.ip ? n.ip === target.ip : n.name === worker.name));
-  const external: Promise<ExternalMeasurement> = target.tier === "dedicated" || (target.tier === "pro" && target.kind === "worker")
+  const skipped: ExternalMeasurement = {
+    method: target.tier === "dedicated" || target.kind === "worker" ? "HTTPS/443" : probeMethod(target),
+    dns: undefined, control: null, ruProbe: { requestId: null, total: opts.points?.length ?? 0,
+      responded: 0, ok: 0, error: opts.points?.length ? "Пропуск из-за квоты Globalping" : "Нет доступных точек Globalping", nodes: [] },
+  };
+  const external: Promise<ExternalMeasurement> = opts.skip || opts.quota?.report.throttled ? Promise.resolve(skipped)
+    : target.tier === "dedicated" || (target.tier === "pro" && target.kind === "worker")
     ? probeWindowFromRussia(target, opts, registration?.id) : probeFromRussia(target, opts);
   const [tcp, proHttps, ru] = await Promise.all([
     probeTcpDirect(target.ip), probeProRelays(target), external,
@@ -730,7 +792,17 @@ async function measureTarget(target: BlockWatchTarget, opts: RuProbeOptions, reg
   return { cpReachable, proHttps, ...ru };
 }
 
-export async function checkNodesBlocking(
+export function checkNodesBlocking(now = new Date(), opts: RuProbeOptions = {}) {
+  return withBlockwatchLock(() => runBlockwatch(now, opts));
+}
+
+export async function scheduledBlockwatch(now = new Date()) {
+  return withBlockwatchLock(async () => {
+    if (await blockwatchDue(now)) return runBlockwatch(now);
+  });
+}
+
+async function runBlockwatch(
   now: Date = new Date(),
   opts: RuProbeOptions = {},
 ): Promise<{
@@ -749,14 +821,29 @@ export async function checkNodesBlocking(
     token: opts.token ?? env().GLOBALPING_TOKEN,
   };
 
-  const [dbNodes, nodewatch] = await Promise.all([
+  const [dbNodes, nodewatch, limits, available] = await Promise.all([
     db().select().from(schema.nodes),
     getNodeWatchStatus().catch(() => null),
+    readLimits(GLOBALPING_API_BASE, probeOpts),
+    availablePoints(GLOBALPING_API_BASE, probeOpts),
   ]);
 
   const targets = collectBlockWatchTargets(dbNodes);
   const nwMap = getFreshNodeWatchMap(nodewatch, now);
-  const measurements = await Promise.all(targets.map(t => measureTarget(t, probeOpts, dbNodes)));
+  const plan = planRound(targets, now, limits, available);
+  const measurements = await Promise.all(targets.map(async t => {
+    const options = { ...probeOpts, ...plan.options(t) };
+    const result = await measureTarget(t, options, dbNodes);
+    // Keep an explicit gap for every scheduled location even on a failed API call.
+    for (const summary of [result.ruProbe, result.ruProbe.first, ...Object.values(result.dns ?? {})]) {
+      if (summary && !summary.nodes.length) {
+        summary.nodes = options.points.map(p => ({ node: pointLabel(p), city: p.city, asn: p.asn, ok: null,
+          latencyMs: null, error: summary.error || "Нет результата", stage: "probe" }));
+      }
+    }
+    if (options.points.length === 1) result.ruProbe.total = 2;
+    return { ...result, unavailable: options.unavailable };
+  }));
 
   // 2. Считаем пассивный перекос трафика по пулам (из свежего nodewatch)
   const workerSamples: WorkerTrafficSample[] = [];
@@ -803,6 +890,7 @@ export async function checkNodesBlocking(
     const decision = evaluateBlockAlertState({
       status,
       ruResponded: ruProbe?.responded ?? 0,
+      observations: { [method]: ruProbe, ...dns },
       prev: prevState,
       now,
       cooldownMinutes,
@@ -811,6 +899,7 @@ export async function checkNodesBlocking(
     await setSetting(stateKey, decision.nextState);
 
     const entry: BlockWatchEntry = {
+      unavailable: measurements[i]!.unavailable,
       ip: t.ip,
       name: t.name,
       tier: t.tier,
@@ -873,10 +962,12 @@ export async function checkNodesBlocking(
   }
 
   const report: BlockWatchReport = {
+    quota: plan.quota.report,
     checkedAt,
     ruNodes,
     nodes: entries,
   };
+  await saveBlockwatchHistory(report);
   await setSetting(BLOCKWATCH_STATUS_KEY, report);
 
   return {

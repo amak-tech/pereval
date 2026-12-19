@@ -13,7 +13,7 @@ import { refreshDedicatedHosts, refreshDdnsHosts } from "@/lib/ddns";
 import { reconcileSubscriptions } from "@/lib/billing";
 import { checkCertificate } from "@/jobs/certwatch";
 import { checkNodesLoad } from "@/jobs/nodewatch";
-import { checkNodesBlocking } from "@/jobs/blockwatch";
+import { scheduledBlockwatch } from "@/jobs/blockwatch";
 import { checkSupercellUpstreams } from "@/jobs/supercellwatch";
 import { sendDailyDigest } from "@/jobs/digest";
 import { watchDomains } from "@/jobs/domain-watch";
@@ -52,7 +52,7 @@ export const jobs: Job[] = [
   { name: "dedicated-ddns", everyMs: 60_000, timeoutMs: 45_000, run: refreshDedicatedHosts, last: 0, running: false },
   { name: "ddns", everyMs: 60_000, timeoutMs: 45_000, run: () => refreshDdnsHosts(), last: 0, running: false },
   { name: "nodewatch", everyMs: 60_000, timeoutMs: 45_000, run: () => checkNodesLoad(), last: 0, running: false },
-  { name: "blockwatch", everyMs: 30 * 60_000, timeoutMs: 180_000, run: () => checkNodesBlocking(), last: 0, running: false },
+  { name: "blockwatch", everyMs: 60_000, timeoutMs: 180_000, run: () => scheduledBlockwatch(), last: 0, running: false },
   { name: "reconcile", everyMs: 6 * 3_600_000, timeoutMs: 120_000, run: () => reconcileSubscriptions(), last: 0, running: false },
   { name: "dedicated-cert", everyMs: 6 * 3600000, timeoutMs: 1800000, run: renewCertificates, last: 0, running: false },
   { name: "certwatch", everyMs: 12 * 3_600_000, timeoutMs: 60_000, run: () => checkCertificate(), last: 0, running: false },

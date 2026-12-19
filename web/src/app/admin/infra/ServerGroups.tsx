@@ -69,7 +69,10 @@ export function ServerGroups(props: Props) {
   });
   return (
     <>
-      <Card title="Состояние серверов" actions={<ActionButton action={{ action: "blockwatch.check" }}>Проверить доступность</ActionButton>}>
+      <Card title="Состояние серверов" actions={<>
+        <Link className="text-sm" href="/admin/infra/blockwatch">История за 72 часа</Link>
+        <ActionButton action={{ action: "blockwatch.check" }}>Проверить доступность</ActionButton>
+      </>}>
         <nav className="grid grid-cols-3 gap-1 sm:gap-2" aria-label="Серверы по тарифам">
           {groups.map(({ id, title, servers, problems }) => (
             <a key={id} href={"#" + id} className="rounded-lg border border-line bg-bg px-2 py-2 hover:border-accent sm:px-4">
@@ -152,6 +155,7 @@ export function ServerGroups(props: Props) {
                 <div className="grid gap-3 px-3 pb-4 pt-1 text-sm md:grid-cols-2">
                   <div className="min-w-0 break-words">
                     <strong>Диагностика</strong>
+                    {monitor && <Link className="ml-3 text-xs" href={"/admin/infra/blockwatch?method=all&ip=" + encodeURIComponent(t.ip)}>История узла</Link>}
                     {health && <div>TCP/443 · {fmtDt(load?.checkedAt)} · {health.reachable ? "есть ответ" : "нет ответа"}</div>}
                     {relays && <div className="my-2">
                       <strong>HTTPS через {tiers[t.tier]} с CP</strong>
