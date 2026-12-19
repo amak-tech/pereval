@@ -29,17 +29,22 @@ async function verify() {
         "points", ru?.nodes.map(n => "AS" + (Number(n.asn) || 0) + "/" + (n.ok ? "ok" : n.stage ?? "unknown")).join(",") || "-");
     }
   }
-  // One confirmed relay per tier, one point per access network. Never overlap
+  // Sample several cities per ASN on one confirmed relay per tier. Never overlap
   // two windows for a node or count a TCP/ICMP fallback as successful HTTPS.
   for (const asn of [12389, 8359, 3216]) {
-    const checks = await probeAdhocIps(samples.map(t => t.ip), { asn, probeLimit: 1 }, nodes);
+    const checks = await probeAdhocIps(samples.map(t => t.ip), { asn, probeLimit: 3 }, nodes);
     for (const entry of checks) {
-      const match = entry.ruProbe?.nodes.find(n => n.asn === asn);
-      const ok = entry.status === "ok" && entry.method === "HTTPS/443" && match?.ok &&
+      const points = entry.ruProbe?.nodes.filter(n => n.asn === asn) ?? [];
+      const ok = entry.status === "ok" && entry.method === "HTTPS/443" && !!points.length &&
+        points.length === entry.ruProbe?.total && points.every(n => n.ok) &&
         (entry.tier === "free" || entry.publicProbe?.closed);
       if (!ok) complete = false;
-      console.log("Access", entry.tier, "AS" + asn, entry.method, ok ? "ok" : entry.status,
-        "ms", match?.latencyMs ?? "-", "stage", match?.stage ?? "-", "closed", entry.publicProbe?.closed ?? "-");
+      console.log("Access", entry.tier, "AS" + asn, entry.method, entry.status,
+        "closed", entry.publicProbe?.closed ?? "-", "points", points.map(n => {
+          const city = /^(Ilanskiy|Kostroma|Yoshkar-Ola|Tyumen|Novosibirsk|Rostov-on-Don|Kaliningrad)$/.test(n.city)
+            ? n.city : "other";
+          return [city, n.ok ? "ok" : n.stage ?? "unknown", Number(n.latencyMs) || "-"].join("/");
+        }).join(",") || "-");
     }
   }
   if (!complete) process.exitCode = 2;
