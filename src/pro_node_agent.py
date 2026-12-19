@@ -24,7 +24,11 @@ control plane узнаёт от pro_dns.py. Агент:
      extra-host-allow.map в формате allow-map и делает `nginx -t && nginx -s reload`
      (задел под Dedicated).
 
-В сеть ничего не выставляет. В логах — только счётчики, без IP подписчиков.
+  4. Отдельный long-poll /node/probe. На время проверки только чужой TCP/443
+     перенаправляется на отдельный вход nginx с единственным SNI маячка.
+     Ядро закрывает доступ по timeout, даже если агент остановлен.
+
+Агент не открывает слушающих сокетов. В логах — только счётчики, без IP подписчиков.
 --dry-run печатает команды nft вместо выполнения. Только стандартная библиотека.
 """
 
@@ -54,6 +58,8 @@ TABLE = "pereval_pro"
 SET_NAME = "pro_clients"
 CHAIN = "input"
 ACL_API = "/api/internal/v1/node/acl"
+PROBE_API = "/api/internal/v1/node/probe"
+PROBE_TTL = 60
 CONFIG_API = "/api/internal/v1/node/config"
 CP_UNREACHABLE_WARN = 600  # секунд без успешного ответа CP до предупреждений
 DOMAIN_RE = re.compile(r"^(?!-)[a-z0-9-]{1,63}(?<!-)(\.(?!-)[a-z0-9-]{1,63}(?<!-))+$")
@@ -101,6 +107,10 @@ def render_chain_rules(trusted_ips) -> list:
     """Правила цепочки input в нужном порядке."""
     ports = "{ " + ", ".join(str(p) for p in PROTECTED_TCP_PORTS) + " }"
     rules = [
+        # No direct access to the isolated stream listener. Check expiry even
+        # on established flows, since NAT only runs on the first packet.
+        "tcp dport 9443 ct status dnat ct original proto-dst @probe_ports accept",
+        "tcp dport 9443 drop",
         "iif lo accept",
         "tcp dport %s ip saddr @%s accept" % (ports, SET_NAME),
     ]
@@ -112,12 +122,35 @@ def render_chain_rules(trusted_ips) -> list:
     return rules
 
 
+def probe_nat_rules(trusted_ips) -> list:
+    rules = ["iif lo return", "ip saddr @pro_clients return"]
+    trusted = parse_ip_list(trusted_ips)
+    if trusted:
+        rules.append("ip saddr %s return" % nft_set_literal(trusted))
+    rules.append("meta nfproto ipv4 fib daddr type local tcp dport @probe_ports redirect to :9443")
+    return rules
+
+
+def render_probe_window(seconds: int = 0) -> str:
+    if type(seconds) is not int or not 0 <= seconds <= PROBE_TTL:
+        raise ValueError("invalid probe lifetime")
+    script = "flush set inet pereval_pro probe_ports\n"
+    if seconds:
+        script += "add element inet pereval_pro probe_ports { 443 timeout %ds }\n" % seconds
+    return script
+
+
 def render_table_script(trusted_ips) -> str:
     """Полная таблица для `nft -f -` (когда её ещё нет)."""
     lines = [
         "table %s %s {" % (TABLE_FAMILY, TABLE),
         "\tset %s {" % SET_NAME,
         "\t\ttype ipv4_addr",
+        "\t}",
+        "\tset probe_ports { type inet_service; flags timeout; }",
+        "\tchain probe_nat {",
+        "\t\ttype nat hook prerouting priority dstnat; policy accept;",
+        *["\t\t%s" % rule for rule in probe_nat_rules(trusted_ips)],
         "\t}",
         "\tchain %s {" % CHAIN,
         "\t\ttype filter hook input priority -10; policy accept;",
@@ -131,7 +164,15 @@ def render_table_script(trusted_ips) -> str:
 
 def render_chain_rewrite_script(trusted_ips) -> str:
     """Атомарно переписывает правила цепочки (набор не трогает)."""
-    lines = ["flush chain %s %s %s" % (TABLE_FAMILY, TABLE, CHAIN)]
+    # Idempotently upgrade older installations without touching pro_clients.
+    lines = [
+        "add set inet pereval_pro probe_ports { type inet_service; flags timeout; }",
+        "flush set inet pereval_pro probe_ports",
+        "add chain inet pereval_pro probe_nat { type nat hook prerouting priority dstnat; policy accept; }",
+        "flush chain inet pereval_pro probe_nat",
+        *["add rule inet pereval_pro probe_nat " + rule for rule in probe_nat_rules(trusted_ips)],
+        "flush chain %s %s %s" % (TABLE_FAMILY, TABLE, CHAIN),
+    ]
     for rule in render_chain_rules(trusted_ips):
         lines.append("add rule %s %s %s %s" % (TABLE_FAMILY, TABLE, CHAIN, rule))
     return "\n".join(lines) + "\n"
@@ -476,6 +517,51 @@ class Agent:
                 pass
             backoff = min(30.0, backoff * 2)
 
+    def open_probe(self, seconds: int):
+        # A failed nginx reload or an unrelated listener must never be exposed.
+        listeners = subprocess.run(["ss", "-H", "-ltnp", "sport = :9443"],
+                                   capture_output=True, text=True, timeout=2, check=True).stdout.splitlines()
+        if len(listeners) != 1 or '"nginx"' not in listeners[0]:
+            raise RuntimeError("nginx probe listener unavailable")
+        self.nft.apply_script(render_probe_window(seconds))
+
+    async def probe_loop(self):
+        # The kernel owns the deadline. The long poll only shortens the window.
+        active = ""
+        while not self.stop_event.is_set():
+            try:
+                status, cmd = await self.cp.get_json(
+                    "%s?active=%s" % (PROBE_API, active), timeout=20 + self.args.cp_timeout)
+                if status != 200 or not isinstance(cmd, dict):
+                    raise ValueError("probe poll HTTP %s" % status)
+                ident, until = cmd.get("id"), cmd.get("until")
+                if not isinstance(ident, str) or type(until) is not int or until < 0:
+                    raise ValueError("invalid probe command")
+                if ident and not re.fullmatch(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", ident):
+                    raise ValueError("invalid probe ID")
+                if until == 0:
+                    if active or ident:
+                        await asyncio.to_thread(self.nft.apply_script, render_probe_window())
+                        active = ""
+                    if ident:
+                        await self.cp.ack_probe(ident, "closed")
+                    continue
+                if not ident:
+                    raise ValueError("missing probe ID")
+                if ident != active:
+                    seconds = (until - int(time.time() * 1000)) // 1000
+                    if not PROBE_TTL - 10 <= seconds <= PROBE_TTL:
+                        raise ValueError("expired probe or clock skew")
+                    await asyncio.to_thread(self.open_probe, seconds)
+                    active = ident
+                    await self.cp.ack_probe(ident, "open")
+            except Exception as exc:
+                log("probe window: %s" % exc)
+                try:
+                    await asyncio.wait_for(self.stop_event.wait(), timeout=2 if active else 10)
+                except asyncio.TimeoutError:
+                    pass
+
     async def config_loop(self):
         args = self.args
         while not self.stop_event.is_set():
@@ -515,7 +601,7 @@ class Agent:
             self.ensure_table(rewrite_chain=True)
         except Exception as exc:
             log("nftables bootstrap error: %s" % exc)
-            if self.args.once:
+            if self.args.once or self.args.no_cp:
                 return 1
         self.ensure_extra_maps_exist()
         if self.cp is None:
@@ -539,10 +625,14 @@ class Agent:
                 return 1
             return 0
         tasks = [asyncio.ensure_future(self.acl_loop()), asyncio.ensure_future(self.config_loop())]
+        if self.args.probe_windows and not self.args.dry_run:
+            tasks.append(asyncio.ensure_future(self.probe_loop()))
         await self.stop_event.wait()
         for t in tasks:
             t.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+        if self.args.probe_windows and not self.args.dry_run:
+            self.nft.apply_script(render_probe_window())
         log("stopped")
         return 0
 
@@ -558,6 +648,17 @@ class _ControlPlane:
         self.ssl_context = None
         if self.origin.lower().startswith("https://"):
             self.ssl_context = ssl.create_default_context(cafile=ca_file) if ca_file else ssl.create_default_context()
+
+    async def ack_probe(self, ident, phase):
+        resp = await dnscommon.http_request(
+            self.origin + PROBE_API, "POST",
+            headers={"Authorization": "Bearer %s" % self.secret, "Origin": self.origin,
+                     "Content-Type": "application/json"},
+            body=json.dumps({"id": ident, "phase": phase}).encode(),
+            timeout=min(5, self.timeout), ssl_context=self.ssl_context,
+        )
+        if resp.status != 200:
+            raise RuntimeError("probe ACK HTTP %s" % resp.status)
 
     async def get_json(self, path: str, timeout: float = None):
         resp = await dnscommon.http_request(
@@ -603,6 +704,8 @@ def parse_args(argv=None):
                    help="куда писать дополнительные SNI-домены для nginx stream")
     p.add_argument("--extra-host-map", default="/etc/nginx/geoblock/extra-host-allow.map",
                    help="куда писать дополнительные Host-домены для nginx http")
+    p.add_argument("--probe-windows", action="store_true", help="принимать команды временной проверки HTTPS")
+    p.add_argument("--print-firewall", action="store_true", help="вывести правила nftables для загрузки при старте")
     p.add_argument("--dry-run", action="store_true", help="печатать команды nft вместо выполнения")
     p.add_argument("--once", action="store_true", help="один проход (таблица, ACL без ожидания, конфиг) и выход")
     p.add_argument("--no-cp", action="store_true", help="только убедиться в наличии таблицы nftables и выйти")
@@ -611,6 +714,9 @@ def parse_args(argv=None):
 
 def main(argv=None) -> int:
     args = parse_args(argv)
+    if args.print_firewall:
+        print(render_table_script(args.trusted_ips), end="")
+        return 0
     agent = Agent(args)
     try:
         return asyncio.run(agent.run())

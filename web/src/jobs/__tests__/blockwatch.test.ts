@@ -229,6 +229,19 @@ describe("classifyNodeBlockStatus", () => {
     error: null,
   });
 
+  it("различает сбой реле Pro, недоступность точки в РФ и отсутствие данных", () => {
+    const base = { cpReachable: true, probeTcp443: false, ruProbe: mkRu(3, 3), trafficSkew: null };
+    const pass = { pool: "default", host: "check.example.org", ok: true, error: null, stage: "beacon" as const, latencyMs: 20 };
+    const fail = { ...pass, pool: "ai", ok: false, error: "Неверный IP" };
+    const result = classifyNodeBlockStatus({ ...base, proHttps: [pass, fail] });
+    expect(result.status).toBe("degraded");
+    expect(result.reason).toContain("ai");
+    expect(classifyNodeBlockStatus({ ...base, cpReachable: false, proHttps: [fail] }).status).toBe("down");
+    expect(classifyNodeBlockStatus({ ...base, proHttps: [{ ...fail, ok: null }] }).status).toBe("unknown");
+    expect(classifyNodeBlockStatus({ ...base, ruProbe: null, proHttps: [pass] }).status).toBe("unknown");
+    expect(classifyNodeBlockStatus({ ...base, ruProbe: mkRu(0, 3), control: mkRu(1, 1), proHttps: [pass] }).status).toBe("blocked");
+  });
+
   it("отличает blocked, degraded, ok при прогреве, skewed на Pro и down", () => {
     expect(
       classifyNodeBlockStatus({ cpReachable: false, probeTcp443: true, ruProbe: null, trafficSkew: null }).status,

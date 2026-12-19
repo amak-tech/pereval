@@ -3,6 +3,7 @@ import { ChevronDown } from "lucide-react";
 import { ActionButton } from "@/components/admin/actions";
 import { Card, JsonDetails, ago, fmtD, fmtDt, fmtN } from "@/components/admin/ui";
 import { agentStale, type listNodes } from "@/lib/admin";
+import { formatProRelay } from "@/jobs/pro-relay";
 import { nodeInventory, tiers } from "@/jobs/node-targets";
 import { probeMethod, type BlockWatchReport } from "@/jobs/blockwatch";
 import type { NodeLoadEntry, NodeWatchReport } from "@/jobs/nodewatch";
@@ -68,7 +69,7 @@ export function ServerGroups(props: Props) {
   });
   return (
     <>
-      <Card title="Состояние серверов" actions={<ActionButton action={{ action: "blockwatch.check" }}>Проверить из РФ</ActionButton>}>
+      <Card title="Состояние серверов" actions={<ActionButton action={{ action: "blockwatch.check" }}>Проверить доступность</ActionButton>}>
         <nav className="grid grid-cols-3 gap-1 sm:gap-2" aria-label="Серверы по тарифам">
           {groups.map(({ id, title, servers, problems }) => (
             <a key={id} href={"#" + id} className="rounded-lg border border-line bg-bg px-2 py-2 hover:border-accent sm:px-4">
@@ -81,10 +82,11 @@ export function ServerGroups(props: Props) {
         </nav>
         <div className="mt-3 flex flex-wrap gap-x-6 gap-y-1 text-xs text-mute">
           <span>TCP/443 с управляющего сервера · каждую минуту · {fmtDt(load?.checkedAt)}</span>
-          <span>Из РФ · каждые 30 минут · {fmtDt(block?.checkedAt)}</span>
+          <span>Из РФ и HTTPS через Pro с CP · каждые 30 минут · {fmtDt(block?.checkedAt)}</span>
         </div>
         <p className="m-0 mt-1 text-xs text-mute">
-          У Pro-воркеров доступ к прокси ограничен по IP. ICMP показывает доступность IP из РФ и не проверяет работу прокси.
+          Для Pro управляющий сервер (CP) проверяет HTTPS через каждый пул и сверяет адрес выхода.
+          Для точек в РФ на время проверки открывается только HTTPS-маячок. Если воркер не подтвердил открытие, доступен только ICMP.
           Раскройте строку для диагностики и управления.
         </p>
       </Card>
@@ -97,16 +99,21 @@ export function ServerGroups(props: Props) {
         }>
           {!servers.length ? <p className="m-0 text-sm text-mute">Нет серверов</p> : (
             <div className={"hidden px-2 pb-2 text-xs font-medium text-mute md:grid " + columns}>
-              <span>Сервер / IP</span><span>Роль / пулы</span><span>TCP/443</span><span>Из РФ</span><span>{id === "dedicated" ? "Конфигурация" : "Клиенты · 5 мин"}</span>
+              <span>Сервер / IP</span><span>Роль / пулы</span><span>С CP</span><span>Из РФ</span><span>{id === "dedicated" ? "Конфигурация" : "Клиенты · 5 мин"}</span>
             </div>
           )}
           {servers.map(({ t, registrations, enabled, monitor, health, stale, ru, ruStale, stats, contactLost, config }) => {
-            const method = probeMethod(t);
+            const method = ru?.method ?? probeMethod(t);
             const probe = ru?.ruProbe;
             const skew = ru?.trafficSkew;
-            const ruLabel = ru?.status === "down" && probe?.responded
-              ? probe.ok === 0 ? "Нет ответа" : probe.ok === probe.responded ? "Доступен" : "Частично"
+            const relays = ru?.proHttps;
+            const viaPro = relays?.filter(r => r.ok).length ?? 0;
+            const ruLabel = ru?.publicProbe?.error ? "Нет подтверждения"
+              : relays && !probe?.responded ? "Нет данных"
+              : (relays || ru?.status === "down") && probe?.responded
+              ? probe.ok === 0 ? "Нет ответа" : probe.ok === probe.total ? "Доступен" : "Частично"
               : ru && statusLabels[ru.status];
+            const ruOk = relays ? !ru?.publicProbe?.error && probe?.responded && probe.ok === probe.total : ru?.status === "ok";
             const role = t.kind === "worker" ? "Прокси" : t.kind === "dedicated" ? "DNS + прокси" : t.tier === "free" ? "DNS · Primary" : "DNS";
             const inactive = !enabled ? "Отключён" : !monitor ? "Нет публичного IPv4" : null;
             return (
@@ -120,14 +127,17 @@ export function ServerGroups(props: Props) {
                     {contactLost && <span className="block text-xs text-warn">Давно нет контакта</span>}
                   </span>
                   <span className={inactive || !health ? "text-mute" : stale ? "text-warn" : health.reachable ? "text-ok" : "font-semibold text-err"}>
-                    <span className={mobileLabel}>TCP/443</span>
+                    <span className={mobileLabel}>С CP</span>
                     {inactive ?? (!health ? "Ожидание" : stale ? "Устарело" : health.reachable ? "На связи" : "Нет ответа")}
-                    {health && <span className="block text-xs text-mute">{stale || health.latencyMs === null ? fmtDt(load?.checkedAt) : health.latencyMs + " мс"}</span>}
+                    {health && <span className="block text-xs text-mute">TCP/443 · {stale || health.latencyMs === null ? fmtDt(load?.checkedAt) : health.latencyMs + " мс"}</span>}
+                    {relays && <span className={"block text-xs " + (!ruStale && viaPro === relays.length ? "text-ok" : "text-warn")}>
+                      HTTPS · {ruStale ? "Устарело" : viaPro + "/" + relays.length}
+                    </span>}
                   </span>
-                  <span className={!ru ? "text-mute" : ruStale ? "text-warn" : ru.status === "ok" ? "text-ok" : "font-medium text-warn"}>
+                  <span className={!ru ? "text-mute" : ruStale ? "text-warn" : ruOk ? "text-ok" : "font-medium text-warn"}>
                     <span className={mobileLabel}>Из РФ</span>
                     {inactive ? "—" : !ru ? "Ожидание" : ruStale ? "Устарело" : ruLabel}
-                    {monitor && <span className="block text-xs text-mute">{method}{probe?.responded ? " · " + probe.ok + "/" + probe.responded : ""}</span>}
+                    {monitor && <span className="block text-xs text-mute">{method}{probe?.responded ? " · " + probe.ok + "/" + probe.total : ""}</span>}
                   </span>
                   {t.tier === "dedicated" ? (
                     <span className={config?.state === "failed" ? "text-err" : ""}>
@@ -142,7 +152,21 @@ export function ServerGroups(props: Props) {
                   <div className="min-w-0 break-words">
                     <strong>Диагностика</strong>
                     {health && <div>TCP/443 · {fmtDt(load?.checkedAt)} · {health.reachable ? "есть ответ" : "нет ответа"}</div>}
-                    {ru && <div>Проверка из РФ · {fmtDt(ru.checkedAt)} · {ru.reason}</div>}
+                    {relays && <div className="my-2">
+                      <strong>HTTPS через Pro с CP</strong>
+                      {relays.map(r => <div key={r.pool} className={r.ok ? "" : "text-warn"}>
+                        {formatProRelay(r)}
+                        {r.host && <div className="text-xs text-mute">{r.host}/ping</div>}
+                      </div>)}
+                    </div>}
+                    {ru && <div>Blockwatch · {fmtDt(ru.checkedAt)} · {ru.reason}</div>}
+                    {relays && <div className="mt-2"><strong>{method} из РФ</strong>
+                      {ru?.publicProbe && <>
+                        <div className="text-xs text-mute">{ru.publicProbe.host}/ping</div>
+                        {ru.publicProbe.error && <div className="text-warn">{ru.publicProbe.error}</div>}
+                        {ru.publicProbe.closed && <div>Воркер подтвердил закрытие</div>}
+                      </>}
+                    </div>}
                     {probe?.error && <div>{probe.error}</div>}
                     {probe?.nodes.map((n, i) => <div key={i} className="text-xs text-mute">
                       {n.node} · {n.ok === null ? n.error || "нет данных" : !n.ok ? n.error : n.latencyMs === null ? "есть ответ" : n.latencyMs + " мс"}
@@ -156,7 +180,7 @@ export function ServerGroups(props: Props) {
                         </div>)}
                       </div>)}
                     </div>}
-                    {ru?.control && <div>Контроль ICMP · Германия · {ru.control.ok ? "есть ответ" : ru.control.error || "нет ответа"}</div>}
+                    {ru?.control && <div>Контроль {method} · Германия · {ru.control.ok ? "есть ответ" : ru.control.error || "нет ответа"}</div>}
                     {stats?.stream5m && !stale && <div className="mt-2 text-xs">
                       <strong>nginx · за 5 минут</strong>
                       <div>Завершено {stats.stream5m.sessions} · двусторонний обмен {stats.stream5m.exchange} · ошибки upstream {stats.stream5m.upstream_error}</div>

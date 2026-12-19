@@ -1342,60 +1342,37 @@ out = {"primary": pro.get("dns_ip"), "domain": pro.get("domain"), "include_prima
        "ignore_ips": [ip for ip in (pro.get("dns_ip"), pro.get("cp_ip")) if ip]}
 json.dump(out, open(sys.argv[2], "w", encoding="utf-8"), ensure_ascii=False, indent=2)
 PYC
-	install -m 0644 "$STAGE/pro-worker-nginx.conf" "$NGINX_DST"
-	nginx -t 2>/tmp/nginx-test.log || { cat /tmp/nginx-test.log >&2; restore; fail "nginx -t не прошёл"; }
-	systemctl enable nginx >/dev/null 2>&1 || true
-	systemctl reload nginx 2>/dev/null || systemctl restart nginx || { restore; fail "nginx не поднялся"; }
-
-	# nftables: доступ к 80/443/9339 только для подписчиков (набор синхронизирует агент)
+	# Apply the guard on 9443 before nginx can bind it. Upgrade in one nft
+	# transaction, preserving pro_clients and closing any old probe window.
 	mkdir -p /etc/nftables.d
-	NFT_TRUSTED="$(printf '%s' "$TRUSTED_IPS" | tr ',' ' ' | xargs | tr ' ' ',')"
-	# правило для доверенных IP собираем заранее: внутри ${VAR:+...} фигурные скобки nft ломают раскрытие
-	NFT_TRUSTED_RULE=""
-	if [[ -n $NFT_TRUSTED ]]; then
-		NFT_TRUSTED_RULE="		tcp dport { 80, 443, 9339 } ip saddr { $NFT_TRUSTED } accept"
-	fi
-	cat >/etc/nftables.d/pereval-pro.nft <<NFT
-table inet pereval_pro {
-	set pro_clients {
-		type ipv4_addr
-	}
-	chain input {
-		type filter hook input priority -10; policy accept;
-		iif lo accept
-		tcp dport { 80, 443, 9339 } ip saddr @pro_clients accept
-$NFT_TRUSTED_RULE
-		tcp dport { 80, 443, 9339 } drop
-		udp dport 443 reject
-	}
-}
-NFT
+	python3 "$STAGE/pro_node_agent.py" --trusted-ips "$TRUSTED_IPS" --print-firewall >"$STAGE/pereval-pro.nft"
+	nft -c -f "$STAGE/pereval-pro.nft" || fail "не удалось проверить nftables"
+	python3 "$STAGE/pro_node_agent.py" --trusted-ips "$TRUSTED_IPS" --no-cp || fail "не удалось обновить nftables"
+	install -m 0644 "$STAGE/pereval-pro.nft" /etc/nftables.d/pereval-pro.nft
 	if ! grep -q 'nftables.d/pereval-pro.nft' /etc/nftables.conf 2>/dev/null; then
 		printf '\ninclude "/etc/nftables.d/pereval-pro.nft"\n' >>/etc/nftables.conf
 	fi
 	systemctl enable nftables >/dev/null 2>&1 || true
-	# Если таблица уже существует, атомарно обновляем только цепочку input,
-	# не сбрасывая set pro_clients (иначе все текущие Pro-клиенты теряют доступ до синхронизации агента).
-	if nft list table inet pereval_pro >/dev/null 2>&1 && nft list set inet pereval_pro pro_clients >/dev/null 2>&1; then
-		{
-			printf 'flush chain inet pereval_pro input\n'
-			printf 'add rule inet pereval_pro input iif lo accept\n'
-			printf 'add rule inet pereval_pro input tcp dport { 80, 443, 9339 } ip saddr @pro_clients accept\n'
-			if [[ -n $NFT_TRUSTED ]]; then
-				printf 'add rule inet pereval_pro input tcp dport { 80, 443, 9339 } ip saddr { %s } accept\n' "$NFT_TRUSTED"
-			fi
-			printf 'add rule inet pereval_pro input tcp dport { 80, 443, 9339 } drop\n'
-			printf 'add rule inet pereval_pro input udp dport 443 reject\n'
-		} | nft -f - || { nft delete table inet pereval_pro 2>/dev/null || true; nft -f /etc/nftables.d/pereval-pro.nft; }
-	else
-		nft -f /etc/nftables.d/pereval-pro.nft 2>/dev/null || { nft delete table inet pereval_pro 2>/dev/null || true; nft -f /etc/nftables.d/pereval-pro.nft; }
-	fi
 	if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q '^Status: active'; then
 		ufw allow 80/tcp >/dev/null 2>&1 || true
 		ufw allow 443/tcp >/dev/null 2>&1 || true
 		ufw allow 9339/tcp >/dev/null 2>&1 || true
+		# Permit only DNAT from external 443 in UFW, never direct 9443.
+		PROBE_RULE="-A ufw-before-input -p tcp --dport 9443 -m conntrack --ctstate DNAT --ctorigdstport 443 -j ACCEPT"
+		if ! grep -Fxq -- "$PROBE_RULE" /etc/ufw/before.rules; then
+			sed "/^\*filter$/,/^COMMIT$/ { /^COMMIT$/i\\$PROBE_RULE
+			}" /etc/ufw/before.rules >"$STAGE/ufw-before.rules"
+			grep -Fxq -- "$PROBE_RULE" "$STAGE/ufw-before.rules" || fail "нет секции filter в ufw"
+			iptables-restore --test <"$STAGE/ufw-before.rules"
+			cat "$STAGE/ufw-before.rules" >/etc/ufw/before.rules
+			ufw reload
+		fi
 	fi
-	say "nftables: таблица pereval_pro применена (доверенные: ${NFT_TRUSTED:-нет})"
+	say "nftables: таблица pereval_pro применена"
+	install -m 0644 "$STAGE/pro-worker-nginx.conf" "$NGINX_DST"
+	nginx -t 2>/tmp/nginx-test.log || { cat /tmp/nginx-test.log >&2; restore; fail "nginx -t не прошёл"; }
+	systemctl enable nginx >/dev/null 2>&1 || true
+	systemctl reload nginx 2>/dev/null || systemctl restart nginx || { restore; fail "nginx не поднялся"; }
 
 	id -u pereval-supercell >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin pereval-supercell
 	mkdir -p "$SUPERCELL_STATE_DIR"
@@ -1446,7 +1423,7 @@ Wants=network-online.target
 [Service]
 Type=simple
 EnvironmentFile=$NODE_ENV_DST
-ExecStart=/usr/bin/python3 $AGENT_DST
+ExecStart=/usr/bin/python3 $AGENT_DST --probe-windows
 TimeoutStopSec=5
 Restart=always
 RestartSec=3

@@ -22,8 +22,8 @@ import { manualDedicated } from "@/lib/dedicated-access";
  *   webhook replay <id>           переиграть сохранённый вебхук
  *   cert names | cert status      имена единого сертификата (для deploy/issue-cert.sh) | что лежит на CP и что отдают хосты
  *   supercell status | check      последний сохранённый отчёт supercellwatch | выполнить проверку апстримов Supercell :9339
- *   blockwatch asn <number> [node]   разовая проверка входов DNS или узла из каталога, без записи в БД
- *   blockwatch status | check [ip...]  последний отчёт blockwatch | проверить доступность нод из РФ (или указанные IP без БД)
+ *   blockwatch asn <number> [node]   разовая проверка входов DNS или узла из каталога, для Pro-воркера нужна БД CP
+ *   blockwatch status | check [ip...]  последний отчёт blockwatch | проверить доступность нод из РФ (или указанные IP)
  *   policy | acl                  показать текущий снапшот
  */
 import { desc, eq } from "drizzle-orm";

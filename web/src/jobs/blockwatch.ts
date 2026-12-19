@@ -1,3 +1,5 @@
+import { withProbeWindow } from "@/lib/probe-window";
+import { formatProRelay, matchesRelay, probeProRelays, type ProRelayResult } from "./pro-relay";
 import { nodeInventory, probeTcpDirect, tiers, type NodeTarget, type Registration, type Tier } from "./node-targets";
 import { catalog } from "@/lib/catalog";
 import { db, schema } from "@/lib/db/client";
@@ -58,6 +60,8 @@ export type TrafficSkewInfo = {
   skewed: boolean;
 };
 
+type PublicProbe = { host: string; closed?: boolean; error?: string };
+
 export type BlockWatchEntry = {
   ip: string;
   name: string;
@@ -66,6 +70,8 @@ export type BlockWatchEntry = {
   pools: string[];
   probeTcp443: boolean;
   cpReachable: boolean;
+  proHttps?: ProRelayResult[];
+  publicProbe?: PublicProbe;
   dns?: DnsProbes;
   ruProbe: RuProbeSummary | null;
   method?: ProbeMethod;
@@ -143,6 +149,7 @@ export type RuProbeOptions = {
   recheckDelayMs?: number;
   /** Опциональный API-токен Globalping (увеличивает лимит с 250 до 500 проб/ч). */
   token?: string;
+  deadline?: number;
 };
 
 const defaultSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -191,7 +198,7 @@ function summarize(raw: GlobalpingMeasurementResponse, total: number, check: (r:
 
 export function parseGlobalpingHttpResult(
   raw: GlobalpingMeasurementResponse | null | undefined, expectedTotal = DEFAULT_RU_PROBE_LIMIT,
-  ip?: string, relay = false,
+  ip?: string, relay: boolean | "pro" = false,
 ): RuProbeSummary {
   return summarize(raw ?? {}, expectedTotal, r => {
     if (r.resolvedAddress && ip && r.resolvedAddress !== ip) return failed("http", "Другой адрес назначения");
@@ -201,10 +208,7 @@ export function parseGlobalpingHttpResult(
     if (!r.tls?.authorized || (ip && !r.resolvedAddress) || typeof r.rawBody !== "string")
       return unknown("Неполные данные HTTPS");
     if (!relay) return r.rawBody.trim() === "ok" ? success : failed("http", "Неожиданный ответ /healthz");
-    try {
-      const data = JSON.parse(r.rawBody);
-      if (data?.pereval === true && data.tier === "free" && data.mode === "proxy" && data.nodeIp === ip) return success;
-    } catch { /* Unexpected relay response. */ }
+    if (ip && matchesRelay(r.rawBody, relay === "pro" ? "pro" : "free", ip)) return success;
     return failed("http", "Маячок не подтвердил выход через этот узел");
   });
 }
@@ -240,15 +244,20 @@ function ruLocations(opts: RuProbeOptions) {
 }
 
 export function probeHttpsFromRussia(
-  ip: string, host: string, opts: RuProbeOptions = {}, relay = false, reuse?: string,
+  ip: string, host: string, opts: RuProbeOptions = {}, relay: boolean | "pro" = false, reuse?: string, country: "RU" | "DE" = "RU",
 ): Promise<RuProbeSummary> {
   return runGlobalping({
-    type: "http", target: ip, locations: reuse || ruLocations(opts),
+    type: "http", target: ip, locations: reuse || (country === "DE" ? [{ country, limit: 1 }] : ruLocations(opts)),
     measurementOptions: {
       protocol: "HTTPS", port: 443,
       request: { host, path: relay ? "/ping" : "/healthz", method: "GET" },
     },
-  }, (raw, total) => parseGlobalpingHttpResult(raw, total, ip, relay), opts);
+  }, (raw, total) => {
+    if (relay !== "pro") return parseGlobalpingHttpResult(raw, total, ip, relay);
+    const results = raw.results?.filter(({ probe }) => probe?.country === country &&
+      (country !== "RU" || !opts.asn || probe.asn === opts.asn));
+    return parseGlobalpingHttpResult({ ...raw, results }, total, ip, relay);
+  }, opts);
 }
 
 export function parsePingResult(raw: GlobalpingMeasurementResponse, expected: number): RuProbeSummary {
@@ -302,6 +311,37 @@ export async function probeFromRussia(target: BlockWatchTarget, opts: RuProbeOpt
   return { method, ruProbe, control, dns };
 }
 
+type ExternalMeasurement = Awaited<ReturnType<typeof probeFromRussia>> & { publicProbe?: PublicProbe };
+
+export async function probeProFromRussia(target: BlockWatchTarget, opts: RuProbeOptions, nodeId?: string): Promise<ExternalMeasurement> {
+  const host = "check-pro-proxy." + new URL(catalog.meta.origin).hostname;
+  let publicProbe: PublicProbe = { host, error: "Нет регистрации Pro-воркера" };
+  if (nodeId) {
+    try {
+      const window = await withProbeWindow(nodeId, async deadline => {
+        const options = { ...opts, deadline };
+        let ruProbe = await probeHttpsFromRussia(target.ip, host, options, "pro");
+        let control: RuProbeSummary | null = null;
+        if (ruProbe.responded && !ruProbe.ok) {
+          await (opts.sleep ?? defaultSleep)(opts.recheckDelayMs ?? 3_000);
+          [ruProbe, control] = await Promise.all([
+            probeHttpsFromRussia(target.ip, host, options, "pro", ruProbe.requestId ?? undefined),
+            probeHttpsFromRussia(target.ip, host, options, "pro", undefined, "DE"),
+          ]);
+        }
+        return { ruProbe, control };
+      });
+      publicProbe = { host, closed: window.closed, error: window.error };
+      if (window.result) return { ...window.result, method: "HTTPS/443", publicProbe, dns: undefined };
+    } catch (error) {
+      console.error("[blockwatch] probe window", target.name, error);
+      publicProbe.error = "Ошибка управления временной проверкой HTTPS";
+    }
+  }
+  // Old/missing agent or another owner of this window. ICMP alone cannot confirm recovery.
+  return { ...await probeFromRussia(target, opts), publicProbe };
+}
+
 export async function runGlobalping(
   request: {
     type: "http" | "ping" | "dns";
@@ -325,12 +365,15 @@ export async function runGlobalping(
   };
   if (token) headers.Authorization = `Bearer ${token}`;
 
+  const remaining = () => opts.deadline === undefined ? Infinity : opts.deadline - Date.now();
+  const timeout = () => AbortSignal.timeout(Math.max(1, Math.min(10_000, remaining())));
   let measurementId: string | null = null;
   let expectedCount = probeLimit;
   try {
+    if (remaining() <= 0) throw new Error("Истекло время проверки HTTPS");
     const startRes = await fetcher(`${GLOBALPING_API_BASE}/measurements`, {
       method: "POST",
-      signal: AbortSignal.timeout(10_000),
+      signal: timeout(),
       headers: { ...headers, "Content-Type": "application/json" },
       cache: "no-store",
       body: JSON.stringify(request),
@@ -381,10 +424,12 @@ export async function runGlobalping(
   };
 
   for (const delay of pollDelays) {
+    if (remaining() <= delay) break;
     if (delay > 0) await sleep(delay);
+    if (remaining() <= 0) break;
     try {
       const pollRes = await fetcher(`${GLOBALPING_API_BASE}/measurements/${encodeURIComponent(measurementId)}`, {
-        signal: AbortSignal.timeout(10_000),
+        signal: timeout(),
         headers,
         cache: "no-store",
       });
@@ -477,6 +522,8 @@ type DnsProbes = Record<"UDP/53" | "TCP/53", RuProbeSummary>;
 export function classifyNodeBlockStatus(input: {
   dns?: DnsProbes;
   cpReachable: boolean;
+  proHttps?: ProRelayResult[];
+  publicProbe?: PublicProbe;
   probeTcp443: boolean;
   ruProbe: RuProbeSummary | null;
   method?: ProbeMethod;
@@ -486,6 +533,11 @@ export function classifyNodeBlockStatus(input: {
   if (!input.cpReachable) {
     return { status: "down", reason: "Нет соединения с управляющего сервера по TCP/443" };
   }
+  const failures = input.proHttps?.filter(r => r.ok === false);
+  if (failures?.length) {
+    return { status: "degraded", reason: "Ошибка HTTPS через Pro с CP · " + failures.map(r => r.pool).join(", ") };
+  }
+  if (input.publicProbe?.error) return { status: "unknown", reason: input.publicProbe.error };
   const ru = input.ruProbe;
   const method = input.method ?? (input.probeTcp443 ? "HTTPS/443" : "ICMP");
   const dns = Object.entries(input.dns ?? {});
@@ -500,7 +552,7 @@ export function classifyNodeBlockStatus(input: {
     return { status: "unknown", reason: "Неполные результаты DNS из РФ" };
   if (ru && ru.responded < ru.total && ru.responded && (ru.ok === ru.responded || !ru.ok))
     return { status: "unknown", reason: "Часть точек не вернула результат " + method };
-  const noControl = method === "ICMP" && ru?.ok === 0 && !!ru.responded && !input.control?.ok;
+  const noControl = (method === "ICMP" || !!input.publicProbe) && ru?.ok === 0 && !!ru.responded && !input.control?.ok;
   if (ru?.responded && !noControl) {
     const count = method + " · " + ru.ok + "/" + ru.responded;
     if (!ru.ok) {
@@ -510,12 +562,15 @@ export function classifyNodeBlockStatus(input: {
       return { status: "blocked", reason: "Нет ответа из проверенных сетей · " + count };
     }
     if (ru.ok < ru.responded) return { status: "degraded", reason: "Доступна из части сетей РФ · " + count };
-    if (method === "ICMP" && input.trafficSkew?.skewed) {
+    if ((method === "ICMP" || input.proHttps) && input.trafficSkew?.skewed) {
       return { status: "skewed", reason: "IP отвечает из РФ · " + count + ". Перекос трафика в пуле " + input.trafficSkew.pool };
     }
-    return { status: "ok", reason: "Доступна из РФ · " + count };
+    if (input.proHttps && (!input.proHttps.length || input.proHttps.some(r => r.ok === null)))
+      return { status: "unknown", reason: "HTTPS через Pro с CP не подтверждён" };
+    return { status: "ok", reason: input.proHttps
+      ? "HTTPS через Pro с CP подтверждён. Из РФ · " + count : "Доступна из РФ · " + count };
   }
-  const reason = noControl ? "Контрольная проба ICMP из Германии тоже не дала ответа"
+  const reason = noControl ? "Контрольная проба " + method + " из Германии тоже не дала ответа"
     : ru?.error || "Нет результатов Globalping из РФ";
   const skew = input.trafficSkew;
   if (skew?.skewed) {
@@ -616,12 +671,14 @@ export function formatBlockWatchLine(e: BlockWatchEntry): string {
             : e.status === "down"
               ? "DOWN    "
               : "UNKNOWN ";
+  const proStr = e.proHttps?.map(r => " CP-HTTPS=[" + formatProRelay(r) + "]").join("") ?? "";
+  const windowStr = e.publicProbe ? " RU-HTTPS=[" + (e.publicProbe.error || e.publicProbe.host + " · закрыто") + "]" : "";
   const ruStr = `RU=${e.method ?? probeMethod(e)} ${formatRuNodesShort(e.ruProbe)}`;
   const dnsStr = Object.entries(e.dns ?? {}).map(([key, p]) => " " + key + "=" + formatRuNodesShort(p)).join("");
   const skewStr = e.trafficSkew
     ? ` skew=${e.trafficSkew.onlineUsers5m}/${e.trafficSkew.baseline}(${Math.round(e.trafficSkew.ratio * 100)}%)`
     : "";
-  return `[${statusTag}] ${e.name.padEnd(22)} ${e.ip.padEnd(16)} (${e.tier}/${e.pools.join(",")})  cp=${e.cpReachable ? "up" : "down"}  ${ruStr}${dnsStr}${skewStr}`;
+  return `[${statusTag}] ${e.name.padEnd(22)} ${e.ip.padEnd(16)} (${e.tier}/${e.pools.join(",")})  cp=${e.cpReachable ? "up" : "down"}${proStr}${windowStr}  ${ruStr}${dnsStr}${skewStr}`;
 }
 
 // ---------------------------------------------------------------- хранение и основной прогон
@@ -639,6 +696,21 @@ function getFreshNodeWatchMap(report: NodeWatchReport | null, now: Date): Map<st
     map.set(n.ip, { reachable: n.reachable, onlineUsers5m: n.onlineUsers5m });
   }
   return map;
+}
+
+// Keep the trusted HTTPS path separate from public RU probes, including for CLI checks.
+async function measureTarget(target: BlockWatchTarget, opts: RuProbeOptions, registrations: (Registration & { id: string })[]) {
+  const worker = catalog.pro?.workers.find(w => w.ip === target.ip);
+  const registration = worker && registrations.find(n => n.kind === "pro_worker" && n.enabled &&
+    (n.ip ? n.ip === target.ip : n.name === worker.name));
+  const external: Promise<ExternalMeasurement> = target.tier === "pro" && target.kind === "worker"
+    ? probeProFromRussia(target, opts, registration?.id) : probeFromRussia(target, opts);
+  const [tcp, proHttps, ru] = await Promise.all([
+    probeTcpDirect(target.ip), probeProRelays(target), external,
+  ]);
+  // A concurrent TLS or HTTP exchange also proves that the TCP connection was established.
+  const cpReachable = tcp || !!proHttps?.some(r => r.stage !== "tcp" && r.stage !== "config");
+  return { cpReachable, proHttps, ...ru };
 }
 
 export async function checkNodesBlocking(
@@ -667,10 +739,7 @@ export async function checkNodesBlocking(
 
   const targets = collectBlockWatchTargets(dbNodes);
   const nwMap = getFreshNodeWatchMap(nodewatch, now);
-  const [cpReachableList, measurements] = await Promise.all([
-    Promise.all(targets.map((t) => probeTcpDirect(t.ip))),
-    Promise.all(targets.map((t) => probeFromRussia(t, probeOpts))),
-  ]);
+  const measurements = await Promise.all(targets.map(t => measureTarget(t, probeOpts, dbNodes)));
 
   // 2. Считаем пассивный перекос трафика по пулам (из свежего nodewatch)
   const workerSamples: WorkerTrafficSample[] = [];
@@ -683,7 +752,7 @@ export async function checkNodesBlocking(
       tier: t.tier,
       pools: t.pools,
       weight: t.weight,
-      reachable: cached ? cached.reachable : cpReachableList[i]!,
+      reachable: cached ? cached.reachable : measurements[i]!.cpReachable,
       onlineUsers5m: cached?.onlineUsers5m ?? null,
     });
   }
@@ -702,14 +771,13 @@ export async function checkNodesBlocking(
 
   for (let i = 0; i < targets.length; i++) {
     const t = targets[i]!;
-    const cpReachable = cpReachableList[i]!;
     const trafficSkew = t.kind === "worker" ? skewMap.get(t.ip) ?? null : null;
-    const { ruProbe, method, control, dns } = measurements[i]!;
+    const { cpReachable, proHttps, ruProbe, method, control, dns, publicProbe } = measurements[i]!;
 
     const { status, reason } = classifyNodeBlockStatus({
       cpReachable,
       probeTcp443: t.probeTcp443,
-      ruProbe, method, control, dns,
+      ruProbe, method, control, dns, proHttps, publicProbe,
       trafficSkew,
     });
 
@@ -733,7 +801,7 @@ export async function checkNodesBlocking(
       pools: t.pools,
       probeTcp443: t.probeTcp443,
       cpReachable,
-      ruProbe, method, control, dns,
+      ruProbe, method, control, dns, proHttps, publicProbe,
       trafficSkew,
       status,
       reason,
@@ -751,25 +819,26 @@ export async function checkNodesBlocking(
   if (toAlert.length > 0) {
     const names = toAlert.map((e) => `${e.name} (${e.ip})`).join(", ");
     const lines = [
-      `Обнаружены проблемы с доступностью нод из РФ (${checkedAt}):`,
+      `Обнаружены проблемы при проверке нод (${checkedAt}):`,
       ``,
       ...toAlert.flatMap((e) => [
         `• ${e.name} (${e.ip}) — [${e.status.toUpperCase()}]`,
         `  Кластер: ${tiers[e.tier]} · роль: ${e.kind} · пулы: ${e.pools.join(", ")}`,
         `  Причина: ${e.reason}`,
+        ...(e.proHttps ?? []).map(r => "  HTTPS через Pro с CP · " + formatProRelay(r)),
         `  Пробы из РФ (${e.method}): ${formatRuNodesShort(e.ruProbe)}`,
         ...Object.entries(e.dns ?? {}).map(([method, p]) => "  " + method + " " + formatRuNodesShort(p)),
         ...[...e.ruProbe?.nodes ?? [], ...Object.values(e.dns ?? {}).flatMap(p => p.nodes)]
           .filter(n => n.ok === false).map(n => "  " + n.node + " · " + n.error),
-        e.control ? `  Контроль ICMP из Германии: ${formatRuNodesShort(e.control)}` : "",
+        e.control ? `  Контроль ${e.method} из Германии: ${formatRuNodesShort(e.control)}` : "",
         e.trafficSkew ? `  Трафик пула ${e.trafficSkew.pool}: ${e.trafficSkew.onlineUsers5m} клиентов против базы ${e.trafficSkew.baseline} (${Math.round(e.trafficSkew.ratio * 100)}%)` : "",
         ``,
       ]).filter((l, idx, arr) => l !== "" || (idx > 0 && arr[idx - 1] !== "")),
-      "Перепроверить тем же методом можно на /admin/infra. ICMP показывает доступность IP, но не проверяет прокси за ACL.",
+      "Перепроверить тем же методом можно на /admin/infra. Для Pro-воркеров отдельно указаны проверки с CP и из РФ.",
       ``,
       `Повторное уведомление по этим нодам не будет отправляться в течение ${cooldownMinutes} мин (или до восстановления).`,
     ];
-    const mail = adminAlertMail(`Ошибки проверки нод из РФ: ${names}`, lines.join("\n"));
+    const mail = adminAlertMail(`Ошибки проверки нод: ${names}`, lines.join("\n"));
     await enqueueAdminMail(mail.subject, mail.text, mail.html);
   }
 
@@ -777,11 +846,11 @@ export async function checkNodesBlocking(
   if (recoveredEntries.length > 0) {
     const names = recoveredEntries.map((e) => `${e.name} (${e.ip})`).join(", ");
     const lines = [
-      `Ноды снова доступны из РФ (${checkedAt}):`,
+      `Проверки нод снова проходят (${checkedAt}):`,
       ``,
       ...recoveredEntries.map((e) => `• ${e.name} (${e.ip}) — ${e.reason}`),
     ];
-    const mail = adminAlertMail(`Восстановилась доступность нод: ${names}`, lines.join("\n"));
+    const mail = adminAlertMail(`Проверки нод восстановились: ${names}`, lines.join("\n"));
     await enqueueAdminMail(mail.subject.replace("⚠️ ", "✅ "), mail.text, mail.html);
   }
 
@@ -806,7 +875,7 @@ export async function checkNodesBlocking(
 
 /**
  * Разовая проверка произвольных IP (например, кандидатов перед добавлением в services.yaml).
- * Не требует БД и не меняет сохранённое состояние blockwatch.
+ * Для Pro-воркеров требуется БД для управления окном. Итоговый отчёт не сохраняется.
  */
 export async function probeAdhocIps(
   ips: string[],
@@ -815,7 +884,9 @@ export async function probeAdhocIps(
   const checkedAt = new Date().toISOString();
   const probeHost = catalog.free.domain || "free.pereval.top";
   const inventory = collectBlockWatchTargets();
-  const cleanIps = ips.map((x) => x.trim()).filter(Boolean);
+  const cleanIps = [...new Set(ips.map((x) => x.trim()).filter(Boolean))];
+  const registrations = catalog.pro?.workers.some(w => cleanIps.includes(w.ip))
+    ? await db().select().from(schema.nodes) : [];
 
   return Promise.all(
     cleanIps.map(async (ip) => {
@@ -823,14 +894,12 @@ export async function probeAdhocIps(
       const target: BlockWatchTarget = known ?? {
         ip, name: ip, tier: "free", kind: "worker", pools: ["adhoc"], weight: 1, probeTcp443: true, probeHost,
       };
-      const [cpReachable, result] = await Promise.all([
-        probeTcpDirect(ip, 443, 4_000), probeFromRussia(target, opts),
-      ]);
+      const result = await measureTarget(target, opts, registrations);
       const { status, reason } = classifyNodeBlockStatus({
-        cpReachable, probeTcp443: target.probeTcp443, ...result, trafficSkew: null,
+        probeTcp443: target.probeTcp443, ...result, trafficSkew: null,
       });
       return {
-        ...target, ...result, cpReachable,
+        ...target, ...result,
         trafficSkew: null,
         status,
         reason,

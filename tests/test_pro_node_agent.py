@@ -3,6 +3,8 @@ import asyncio
 import io
 import json
 import sys
+import time
+from unittest.mock import Mock
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -31,8 +33,14 @@ class PureFunctionTests(unittest.TestCase):
         self.assertIn("set pro_clients {", lines)
         self.assertIn("type ipv4_addr", lines)
         self.assertIn("type filter hook input priority -10; policy accept;", lines)
-        chain_rules = [ln for ln in lines if ln.startswith(("iif", "tcp", "udp"))]
+        self.assertIn("set probe_ports { type inet_service; flags timeout; }", lines)
+        self.assertIn("ip saddr @pro_clients return", lines)
+        self.assertIn("ip saddr { 203.0.113.10, 203.0.113.20 } return", lines)
+        self.assertIn("meta nfproto ipv4 fib daddr type local tcp dport @probe_ports redirect to :9443", lines)
+        chain_rules = lines[lines.index("chain input {") + 2:-2]
         self.assertEqual(chain_rules, [
+            "tcp dport 9443 ct status dnat ct original proto-dst @probe_ports accept",
+            "tcp dport 9443 drop",
             "iif lo accept",
             "tcp dport { 80, 443, 9339 } ip saddr @pro_clients accept",
             "tcp dport { 80, 443, 9339 } ip saddr { 203.0.113.10, 203.0.113.20 } accept",
@@ -47,9 +55,20 @@ class PureFunctionTests(unittest.TestCase):
     def test_render_chain_rewrite_script(self):
         script = agent.render_chain_rewrite_script(["1.1.1.1"])
         lines = script.strip().splitlines()
-        self.assertEqual(lines[0], "flush chain inet pereval_pro input")
+        self.assertIn("flush set inet pereval_pro probe_ports", lines)
+        self.assertNotIn("flush set inet pereval_pro pro_clients", script)
+        lines = lines[lines.index("flush chain inet pereval_pro input"):]
         self.assertTrue(all(ln.startswith("add rule inet pereval_pro input ") for ln in lines[1:]))
-        self.assertEqual(len(lines), 1 + 5)
+        self.assertEqual(len(lines), 1 + 7)
+
+    def test_probe_nft_expiry(self):
+        close = "flush set inet pereval_pro probe_ports\n"
+        self.assertEqual(agent.render_probe_window(), close)
+        self.assertEqual(agent.render_probe_window(60), close +
+                         "add element inet pereval_pro probe_ports { 443 timeout 60s }\n")
+        for value in (True, 61, -1, "10"):
+            with self.assertRaises(ValueError):
+                agent.render_probe_window(value)
 
     def test_parse_set_elements(self):
         nft_json = json.dumps({"nftables": [
@@ -124,6 +143,32 @@ def _args(extra=None):
 
 
 class AgentDryRunTests(unittest.TestCase):
+    def test_probe_longpoll_never_renews_and_ack_follows_firewall(self):
+        async def run():
+            instance = agent.Agent(_args())
+            instance.stop_event = asyncio.Event()
+            ident = "12345678-4321-4123-a000-abc123456789"
+            command = {"id": ident, "until": int(time.time() * 1000) + 60000}
+            replies = [command, command, {"id": ident, "until": 0}]
+            events = []
+
+            class Control:
+                async def get_json(self, path, timeout):
+                    if len(replies) == 1:
+                        instance.stop_event.set()
+                    return 200, replies.pop(0)
+
+                async def ack_probe(self, value, phase):
+                    events.append((phase, value))
+
+            instance.cp = Control()
+            instance.open_probe = Mock(side_effect=lambda ttl: events.append("apply"))
+            instance.nft.apply_script = Mock(side_effect=lambda script: events.append(script))
+            await instance.probe_loop()
+            self.assertEqual(events, ["apply", ("open", ident), agent.render_probe_window(), ("closed", ident)])
+            instance.open_probe.assert_called_once()
+        asyncio.run(run())
+
     def test_ensure_table_idempotent_and_sync_acl_diff(self):
         a = agent.Agent(_args())
         with redirect_stdout(io.StringIO()) as out:

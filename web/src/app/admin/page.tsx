@@ -27,7 +27,7 @@ export default async function AdminOverviewPage() {
   if (offline.length) problems.push({ text: "Не отвечают по TCP/443 с управляющего сервера: " + offline.map((n) => n.ip).join(", "), href: "/admin/infra" });
   if (blockedNodes.length)
     problems.push({
-      text: `Возможная блокировка / недоступность нод из РФ: ${blockedNodes.map((n) => `${n.name} (${n.ip}: ${n.status})`).join(", ")}`,
+      text: `Проблемы доступности нод по данным blockwatch · ${blockedNodes.map((n) => `${n.name} (${n.ip}: ${n.status})`).join(", ")}`,
       href: "/admin/infra",
     });
   if (overloadedNodes.length)
