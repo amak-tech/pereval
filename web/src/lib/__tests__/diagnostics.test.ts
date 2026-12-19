@@ -233,6 +233,21 @@ describe("computeVerdict", () => {
 });
 
 describe("buildSupportReport", () => {
+  it("учитывает пропавший маячок пула, скрывает частные имена и показывает сеть", () => {
+    const beacon = decodeBeacon({ pereval: true, mode: "proxy", tier: "free" }, 17);
+    const poolProbes = { ai: { state: "error" as const, error: "таймаут", ms: 6000 } };
+    const input = { account: null, beacon, probes: ALL_OK_PROBES, poolProbes };
+    const verdict = computeVerdict(input);
+    expect(verdict.kind).toBe("partial");
+    const report = buildSupportReport({ ...input, verdict, timestampIso: "2026-12-19",
+      network: { kind: "Wi-Fi", provider: "МТС", asn: "8359" },
+      domainCheck: lookupDomainInCatalog("private-key.pro.pereval.top", SAMPLE_CATALOG),
+      freeRoutes: { ai: catalog.free.dns_ip } });
+    expect(report).toContain("МТС · Wi-Fi · AS8359");
+    expect(report).toContain("прогноз Primary · результат таймаут");
+    expect(report).not.toContain(catalog.free.dns_ip);
+    expect(report).not.toContain("private-key");
+  });
   it("includes diagnostic data and never leaks tokens, dohUrl, dotHost, or email", () => {
     const secretToken = "abcdefghijklmnopqrs2";
     const beacon: BeaconResult = { state: "ok", pereval: true, tier: "pro", mode: "proxy", ms: 42 };

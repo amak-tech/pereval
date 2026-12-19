@@ -3,6 +3,10 @@ import type { NextConfig } from "next";
 const nextConfig: NextConfig = {
   // Самодостаточный server.js для Docker (копируется вместе с .next/static и public).
   output: "standalone",
+  // Keep the public pnpm path as well as the resolved .pnpm path in standalone.
+  outputFileTracingIncludes: {
+    "/api/check/*": ["./node_modules/@ip-location-db/asn-mmdb/asn.mmdb"],
+  },
   poweredByHeader: false,
   reactStrictMode: true,
   turbopack: {

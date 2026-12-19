@@ -11,7 +11,17 @@ export const NODE_MAX_CLIENTS_SETTING_KEY = "node_max_clients";
 export const NODEWATCH_STATUS_KEY = "nodewatch:status";
 const ALERT_KEY_PREFIX = "nodewatch:alert:";
 
+type StreamCounts = {
+  sessions: number;
+  preread_timeout: number;
+  missing_sni: number;
+  empty_sni: number;
+  upstream_error: number;
+  exchange: number;
+};
+
 export type NodeLoadEntry = {
+  stream5m?: StreamCounts;
   ip: string;
   name: string;
   tier: "free" | "pro";
@@ -70,7 +80,7 @@ export function resolveNodeMaxClients(
 /** Извлекает online_users_5m и active_connections из ответа /node-stats.json. */
 export function extractOnlineUsers5m(
   payload: unknown,
-): { onlineUsers5m: number; activeConnections: number | null } | null {
+): { onlineUsers5m: number; activeConnections: number | null; stream5m?: StreamCounts } | null {
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) return null;
   const obj = payload as Record<string, unknown>;
   let onlineUsers5m: number | null = null;
@@ -86,7 +96,14 @@ export function extractOnlineUsers5m(
       ? Math.max(0, Math.floor(obj.active_connections))
       : null;
 
-  return { onlineUsers5m, activeConnections };
+  const raw = obj.stream_5m;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { onlineUsers5m, activeConnections };
+  const count = (key: keyof StreamCounts) => posInt((raw as Record<string, unknown>)[key]) ?? 0;
+  return { onlineUsers5m, activeConnections, stream5m: {
+    sessions: count("sessions"), preread_timeout: count("preread_timeout"),
+    missing_sni: count("missing_sni"), empty_sni: count("empty_sni"),
+    upstream_error: count("upstream_error"), exchange: count("exchange"),
+  } };
 }
 
 /**
@@ -215,7 +232,7 @@ export function collectMonitoredTargets(defaultMaxClients: number, disabledIps: 
 async function fetchNodeStats(
   ip: string,
   fetcher: typeof fetch,
-): Promise<{ reachable: boolean; onlineUsers5m: number | null; activeConnections: number | null }> {
+): Promise<{ stream5m?: StreamCounts; reachable: boolean; onlineUsers5m: number | null; activeConnections: number | null }> {
   try {
     const res = await fetcher(`http://${ip}/node-stats.json`, {
       signal: AbortSignal.timeout(3_000),
@@ -228,8 +245,7 @@ async function fetchNodeStats(
     if (!parsed) return { reachable: false, onlineUsers5m: null, activeConnections: null };
     return {
       reachable: true,
-      onlineUsers5m: parsed.onlineUsers5m,
-      activeConnections: parsed.activeConnections,
+      ...parsed,
     };
   } catch {
     return { reachable: false, onlineUsers5m: null, activeConnections: null };
@@ -307,6 +323,7 @@ export async function checkNodesLoad(
       pools: target.pools,
       onlineUsers5m: st.onlineUsers5m,
       activeConnections: st.activeConnections,
+      stream5m: st.stream5m,
       maxClients: target.maxClients,
       overloaded: decision.overloaded,
       reachable: st.reachable,

@@ -397,6 +397,7 @@ class StatsCollector:
 
         self.minute_buckets = {}  # minute_ts -> Bucket
         self.hour_buckets = {}    # hour_ts   -> Bucket
+        self.stream_counts = {}  # second -> aggregate counts, no IPs or hostnames
         self.recent_5m_users = {}  # ip_hash -> last_seen_ts
         self.active_connections = 0
 
@@ -412,6 +413,12 @@ class StatsCollector:
             extra = normalize_domain(extra or "")
             if extra:
                 self.self_domains.add(extra)
+        check = normalize_domain(cfg.get("check_domain") or "")
+        zone = check.partition(".")[2]
+        self.proxy_checks = {
+            "check-%s-proxy.%s" % (pool.replace("_", "-"), zone)
+            for pool in cfg.get("pools") or {} if zone
+        }
         self.cluster_primary_ip = primary_ip
 
         ignored = {"127.0.0.1", "::1"}
@@ -506,6 +513,8 @@ class StatsCollector:
             for ip_hash_str, seen_ts in (raw.get("recent_5m_users") or {}).items():
                 if now - int(seen_ts) <= 300:
                     self.recent_5m_users[int(ip_hash_str)] = int(seen_ts)
+            self.stream_counts = {int(ts): counts for ts, counts in (raw.get("stream_counts") or {}).items()
+                                  if now - 300 < int(ts) <= now}
             return raw.get("cursors") or {}
         except Exception as exc:
             print(f"[pereval-stats] warning: could not load state {self.state_path}: {exc}", file=sys.stderr)
@@ -526,6 +535,7 @@ class StatsCollector:
                 }
         payload = {
             "saved_at": now,
+            "stream_counts": self.stream_counts,
             "salt": self.salt,
             "salt_day": self.salt_day,
             "cursors": cursors,
@@ -672,12 +682,37 @@ class StatsCollector:
             return
         ip = m.group("ip")
         domain = normalize_domain(m.group("sni"))
+        if domain in self.proxy_checks:
+            return  # Neither user traffic nor a failed client connection.
         upstream = m.group("up")
         status = int(m.group("status"))
         matched = lookup_service_info(domain, self.service_map)
+        ts = parse_nginx_time(m.group("time"))
+        current = int(time.time()) if now is None else now
+        # Session end time. The 5 s signature is a symptom, not proof of filtering.
+        # Keep nginx's "-" (no preread value) separate from an empty parsed name.
+        if (current - 300 < ts <= current and ip not in self.ignored_ips and not ip.startswith("127.")
+                and not (matched[1] or {}).get("admin_only")):
+            counts = self.stream_counts.setdefault(ts, {})
+            counts["sessions"] = counts.get("sessions", 0) + 1
+            symptom = None
+            if upstream == "-" and m.group("sni") in ("", "-"):
+                if m.group("sni") == "-":
+                    symptom = "missing_sni"
+                elif (m.group("sent") == m.group("recv") == "0"
+                      and re.fullmatch(r"\d+(?:\.\d+)?", m.group("dur"))
+                      and 4.9 <= float(m.group("dur")) <= 5.2):
+                    symptom = "preread_timeout"
+                else:
+                    symptom = "empty_sni"
+            elif status in (502, 503, 504) and upstream != "-":
+                symptom = "upstream_error"
+            elif status == 200 and int(m.group("sent")) and int(m.group("recv")):
+                symptom = "exchange"
+            if symptom:
+                counts[symptom] = counts.get(symptom, 0) + 1
         if self._is_ignored_event(ip, domain, upstream, status, matched_info=matched[1], _info_provided=True):
             return
-        ts = parse_nginx_time(m.group("time"))
         sent = int(m.group("sent"))
         recv = int(m.group("recv"))
         self.record_event(ip, ts, domain, sent, recv, now=now, _matched=matched)
@@ -782,6 +817,9 @@ class StatsCollector:
         hour_cutoff = ((now // 3600) - 23) * 3600
         for k in [k for k in self.hour_buckets if k < hour_cutoff]:
             del self.hour_buckets[k]
+
+        for ts in [ts for ts in self.stream_counts if ts <= now - 300]:
+            del self.stream_counts[ts]
 
         for k in [k for k, ts in self.recent_5m_users.items() if now - ts > 300]:
             del self.recent_5m_users[k]
@@ -1093,8 +1131,14 @@ class StatsCollector:
         if now is None:
             now = int(time.time())
         self._rotate_salt_if_needed(now)
+        stream = {}
+        for ts, counts in self.stream_counts.items():
+            if now - 300 < ts <= now:
+                for key, count in counts.items():
+                    stream[key] = stream.get(key, 0) + count
         return {
             "generated_at": now,
+            "stream_5m": stream,
             "salt_day": self.salt_day,
             "active_connections": self.active_connections,
             "online_users_5m": len(self.recent_5m_users),

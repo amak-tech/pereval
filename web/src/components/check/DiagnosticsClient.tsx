@@ -1,5 +1,6 @@
 "use client";
 
+import { NetworkSources } from "@/components/NetworkSources";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -21,6 +22,8 @@ import { CopyButton } from "@/components/CopyButton";
 import { ProxyRoutes, RouteNode } from "@/components/check/ProxyRoutes";
 import { proxyRoutes, type PoolProbes } from "@/lib/proxy-routes";
 import { AdvancedCommands } from "@/components/check/AdvancedCommands";
+import { checkDoh } from "@/lib/check-doh";
+import { DiagnosticDownloads } from "./DiagnosticDownloads";
 import { catalog } from "@/lib/catalog";
 import { SITE } from "@/content/site";
 import {
@@ -54,6 +57,7 @@ type LiveServiceProbe = {
 };
 
 type LiveNodeProbe = {
+  error?: string | null;
   id: "free" | "pro";
   label: string;
   host: string;
@@ -120,6 +124,7 @@ function formatDateTime(iso: string | null): string {
 }
 
 export function DiagnosticsClient() {
+  const [network, setNetwork] = useState({ provider: "", kind: "", asn: "" });
   const [context, setContext] = useState<CheckContextResponse | null>(null);
   const [beacon, setBeacon] = useState<BeaconResult | null>(null);
   const [poolProbes, setPoolProbes] = useState<PoolProbes | null>(null);
@@ -127,10 +132,10 @@ export function DiagnosticsClient() {
 
   const [nodeProbes, setNodeProbes] = useState<LiveNodeProbe[]>(() => {
     const list: LiveNodeProbe[] = [
-      { id: "free", label: "Free DNS", host: catalog.free.domain, state: "idle", ms: null },
+      { id: "free", label: "Free DoH", host: catalog.free.domain, state: "idle", ms: null },
     ];
     if (catalog.pro?.domain) {
-      list.push({ id: "pro", label: "Pro DNS", host: catalog.pro.domain, state: "idle", ms: null });
+      list.push({ id: "pro", label: "Pro HTTPS", host: catalog.pro.domain, state: "idle", ms: null });
     }
     return list;
   });
@@ -145,19 +150,21 @@ export function DiagnosticsClient() {
   const runIdRef = useRef(0);
 
   const running =
-    beaconRunning || poolProbes === null ||
+    !lastRunAt || beaconRunning || poolProbes === null ||
     serviceProbes.some((p) => p.state === "running") ||
     nodeProbes.some((n) => n.state === "running");
 
   const runDiagnostics = useCallback(async () => {
     const myRun = ++runIdRef.current;
+    setLastRunAt(null);
     setBeaconRunning(true);
     setBeacon(null);
     setContext(null);
+    setNetwork({ provider: "", asn: "", kind: "" });
     setPoolProbes(null);
     setIpv6({ state: "skipped" });
     setServiceProbes((ps) => ps.map((p) => ({ ...p, state: "running", ms: null })));
-    setNodeProbes((ns) => ns.map((n) => ({ ...n, state: "running", ms: null })));
+    setNodeProbes((ns) => ns.map((n) => ({ ...n, error: null, state: "running", ms: null })));
 
     const defaultCheckDomain = catalog.meta.check_domain || "check.pereval.top";
     const defaultCheckUrl = `https://${defaultCheckDomain}/ping`;
@@ -177,6 +184,7 @@ export function DiagnosticsClient() {
     }
     if (runIdRef.current !== myRun) return;
     setContext(ctx);
+    if (ctx?.network) setNetwork(prev => ({ ...prev, ...ctx.network }));
 
     const checkUrl = ctx?.checkUrl || defaultCheckUrl;
     const freeHost = ctx?.free.domain || catalog.free.domain;
@@ -199,10 +207,16 @@ export function DiagnosticsClient() {
     if (proHost) nodeTargets.push({ id: "pro", host: proHost });
 
     const nodePromises = nodeTargets.map(async (target) => {
-      const res = await runNoCorsProbe(`https://${target.host}/healthz`, BEACON_TIMEOUT_MS);
+      // Do not activate a subscriber's ACL by probing with their personal token.
+      const res = target.id === "free"
+        ? await checkDoh(catalog.free.doh_url, defaultCheckDomain, catalog.free.dns_ip, BEACON_TIMEOUT_MS)
+        : await runBeaconProbe(`https://${target.host}/ping`).then(p => ({
+            ok: p.state === "ok" && p.tier === "pro", ms: p.ms,
+            error: p.state === "error" ? p.error : p.tier !== "pro" ? "Другой ответ" : null,
+          }));
       if (runIdRef.current !== myRun) return;
       setNodeProbes((ns) =>
-        ns.map((n) => (n.id === target.id ? { ...n, host: target.host, state: res.ok ? "ok" : "fail", ms: res.ms } : n)),
+        ns.map((n) => (n.id === target.id ? { ...n, host: target.host, error: res.error, state: res.ok ? "ok" : "fail", ms: res.ms } : n)),
       );
     });
 
@@ -255,6 +269,7 @@ export function DiagnosticsClient() {
         .map((n) => ({
           id: n.id,
           label: n.label,
+          error: n.error,
           host: n.host,
           ok: n.state === "ok",
           ms: n.ms ?? 0,
@@ -287,6 +302,7 @@ export function DiagnosticsClient() {
   const verdict = useMemo(() => {
     if (!beacon || running) return null;
     return computeVerdict({
+      nodeHealth: completedNodes,
       beacon,
       poolProbes,
       probes: completedProbes,
@@ -295,7 +311,7 @@ export function DiagnosticsClient() {
       ipv6,
       domainCheck,
     });
-  }, [beacon, poolProbes, running, completedProbes, proAccount, context?.dedicated, ipv6, domainCheck]);
+  }, [beacon, poolProbes, running, completedNodes, completedProbes, proAccount, context?.dedicated, ipv6, domainCheck]);
 
   const supportReport = useMemo(() => {
     if (!verdict || !beacon) return "";
@@ -304,13 +320,13 @@ export function DiagnosticsClient() {
       userAgent: typeof navigator !== "undefined" ? navigator.userAgent : undefined,
       verdict,
       beacon,
-      nodeHealth: completedNodes,
+      nodeHealth: completedNodes, network, poolProbes, freeRoutes: context?.free.routes,
       probes: completedProbes,
       ipv6,
       domainCheck,
       account: proAccount,
     });
-  }, [verdict, beacon, lastRunAt, completedNodes, completedProbes, ipv6, domainCheck, proAccount]);
+  }, [verdict, beacon, network, poolProbes, context, lastRunAt, completedNodes, completedProbes, ipv6, domainCheck, proAccount]);
 
   const toneClasses =
     verdict?.tone === "ok"
@@ -334,7 +350,8 @@ export function DiagnosticsClient() {
           <div>
             <h2 className="m-0 text-lg font-semibold">1. Автодиагностика подключения</h2>
             <p className="m-0 mt-0.5 text-sm text-mute">
-              Проверяем, работает ли DNS Перевала в этом браузере и проходят ли соединения до зарубежных сервисов.
+              Проверяем DNS и маршруты из браузера.{" "}
+              <a className="text-accent underline" href="#scripts">Скачать диагностику для компьютера</a>
             </p>
           </div>
           <button
@@ -463,7 +480,7 @@ export function DiagnosticsClient() {
             <ul className="m-0 mt-2.5 grid list-none gap-1.5 p-0 text-sm">
               {nodeProbes.map((n) => (
                 <li key={n.id} className="flex items-center justify-between gap-2">
-                  <span className="truncate font-mono text-xs text-ink">{n.host}</span>
+                  <span className="min-w-0 text-xs text-ink">{n.label}{n.error && <span className="block text-err">{n.error}</span>}</span>
                   <span className="inline-flex shrink-0 items-center gap-1 text-xs">
                     {n.state === "running" || n.state === "idle" ? (
                       <LoaderCircle className="h-3.5 w-3.5 text-mute motion-safe:animate-spin" aria-hidden />
@@ -482,6 +499,7 @@ export function DiagnosticsClient() {
                 </li>
               ))}
             </ul>
+            <p className="mt-2 text-xs text-mute">Free проверяет A-запись через DoH. Pro проверяет только HTTPS без личного ключа.</p>
           </div>
 
           {/* IP клиента и IPv6 */}
@@ -498,10 +516,10 @@ export function DiagnosticsClient() {
             <p className="m-0 mt-1 text-xs text-mute">
               {ipv6.state === "reachable" ? (
                 <span className="font-medium text-warn">
-                  IPv6 активен ({ipv6.ms} мс) — возможна утечка мимо IPv4-прокси
+                  IPv6-адрес проверки доступен ({ipv6.ms} мс)
                 </span>
               ) : ipv6.state === "unreachable" ? (
-                <span className="text-ok">IPv6 не обнаружен (утечки нет)</span>
+                <span className="text-ok">Нет ответа от IPv6-адреса проверки</span>
               ) : (
                 "Проверку утечки IPv6 см. также в командах ниже"
               )}
@@ -579,7 +597,7 @@ export function DiagnosticsClient() {
             <div>
               <h3 className="m-0 text-[15px] font-semibold">Прохождение соединений до контрольных сервисов</h3>
               <p className="m-0 mt-0.5 text-xs text-mute">
-                Если маячок подтверждает DNS Перевала, но эти сервисы не отвечают — соединение режется сетью или ТСПУ.
+                Браузер запрашивает иконки сайтов. Даже ответ 404 может засчитаться. Проверка не подтверждает вход в приложение.
               </p>
             </div>
           </div>
@@ -718,7 +736,7 @@ export function DiagnosticsClient() {
                 ) : (
                   <p className="m-0 text-mute">
                     Сайт входит в каталог. Если он всё равно не открывается, проверьте его через{" "}
-                    <code>curl -vI https://{domainCheck.normalizedHost}/</code> ниже — это покажет, режет ли его ТСПУ провайдера.{" "}
+                    <code>curl -vI https://{domainCheck.normalizedHost}/</code> ниже — это поможет определить этап обрыва.{" "}
                     <Link
                       href={`/services/${domainCheck.serviceSlug}`}
                       className="text-accent underline decoration-accent/40 underline-offset-4 hover:decoration-accent"
@@ -812,6 +830,27 @@ export function DiagnosticsClient() {
           ) : null}
         </div>
 
+        <div className="mt-4 grid gap-3 text-sm sm:grid-cols-3">
+          <label>Провайдер
+            <input className="mt-1 block w-full rounded-lg border border-line bg-bg p-2" maxLength={160}
+              placeholder="Не определён" value={network.provider}
+              onChange={e => setNetwork({ ...network, provider: e.target.value })} />
+          </label>
+          <label>Подключение
+            <select className="mt-1 block w-full rounded-lg border border-line bg-bg p-2" value={network.kind}
+              onChange={e => setNetwork({ ...network, kind: e.target.value })}>
+              <option value="">Не выбрано</option>
+              {["Домашний Wi-Fi", "Кабель", "Мобильная сеть", "Раздача с телефона", "Офис", "Другое"].map(v => <option key={v}>{v}</option>)}
+            </select>
+          </label>
+          <label>ASN, если известен
+            <input className="mt-1 block w-full rounded-lg border border-line bg-bg p-2" inputMode="numeric"
+              placeholder="Например, 12389" maxLength={10} value={network.asn}
+              onChange={e => setNetwork({ ...network, asn: e.target.value.replace(/\D/g, "") })} />
+          </label>
+        </div>
+        <NetworkSources />
+        <p className="mt-2 text-xs text-mute">Поля можно исправить. Сохраните отчёт, смените сеть и повторите проверку, указав новое подключение.</p>
         {supportReport ? (
           <details className="mt-3 text-sm">
             <summary className="cursor-pointer font-medium text-mute hover:text-ink">
@@ -824,7 +863,7 @@ export function DiagnosticsClient() {
         ) : null}
       </section>
 
-      {/* Блок 4: Секция для продвинутых пользователей */}
+      <DiagnosticDownloads />
       <AdvancedCommands targetDomain={targetDomain} context={context} beacon={beacon} />
     </div>
   );

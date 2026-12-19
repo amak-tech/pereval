@@ -1,3 +1,4 @@
+import type { DiagnosticReport } from "../diagnostic-report";
 import {
   boolean,
   index,
@@ -415,3 +416,11 @@ export const domainBlocklistEntries = pgTable("domain_blocklist_entries", {
   importId: text("import_id").notNull().references(() => domainBlocklistImports.id, { onDelete: "cascade" }),
   domain: text("domain").notNull(),
 }, t => [primaryKey({ columns: [t.importId, t.domain] })]);
+
+export const diagnosticReports = pgTable("diagnostic_reports", {
+  id: text("id").primaryKey(),
+  createdAt: ts("created_at").defaultNow().notNull(),
+  asn: text("asn"),
+  provider: text("provider"),
+  report: jsonb("report").$type<DiagnosticReport>().notNull(),
+}, t => [index("diagnostic_reports_created_idx").on(t.createdAt)]);

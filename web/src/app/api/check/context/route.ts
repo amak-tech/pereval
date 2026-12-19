@@ -1,3 +1,4 @@
+import { detectNetwork } from "@/lib/network-asn";
 import { and, desc, eq, gt, sql as dsql } from "drizzle-orm";
 import { auth } from "@/lib/auth";
 import { catalog } from "@/lib/catalog";
@@ -161,6 +162,7 @@ export async function GET(req: Request) {
 
     const payload: CheckContextResponse = {
       detectedIp,
+      network: detectedIp ? await detectNetwork(detectedIp) : null,
       checkDomain,
       checkUrl,
       ipv6CheckUrl,

@@ -74,7 +74,9 @@ describe("инфраструктура", () => {
     const { opts, requests } = probes([0, 0, Number(rcv)]);
     const target = collectBlockWatchTargets([worker]).find((t) => t.ip === worker.ip)!;
     const result = await probeFromRussia(target, opts);
-    expect(requests.map((r) => r.locations[0]?.country)).toEqual(["RU", "RU", "DE"]);
+    expect(requests[0]?.locations[0]?.country).toBe("RU");
+    expect(requests[1]?.locations).toBe("1");
+    expect(requests[2]?.locations[0]?.country).toBe("DE");
     expect(requests.every((r) => r.type === "ping")).toBe(true);
     expect(requests[0]?.measurementOptions).toEqual({ protocol: "ICMP", packets: 2 });
     expect(classifyNodeBlockStatus({ ...result, cpReachable: true, probeTcp443: false, trafficSkew: null }).status).toBe(status);
@@ -98,7 +100,7 @@ describe("инфраструктура", () => {
   it("проверяет одинаковый набор адресов с CP и из РФ и отображает оба отчёта", async () => {
     const { opts, requests } = probes([]);
     vi.mocked(probeTcpDirect).mockClear();
-    await checkNodesLoad(now, async () => Response.json({ online_users_5m: 1 }));
+    await checkNodesLoad(now, async () => Response.json({ online_users_5m: 1, stream_5m: { sessions: 12, preread_timeout: 7 } }));
     const load = vi.mocked(setSetting).mock.calls.find(([key]) => key === "nodewatch:status")![1] as NodeWatchReport;
     expect(load.health?.some((h) => h.ip === catalog.free.dns_ip)).toBe(true);
     expect(load.health?.some((h) => h.ip === dedicated.ip)).toBe(true);
@@ -106,12 +108,19 @@ describe("инфраструктура", () => {
     vi.mocked(getSetting).mockResolvedValueOnce(load);
     await checkNodesBlocking(now, opts);
     const block = vi.mocked(setSetting).mock.calls.find(([key]) => key === "blockwatch:status")![1] as BlockWatchReport;
-    expect(requests.map((r) => r.target)).toEqual(load.health?.map((h) => h.ip));
+    expect(requests.filter(r => r.type !== "dns").map(r => r.target)).toEqual(load.health?.map(h => h.ip));
+    const dns = requests.filter(r => r.type === "dns");
+    for (const t of block.nodes.filter(n => n.kind === "dns")) {
+      expect(dns.filter(r => r.target === catalog.meta.check_domain && String(r.locations) === t.ruProbe?.requestId)
+        .map(r => r.measurementOptions)).toEqual(["UDP", "TCP"].map(protocol => ({ protocol, resolver: t.ip, query: { type: "A" } })));
+    }
     expect(requests.find((r) => r.target === dedicated.ip)?.measurementOptions).toEqual({ protocol: "TCP", port: 443, packets: 2 });
     const render = (time: Date) => renderToStaticMarkup(createElement(ServerGroups, { nodes: [dedicated], now: time, load, block }));
     const html = render(now);
     expect(html).toContain("TCP/443 · 1/1");
     expect(html).toContain("test-dedicated");
+    expect(html).toContain("UDP/53");
+    expect(html).toContain("Пустое SNI около 5 с · 7");
     expect(html).toContain("Применена");
     expect(html).toContain("v4");
     expect(html).not.toContain(dedicated.secretHash);

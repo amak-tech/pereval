@@ -37,6 +37,24 @@ class StatsCollectorRoleOutputTest(unittest.TestCase):
     def tearDown(self):
         self._tmp.cleanup()
 
+    def test_stream_symptoms_are_aggregate_only_and_expire(self):
+        collector = stats_collector.StatsCollector(self.service_map, None, None, state_path=self.tmp / "state.json")
+        collector._apply_cluster_config({"check_domain": "check.example.org", "pools": {"a_b": {}}})
+        collector.ingest_sni_line(self.sni_log.read_text().replace("claude.ai", "check-a-b-proxy.example.org"), now=self.ts)
+        for name, duration in [("", "5.002"), ("-", "5.001"), ("", "0.01")]:
+            collector.ingest_sni_line(
+                f'1.2.3.4 [03/Nov/2026:19:55:12 +0000] sni="{name}" up=- status=200 sent=0 recv=0 dur={duration}',
+                now=self.ts)
+        self.assertFalse(collector.recent_5m_users)
+        collector.ingest_sni_line(self.sni_log.read_text(), now=self.ts)
+        collector.save_state(self.ts)
+        collector.stream_counts.clear()
+        collector.load_state(self.ts + 1)
+        self.assertEqual(collector.build_node_snapshot(self.ts + 2)["stream_5m"], {
+            "sessions": 4, "preread_timeout": 1, "empty_sni": 1, "missing_sni": 1, "exchange": 1,
+        })
+        self.assertEqual(collector.build_node_snapshot(self.ts + 301)["stream_5m"], {})
+
     def test_worker_role_writes_only_node_stats_not_stats_json(self):
         out_path = self.tmp / "stats.json"
         node_out = self.tmp / "node-stats.json"

@@ -39,6 +39,7 @@ export type CheckDedicatedContext = {
 };
 
 export type CheckContextResponse = {
+  network?: { asn: string; provider: string } | null;
   detectedIp: string | null;
   checkDomain: string;
   checkUrl: string;
@@ -89,6 +90,7 @@ export function decodeBeacon(data: { pereval?: unknown; tier?: unknown; mode?: u
 export type NodeHealthResult = {
   id: "free" | "pro";
   label: string;
+  error?: string | null;
   host: string;
   ok: boolean;
   ms: number;
@@ -299,6 +301,7 @@ export function lookupDomainInCatalog(
 }
 
 export type VerdictInput = {
+  nodeHealth?: readonly NodeHealthResult[];
   poolProbes?: Record<string, BeaconResult> | null;
   beacon: BeaconResult;
   probes: readonly ServiceProbeResult[];
@@ -332,14 +335,14 @@ export function computeVerdict(input: VerdictInput): VerdictResult {
     return {
       kind: "tspu_or_network",
       tone: "err",
-      causeLabel: "Сбой сети или блокировка ТСПУ",
+      causeLabel: "Нет ответа проверочного узла",
       title: "Не удалось связаться с проверочным узлом check.pereval.top",
       summary:
         "Браузер не получил ответ от служебного узла проверки. Это бывает при блокировке DNS/TLS провайдером, закрытом порте 443, конфликте с VPN/антивирусом или временном сбое сети.",
       steps: [
         { text: "Отключите VPN, сторонний прокси или DPI-утилиты на время проверки и нажмите «Проверить ещё раз»." },
         { text: "Если проблема повторяется только в Wi-Fi — проверьте с мобильного интернета (или наоборот)." },
-        { text: "Раскройте секцию «Для продвинутых пользователей» ниже и выполните nslookup / curl — они покажут, на каком шаге обрывается соединение." },
+        { text: "Запустите скрипт диагностики или используйте команды для ручной проверки внизу страницы." },
       ],
     };
   }
@@ -385,7 +388,7 @@ export function computeVerdict(input: VerdictInput): VerdictResult {
       causeLabel: "Проблема в настройке DNS",
       title: "DNS Перевала сейчас не используется в этом браузере",
       summary:
-        "Запросы идут через DNS провайдера или встроенный «Безопасный DNS» браузера (Cloudflare/Google), поэтому Перевал вообще не участвует в открытии сайтов. Это НЕ блокировка ТСПУ.",
+        "Маячок ответил напрямую. Проверьте кеш DNS, профиль устройства и настройки безопасного DNS в браузере.",
       steps: [
         { text: "Отключите сторонний «Безопасный DNS» (DNS-over-HTTPS) в настройках браузера — или пропишите в нём адрес DoH Перевала." },
         { text: "После смены DNS в системе выключите и снова включите Wi-Fi (или авиарежим на телефоне), чтобы сбросить кэш." },
@@ -417,14 +420,15 @@ export function computeVerdict(input: VerdictInput): VerdictResult {
     account &&
     !account.ipBound &&
     !account.ipInDynamicAcl &&
+    !Object.values(input.poolProbes ?? {}).some(p => p.state === "ok" && p.tier === "pro" && p.nodeIp) &&
     total > 0 &&
     okCount === 0
   ) {
     return {
       kind: "pro_access_issue",
       tone: "warn",
-      causeLabel: "IP не разрешён на Pro-воркерах",
-      title: "Pro DNS работает, но ваш текущий IP ещё не попал в список доступа",
+      causeLabel: "Доступ Pro по IP не подтверждён",
+      title: "Pro DNS ответил. На момент проверки не было привязки IP или записи в списке доступа",
       summary:
         "Pro-воркеры пропускают соединения только с разрешённых IP подписчиков. Похоже, ваш IP сменился или ещё не синхронизировался после DNS-запроса.",
       steps: [
@@ -438,19 +442,30 @@ export function computeVerdict(input: VerdictInput): VerdictResult {
     };
   }
 
+  if (beacon.tier !== "dedicated" && input.poolProbes) {
+    const broken = Object.entries(input.poolProbes).filter(([, p]) =>
+      p.state === "error" || p.tier !== beacon.tier || !p.nodeIp).map(([name]) => name);
+    if (broken.length) return {
+      kind: "partial", tone: "warn", causeLabel: "Не подтверждён маршрут прокси",
+      title: tierName + " ответил. Нет подтверждения для пулов " + broken.join(", "),
+      summary: "Маячок DNS доступен. Проверка выхода через прокси не завершилась или вернула другой маршрут. Причиной может быть кеш, доступ к узлу или сбой самого маячка.",
+      steps: [{ text: "Сравните ожидаемый и фактический узлы ниже. Повторите проверку с другого подключения и сохраните оба отчёта." }],
+    };
+  }
+
   // 3b. DNS работает, но ни один контрольный сервис не отвечает -> ТСПУ / сеть / порт 443
   if (total > 0 && okCount === 0) {
     return {
       kind: "tspu_or_network",
       tone: "err",
-      causeLabel: "Похоже на блокировку ТСПУ или сети",
+      causeLabel: "Нет ответа от контрольных адресов",
       title: `${tierName} работает, но соединения до сервисов не проходят`,
       summary:
-        "DNS настроен правильно и возвращает адреса Перевала, однако ни один контрольный сервис не ответил. Обычно это означает блокировку соединений средствами ТСПУ провайдера, закрытый порт 443 или вмешательство корпоративного файрвола/VPN.",
+        "Маячок DNS ответил. Для проверки соединения с сервисами сравните результат в другой сети. Причиной может быть сеть, прокси, настройки браузера или сам сервис.",
       steps: [
         { text: "Перевал работает как прозрачный SNI-прокси: если ТСПУ провайдера режет TLS-соединение по имени сайта (SNI) или блокирует зарубежный IP-диапазон, смена DNS это не обойдёт." },
         { text: "Проверьте в другой сети (например, с мобильного оператора вместо домашнего Wi-Fi), чтобы убедиться, что ограничение именно на стороне текущего провайдера." },
-        { text: "Раскройте секцию «Для продвинутых пользователей» и запустите curl -vI — сброс соединения на этапе ClientHello подтвердит фильтрацию ТСПУ." },
+        { text: "Запустите скрипт диагностики ниже. Он проверит отдельно DNS, подключение TCP, TLS и HTTP." },
       ],
     };
   }
@@ -460,17 +475,26 @@ export function computeVerdict(input: VerdictInput): VerdictResult {
     return {
       kind: "partial",
       tone: "warn",
-      causeLabel: "Выборочное ограничение ТСПУ или таймаут",
+      causeLabel: "Часть запросов завершилась ошибкой",
       title: `${tierName} работает, но ответили только ${okCount} из ${total} сервисов`,
       summary:
-        "DNS настроен верно и часть трафика проходит через Перевал, но отдельные сервисы не ответили. Это может быть выборочная фильтрация ТСПУ по конкретным SNI, утечка IPv6 или временный таймаут.",
+        "Маячок DNS ответил, отдельные проверки не прошли. Сравните результаты по пулам и попробуйте другую сеть.",
       steps: [
         ...(ipv6?.state === "reachable"
-          ? [{ text: "Обнаружен активный IPv6 — отключите IPv6 в настройках сети, иначе часть сайтов идёт напрямую в обход прокси." }]
+          ? [{ text: "IPv6 доступен. Проверьте ответ AAAA для проблемного сайта и адрес подключения." }]
           : []),
         { text: "Нажмите «Проверить ещё раз» через пару секунд, чтобы исключить случайный сетевой таймаут." },
-        { text: "Проверьте проблемный сайт через curl -vI в секции «Для продвинутых пользователей»: если обрыв происходит на TLS ClientHello — его фильтрует ТСПУ провайдера." },
+        { text: "Проверьте этап обрыва через curl -vI. Сброс во время TLS сам по себе не доказывает фильтрацию." },
       ],
+    };
+  }
+
+  if (input.nodeHealth?.some(n => n.id === beacon.tier && !n.ok)) {
+    return {
+      kind: "partial", tone: "warn", causeLabel: "Не прошла прямая проверка узла",
+      title: tierName + " обнаружен, но прямая проверка " + (beacon.tier === "free" ? "DoH" : "HTTPS") + " не прошла",
+      summary: "Маячок и прямой запрос дали разные результаты. Возможны кеш DNS, другой протокол подключения или ограничение браузера.",
+      steps: [{ text: "Запустите скрипт для вашей ОС и сравните результаты по протоколам в двух сетях." }],
     };
   }
 
@@ -478,7 +502,7 @@ export function computeVerdict(input: VerdictInput): VerdictResult {
   const steps: VerdictStep[] = [];
   if (ipv6?.state === "reachable") {
     steps.push({
-      text: "У вас работает IPv6: некоторые приложения могут подключаться по IPv6 напрямую мимо Перевала. Если какой-то сайт всё же выдаёт геоблок, отключите IPv6 в настройках сети.",
+      text: "IPv6 доступен. Для проблемного сайта проверьте ответ AAAA и адрес фактического подключения.",
     });
   }
   if (domainCheck?.status === "pro" && beacon.tier === "free") {
@@ -496,16 +520,16 @@ export function computeVerdict(input: VerdictInput): VerdictResult {
   }
   steps.push(
     { text: "Если конкретный сайт всё равно не открывается — проверьте его в блоке ниже, чтобы узнать, входит ли он в список Перевала." },
-    { text: "Если сайт есть в списке, но бесконечно грузится или сбрасывает соединение — вероятна выборочная блокировка ТСПУ (проверьте через curl -vI ниже) или геоблок по стране самого аккаунта/карты." },
+    { text: "Если сайт зависает, сравните результаты скрипта в двух сетях. Регион аккаунта и ограничения самой платформы проверяются отдельно." },
   );
 
   return {
     kind: "ok",
     tone: "ok",
-    causeLabel: "DNS и прокси работают корректно",
+    causeLabel: "Получены ответы на контрольные запросы",
     title: `${tierName} активен, все контрольные сервисы отвечают`,
     summary:
-      "Настройки DNS применились правильно и трафик до контрольных сервисов свободно проходит через Перевал.",
+      "Маячок подтвердил DNS. Браузер получил ответы на контрольные запросы, но не видит их HTTP-кодов и не проверяет вход в аккаунт.",
     steps,
   };
 }
@@ -513,6 +537,9 @@ export function computeVerdict(input: VerdictInput): VerdictResult {
 export type SupportReportInput = {
   timestampIso: string;
   userAgent?: string;
+  network?: { provider: string; kind: string; asn: string };
+  poolProbes?: Record<string, BeaconResult> | null;
+  freeRoutes?: PoolRoutes;
   verdict: VerdictResult;
   beacon: BeaconResult;
   nodeHealth?: readonly NodeHealthResult[];
@@ -530,6 +557,11 @@ export function buildSupportReport(input: SupportReportInput): string {
   const lines: string[] = [];
   lines.push("Диагностика Перевал (/check)");
   lines.push(`Время (UTC): ${input.timestampIso}`);
+  if (input.network) {
+    const { provider, kind, asn } = input.network;
+    const label = [provider, kind, /^\d{1,10}$/.test(asn) ? "AS" + asn : ""].filter(Boolean).join(" · ");
+    if (label) lines.push("Сеть · " + label);
+  }
   if (input.userAgent) {
     lines.push(`Браузер/ОС: ${input.userAgent}`);
   }
@@ -543,9 +575,23 @@ export function buildSupportReport(input: SupportReportInput): string {
     lines.push(`Маячок DNS: error (${input.beacon.error}, ${input.beacon.ms} ms)`);
   }
 
+  // Only print public catalog names. Dedicated addresses and unknown IPs stay local.
+  const nodeName = (ip?: string | null) => {
+    if (ip === catalog.free.dns_ip) return "Primary";
+    return [...catalog.free.workers, ...catalog.pro?.workers ?? []].find(w => w.ip === ip)?.name || "—";
+  };
+  const tier = input.beacon.state === "ok" ? input.beacon.tier : "none";
+  if (tier !== "dedicated") {
+    const expected = tier === "free" ? input.freeRoutes : tier === "pro" ? input.account?.routes : undefined;
+    for (const [pool, p] of Object.entries(input.poolProbes ?? {})) {
+      const observed = p.state === "error" ? p.error : p.tier + "/" + nodeName(p.nodeIp);
+      lines.push("Пул " + pool + " · прогноз " + nodeName(expected?.[pool]) + " · результат " + observed + " (" + p.ms + " ms)");
+    }
+  }
+
   if (input.nodeHealth && input.nodeHealth.length > 0) {
     const nodes = input.nodeHealth
-      .map((n) => `${n.host}=${n.ok ? `ok(${n.ms}ms)` : "fail"}`)
+      .map((n) => `${n.label}=${n.ok ? "ok" : n.error || "fail"} (${n.ms}ms)`)
       .join(", ");
     lines.push(`Узлы DNS: ${nodes}`);
   }
@@ -555,7 +601,7 @@ export function buildSupportReport(input: SupportReportInput): string {
     const detail = input.probes
       .map((p) => `${p.name}:${p.ok ? `${p.ms}ms` : "fail"}`)
       .join(", ");
-    lines.push(`Контрольные сервисы (${okCount}/${input.probes.length}): ${detail}`);
+    lines.push(`Контрольные запросы без проверки HTTP-кода (${okCount}/${input.probes.length}): ${detail}`);
   }
 
   if (input.ipv6 && input.ipv6.state !== "skipped") {
@@ -580,18 +626,19 @@ export function buildSupportReport(input: SupportReportInput): string {
 
   if (input.domainCheck && input.domainCheck.status !== "invalid") {
     const d = input.domainCheck;
+    // The input can contain an IP, a private DNS hostname or a personal subdomain.
+    if (!("matchedDomain" in d) || !d.matchedDomain) return lines.join("\n");
+    const display = d.normalizedHost === "www." + d.matchedDomain ? d.normalizedHost : d.matchedDomain;
     if (d.status === "free" || d.status === "pro") {
       lines.push(
-        `Проверяемый сайт: ${d.normalizedHost} -> ${d.status.toUpperCase()} (${d.serviceName}, pool=${d.pool}, catDisabled=${d.categoryDisabled ? "yes" : "no"})`,
+        `Проверяемый сайт: ${display} -> ${d.status.toUpperCase()} (${d.serviceName}, pool=${d.pool}, catDisabled=${d.categoryDisabled ? "yes" : "no"})`,
       );
     } else if (d.status === "passthrough") {
-      lines.push(`Проверяемый сайт: ${d.normalizedHost} -> passthrough (${d.matchedDomain})`);
+      lines.push(`Проверяемый сайт: ${display} -> passthrough (${d.matchedDomain})`);
     } else if (d.status === "disabled") {
-      lines.push(`Проверяемый сайт: ${d.normalizedHost} -> disabled (${d.groupName})`);
+      lines.push(`Проверяемый сайт: ${display} -> disabled (${d.groupName})`);
     } else if (d.status === "excluded") {
-      lines.push(`Проверяемый сайт: ${d.normalizedHost} -> excluded (${d.serviceName})`);
-    } else {
-      lines.push(`Проверяемый сайт: ${d.normalizedHost} -> not_found`);
+      lines.push(`Проверяемый сайт: ${display} -> excluded (${d.serviceName})`);
     }
   }
 

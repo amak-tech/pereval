@@ -8,6 +8,7 @@ export const ADMIN_NAV = [
   { href: "/admin/users", label: "Пользователи" },
   { href: "/admin/billing", label: "Биллинг" },
   { href: "/admin/infra", label: "Инфраструктура" },
+  { href: "/admin/diagnostics", label: "Диагностика" },
   { href: "/admin/dedicated", label: "Dedicated" },
   { href: "/admin/domains", label: "Ограничения" },
   { href: "/admin/mail", label: "Почта" },

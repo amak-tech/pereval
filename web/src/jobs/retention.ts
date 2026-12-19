@@ -25,6 +25,7 @@ export type RetentionCutoffs = {
 };
 
 export type RetentionResult = {
+  diagnosticReports: number;
   webhooks: number;
   activity: number;
   mail: number;
@@ -70,6 +71,9 @@ export async function cleanupRetention(now: Date = new Date()): Promise<Retentio
     tokenRotationGraceHours: e.TOKEN_ROTATION_GRACE_HOURS,
   });
 
+  const diagnosticReports = await db()
+    .delete(schema.diagnosticReports)
+    .where(lt(schema.diagnosticReports.createdAt, new Date(now.getTime() - 30 * DAY_MS)));
   const webhooks = await db()
     .delete(schema.webhookEvents)
     .where(lt(schema.webhookEvents.receivedAt, cutoffs.webhooks))
@@ -118,6 +122,7 @@ export async function cleanupRetention(now: Date = new Date()): Promise<Retentio
     .returning({ key: schema.settings.key });
 
   return {
+    diagnosticReports: diagnosticReports.count,
     webhooks: webhooks.length,
     activity: activity.length,
     mail: mail.length,

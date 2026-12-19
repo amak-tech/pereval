@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useState } from "react";
+import { useState, useSyncExternalStore } from "react";
 import { ChevronDown, Terminal } from "lucide-react";
 import { CopyButton } from "@/components/CopyButton";
 import { catalog } from "@/lib/catalog";
@@ -14,6 +14,8 @@ const OS_TABS: { id: OsKey; label: string }[] = [
   { id: "macos", label: "macOS" },
   { id: "linux", label: "Linux" },
 ];
+
+const subscribeOs = () => () => {};
 
 function detectInitialOs(): OsKey {
   if (typeof navigator === "undefined") return "macos";
@@ -43,17 +45,17 @@ function buildCommands(
         command: `nslookup ${checkDomain}\nnslookup ${domain}`,
       },
       ...(dnsIp ? [{
-        title: "2. Прямой запрос к DNS Перевала (проверка перехвата UDP/53)",
-        hint: "Если системный nslookup даёт чужой IP, а эта команда даёт IP Перевала — DNS просто не применился. Если и здесь чужой IP или таймаут — провайдер перехватывает порт 53 (нужен DoH/DoT).",
+        title: "2. Прямой запрос к Перевалу по UDP/53",
+        hint: "Различия могут быть связаны с кешем или настройкой DNS. В Pro без привязки IP ожидается REFUSED.",
         command: `nslookup ${domain} ${dnsIp}`,
       }] : []),
       {
-        title: "3. Проверка утечки IPv6 (запись AAAA)",
-        hint: "В ответе не должно быть IPv6-адресов. Если вернулся адрес с двоеточиями — отключите IPv6 в свойствах адаптера.",
+        title: "3. Проверка IPv6 (запись AAAA)",
+        hint: "Для проксируемого домена ожидается пустой ответ. Сверьте его с настройками DNS.",
         command: `nslookup -type=AAAA ${domain}`,
       },
       {
-        title: "4. Проверка TLS и блокировки ТСПУ",
+        title: "4. Проверка TCP, TLS и HTTP",
         hint: "Показывает IP подключения и точный момент обрыва (TCP до порта 443 vs сброс на TLS ClientHello).",
         command: `curl.exe -vI --max-time 8 https://${domain}/`,
       },
@@ -63,22 +65,22 @@ function buildCommands(
   return [
     {
       title: "1. Проверка системного DNS (маячок и сайт)",
-      hint: "Проверяет, какие IPv4-адреса возвращает текущий системный резолвер.",
+      hint: "Показывает ответ DNS для dig. На macOS он может отличаться от резолвера приложений и профиля DoH.",
       command: `dig +short A ${checkDomain}\ndig +short A ${domain}`,
     },
     ...(dnsIp ? [{
-      title: "2. Прямой запрос к DNS Перевала (проверка перехвата UDP/53)",
-      hint: "Сравнивает ответ напрямую от DNS Перевала. Если ответ чужой или таймаут — провайдер перехватывает UDP/53, используйте DoH/DoT.",
+      title: "2. Прямой запрос к Перевалу по UDP/53",
+      hint: "Сравните ответ напрямую с системным. В Pro без привязки IP ожидается REFUSED.",
       command: `dig +short A ${domain} @${dnsIp}`,
     }] : []),
     {
-      title: "3. Проверка утечки IPv6 (запись AAAA)",
-      hint: "Вывод должен быть пустым. Если вернулся IPv6-адрес — трафик уходит мимо IPv4-прокси Перевала.",
+      title: "3. Проверка IPv6 (запись AAAA)",
+      hint: "Для проксируемого домена ожидается пустой ответ. Если есть IPv6-адрес, проверьте, по какому адресу подключается приложение.",
       command: `dig +short AAAA ${domain}`,
     },
     {
-      title: "4. Проверка TLS и блокировки ТСПУ",
-      hint: "Сразу показывает, к какому IP идёт подключение и рвёт ли ТСПУ рукопожатие на ClientHello.",
+      title: "4. Проверка TCP, TLS и HTTP",
+      hint: "Показывает, на каком этапе прервалось соединение.",
       command: `curl -vI --max-time 8 https://${domain}/`,
     },
   ];
@@ -110,14 +112,14 @@ const DECODER_ROWS: {
     tone: "warn",
     dnsOutput: "AAAA возвращает IPv6 (например, 2606:4700:...)",
     curlOutput: "Trying 2606:... → подключение идёт напрямую по IPv6",
-    action: "Отключите IPv6 в настройках Wi-Fi / сетевого адаптера или роутера.",
+    action: "Проверьте, какой DNS обслуживает запросы AAAA и используется ли IPv6 при подключении.",
   },
   {
-    scenario: "Блокировка ТСПУ (по SNI)",
+    scenario: "Обрыв во время TLS",
     tone: "err",
     dnsOutput: "A = верный IP Перевала",
     curlOutput: "Connected to <IP Перевала>:443 → Client hello → Connection reset by peer / Recv failure / таймаут",
-    action: "DNS настроен верно, но ТСПУ провайдера режет TLS-рукопожатие по имени сайта. Перевал — прозрачный SNI-прокси и не обходит ТСПУ; проверьте с другого оператора.",
+    action: "Проверьте тот же домен в другой сети. Причиной может быть таймаут, прокси, потеря пакетов или фильтрация.",
   },
   {
     scenario: "Закрыт порт 443 или нет IP в Pro ACL",
@@ -137,7 +139,9 @@ export function AdvancedCommands({
   context: CheckContextResponse | null;
   beacon: BeaconResult | null;
 }) {
-  const [os, setOs] = useState<OsKey>(() => detectInitialOs());
+  const detected = useSyncExternalStore(subscribeOs, detectInitialOs, (): OsKey => "macos");
+  const [selected, setOs] = useState<OsKey>();
+  const os = selected ?? detected;
 
   const checkDomain = context?.checkDomain || catalog.meta.check_domain || "check.pereval.top";
   const tier = beacon?.state === "ok" ? beacon.tier : "none";
@@ -159,11 +163,11 @@ export function AdvancedCommands({
           <Terminal className="h-5 w-5 shrink-0 text-accent" aria-hidden />
           <div>
             <h2 className="m-0 text-lg font-semibold">
-              4. Для продвинутых пользователей: команды терминала и разбор ответов
+              5. Команды для ручной проверки
             </h2>
             <p className="m-0 mt-0.5 text-sm text-mute">
               Точная диагностика через <code>nslookup</code> / <code>dig</code> / <code>curl -vI</code> для домена{" "}
-              <code className="text-ink">{targetDomain}</code> — помогает на 100% отличить ошибку DNS от ресета ТСПУ.
+              <code className="text-ink">{targetDomain}</code> — помогает найти этап сбоя.
             </p>
           </div>
         </div>

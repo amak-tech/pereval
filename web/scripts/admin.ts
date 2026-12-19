@@ -22,6 +22,7 @@ import { manualDedicated } from "@/lib/dedicated-access";
  *   webhook replay <id>           переиграть сохранённый вебхук
  *   cert names | cert status      имена единого сертификата (для deploy/issue-cert.sh) | что лежит на CP и что отдают хосты
  *   supercell status | check      последний сохранённый отчёт supercellwatch | выполнить проверку апстримов Supercell :9339
+ *   blockwatch asn <number> [node]   разовая проверка входов DNS или узла из каталога, без записи в БД
  *   blockwatch status | check [ip...]  последний отчёт blockwatch | проверить доступность нод из РФ (или указанные IP без БД)
  *   policy | acl                  показать текущий снапшот
  */
@@ -174,6 +175,24 @@ async function main(argv: string[]): Promise<number> {
     case "blockwatch": {
       const [sub, ...ips] = rest;
       const bw = await import("@/jobs/blockwatch");
+      if (sub === "asn") {
+        const [number, node] = ips;
+        const asn = Number(number);
+        if (!number || !/^\d+$/.test(number) || asn < 1 || asn >= 2 ** 32 || ips.length > 2)
+          throw Error("blockwatch asn <number> [node]");
+        const targets = bw.collectBlockWatchTargets().filter(t => node ? t.name === node : t.kind === "dns");
+        if (!targets.length) throw Error("Нет такого узла в каталоге");
+        const entries = await bw.probeAdhocIps(targets.map(t => t.ip), { asn });
+        for (const e of entries) {
+          console.log(bw.formatBlockWatchLine(e), e.reason);
+          for (const [label, result] of Object.entries({ [e.method!]: e.ruProbe, ...e.dns })) {
+            if (result?.error) console.log(label, result.error);
+            for (const point of result?.nodes ?? [])
+              console.log(label, point.node, point.error ?? point.answer ?? (point.ok ? "OK" : "нет данных"));
+          }
+        }
+        return entries.every(e => e.status === "ok") ? 0 : 2;
+      }
       if (sub === "check" && ips.length > 0) {
         const entries = await bw.probeAdhocIps(ips);
         for (const e of entries) console.log(bw.formatBlockWatchLine(e));
@@ -211,7 +230,7 @@ async function main(argv: string[]): Promise<number> {
       console.log(JSON.stringify(await buildAclSnapshot(), null, 2));
       return 0;
     default:
-      console.log("команды: dedicated grant <email> <days> [location] [--provision] | dedicated revoke <email> | users | subs | grant <email> <days> | revoke <email> | node add <name> <kind> [ip] | node enroll | node list | resend-link <email> | webhook replay <id> | cert names|status | supercell status|check | blockwatch status|check [ip...] | policy | acl");
+      console.log("команды: dedicated grant <email> <days> [location] [--provision] | dedicated revoke <email> | users | subs | grant <email> <days> | revoke <email> | node add <name> <kind> [ip] | node enroll | node list | resend-link <email> | webhook replay <id> | cert names|status | supercell status|check | blockwatch status|check [ip...]|asn <number> [node] | policy | acl");
       return cmd ? 1 : 0;
   }
 }

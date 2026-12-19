@@ -5,11 +5,51 @@ import {
   detectPoolTrafficSkew,
   evaluateBlockAlertState,
   formatRuNodesShort,
-  parseGlobalpingHttpResult,
+  parseGlobalpingHttpResult, parseDnsResult,
   probeHttpsFromRussia,
   type RuProbeSummary,
   type WorkerTrafficSample,
 } from "@/jobs/blockwatch";
+
+describe("реальные ответы", () => {
+  const name = "check.example.org";
+  const target = collectBlockWatchTargets().find(t => t.kind === "dns" && t.tier === "free")!;
+  const record = { name: name + ".", type: "A", class: "IN", value: target.ip };
+  const http = { status: "finished", statusCode: 200, rawBody: "ok", tls: { authorized: true }, resolvedAddress: target.ip };
+  it("отличает TLS, ответ приложения и неполные данные от блокировки", () => {
+    const ruProbe = parseGlobalpingHttpResult({ results: [
+      { result: { ...http, statusCode: 503 } }, { result: { ...http, tls: { authorized: false } } },
+      { result: { ...http, rawBody: "login" } }, { result: { ...http, resolvedAddress: "192.0.2.3" } },
+      { result: { ...http, tls: null } }, { result: { status: "failed", failureSource: "internal", rawOutput: "timeout" } },
+    ] }, 6, target.ip);
+    expect(ruProbe.nodes.map(n => n.stage)).toEqual(["http", "tls", "http", "http", "probe", "probe"]);
+    expect(ruProbe.responded).toBe(4);
+    expect(classifyNodeBlockStatus({ cpReachable: true, probeTcp443: true, ruProbe, trafficSkew: null }).status).toBe("degraded");
+  });
+  it("проверяет идентичность реле за HTTPS", () => {
+    const relay = (nodeIp: string) => ({ result: { ...http, rawBody: JSON.stringify({ pereval: true, mode: "proxy", tier: "free", nodeIp }) } });
+    const parsed = parseGlobalpingHttpResult({ results: [relay(target.ip), relay("192.0.2.1")] }, 2, target.ip, true);
+    expect(parsed.nodes.map(n => n.ok)).toEqual([true, false]);
+  });
+  it("проверяет resolver, RCODE, имя, тип и адрес. REFUSED ожидается только у Pro", () => {
+    const dns = { status: "finished", statusCode: 0, resolver: target.ip, answers: [record] };
+    const refused = { result: { ...dns, statusCode: 5, answers: [] } };
+    const raw = { results: [
+      { result: dns }, refused, { result: { ...dns, resolver: "192.0.2.3" } },
+      ...[{ value: "192.0.2.3" }, { name: "other." }, { type: "AAAA" }].map(change =>
+        ({ result: { ...dns, answers: [{ ...record, ...change }] } })),
+      { result: { ...dns, statusCode: 2 } }, { result: { ...dns, answers: [] } },
+    ] };
+    const udp = parseDnsResult(raw, 8, target, name);
+    expect(udp.nodes.map(n => n.ok)).toEqual([true, false, false, false, false, false, false, false]);
+    const tcp = parseDnsResult({ results: [refused] }, 1, { ...target, tier: "pro" }, name);
+    expect(tcp.ok).toBe(1);
+    expect(tcp.nodes[0]?.answer).toBe("REFUSED");
+    expect(udp.nodes[0]?.answer).toBe("A");
+    expect(classifyNodeBlockStatus({ cpReachable: true, probeTcp443: true, ruProbe: tcp,
+      dns: { "UDP/53": udp, "TCP/53": tcp }, trafficSkew: null }).status).toBe("degraded");
+  });
+});
 
 describe("parseGlobalpingHttpResult", () => {
   it("разбирает смесь успешных ответов, ошибок и in-progress", () => {
@@ -19,7 +59,7 @@ describe("parseGlobalpingHttpResult", () => {
       results: [
         {
           probe: { city: "Moscow", country: "RU", network: "Timeweb", asn: 9123 },
-          result: { status: "finished", statusCode: 200, timings: { tcp: 41.2, total: 120 } },
+          result: { status: "finished", statusCode: 200, rawBody: "ok\n", tls: { authorized: true }, resolvedAddress: "1.2.3.4", timings: { tcp: 41.2, total: 120 } },
         },
         {
           probe: { city: "Moscow", country: "RU", network: "Yandex.Cloud", asn: 200350 },
@@ -39,21 +79,21 @@ describe("parseGlobalpingHttpResult", () => {
     expect(parsed.responded).toBe(2);
     expect(parsed.total).toBe(3);
     expect(parsed.nodes[0]).toEqual({
-      node: "Moscow (Timeweb)",
+      node: "Moscow (Timeweb · AS9123)", asn: 9123,
       city: "Moscow",
       ok: true,
-      latencyMs: 41,
+      latencyMs: 120,
       error: null,
     });
     expect(parsed.nodes[1]?.ok).toBeNull();
     expect(parsed.nodes[2]).toEqual({
-      node: "Saint Petersburg (Selectel)",
+      node: "Saint Petersburg (Selectel · AS49505)", asn: 49505, stage: "network",
       city: "Saint Petersburg",
       ok: false,
       latencyMs: null,
       error: "Request timed out while establishing the TCP connection.",
     });
-    expect(formatRuNodesShort(parsed)).toBe("1/2 (Moscow:41ms, Moscow:?, Saint Petersburg:fail)");
+    expect(formatRuNodesShort(parsed)).toBe("1/2 (Moscow (Timeweb · AS9123):120ms, Moscow (Yandex.Cloud · AS200350):?, Saint Petersburg (Selectel · AS49505):fail)");
   });
 
   it("фиксирует полную недоступность (0/2)", () => {
@@ -98,11 +138,11 @@ describe("probeHttpsFromRussia", () => {
           results: [
             {
               probe: { city: "Moscow", country: "RU", network: "Timeweb" },
-              result: { status: "finished", statusCode: 200, timings: { tcp: 50, total: 140 } },
+              result: { status: "finished", statusCode: 200, rawBody: "ok\n", tls: { authorized: true }, resolvedAddress: "1.2.3.4", timings: { tcp: 50, total: 140 } },
             },
             {
               probe: { city: "SPb", country: "RU", network: "Selectel" },
-              result: { status: "finished", statusCode: 200, timings: { tcp: 80, total: 180 } },
+              result: { status: "finished", statusCode: 200, rawBody: "ok\n", tls: { authorized: true }, resolvedAddress: "1.2.3.4", timings: { tcp: 80, total: 180 } },
             },
           ],
         }),
@@ -114,13 +154,14 @@ describe("probeHttpsFromRussia", () => {
       fetcher: fakeFetch,
       sleep: async () => {},
       pollDelaysMs: [0, 0, 0],
-      probeLimit: 2,
+      probeLimit: 2, asn: 12389,
     });
     expect(polls).toBe(1);
     expect(res.ok).toBe(2);
     expect(res.responded).toBe(2);
     expect(bodies[0]?.target).toBe("1.2.3.4");
     expect(bodies[0]?.type).toBe("http");
+    expect(bodies[0]?.locations).toEqual([{ country: "RU", limit: 2, asn: 12389 }]);
   });
 
   it("возвращает ошибку при HTTP 429 от Globalping (без ложного blocked)", async () => {
@@ -183,7 +224,7 @@ describe("classifyNodeBlockStatus", () => {
     requestId: "r",
     ok,
     responded,
-    total: 3,
+    total: responded,
     nodes: [],
     error: null,
   });

@@ -3,7 +3,7 @@ import { DiagnosticsClient } from "@/components/check/DiagnosticsClient";
 import { SITE } from "@/content/site";
 import { pageOpenGraph } from "@/lib/metadata";
 
-const DESCRIPTION = `Автоматическая диагностика DNS ${SITE.name}: за пару секунд определяет, не применился ли DNS или соединение ограничивает ТСПУ провайдера, проверяет любой сайт по каталогу и готовит отчёт для поддержки.`;
+const DESCRIPTION = `Автоматическая диагностика DNS ${SITE.name}: проверяет ответы DNS и маршруты прокси, помогает сравнить сети и подготовить отчёт для поддержки.`;
 
 export const metadata: Metadata = {
   title: "Диагностика DNS и доступа",
@@ -19,7 +19,7 @@ export const metadata: Metadata = {
 export default function CheckPage() {
   return (
     <div className="wrap py-10 sm:py-14">
-      <p className="eyebrow m-0 mb-2">Диагностика · DNS vs ТСПУ</p>
+      <p className="eyebrow m-0 mb-2">Диагностика · DNS и прокси</p>
       <h1 className="m-0 text-[clamp(26px,5vw,38px)] font-semibold tracking-tight">
         Почему не открывается сервис?
       </h1>

@@ -15,7 +15,7 @@ type Props = {
 };
 
 const statusLabels = {
-  ok: "Доступен", blocked: "Возможна блокировка", degraded: "Частично",
+  ok: "Доступен", blocked: "Возможна блокировка", degraded: "Есть ошибки",
   skewed: "Перекос трафика", down: "Нет данных", unknown: "Нет данных",
 };
 const columns = "md:grid-cols-[1.65fr_1.2fr_1fr_1.45fr_1fr_1rem] md:gap-3";
@@ -143,11 +143,26 @@ export function ServerGroups(props: Props) {
                     <strong>Диагностика</strong>
                     {health && <div>TCP/443 · {fmtDt(load?.checkedAt)} · {health.reachable ? "есть ответ" : "нет ответа"}</div>}
                     {ru && <div>Проверка из РФ · {fmtDt(ru.checkedAt)} · {ru.reason}</div>}
-                    {ru?.status === "down" && probe?.error && <div>{probe.error}</div>}
+                    {probe?.error && <div>{probe.error}</div>}
                     {probe?.nodes.map((n, i) => <div key={i} className="text-xs text-mute">
-                      {n.node} · {n.ok === null ? "нет данных" : !n.ok ? n.error : n.latencyMs === null ? "есть ответ" : n.latencyMs + " мс"}
+                      {n.node} · {n.ok === null ? n.error || "нет данных" : !n.ok ? n.error : n.latencyMs === null ? "есть ответ" : n.latencyMs + " мс"}
                     </div>)}
+                    {ru?.dns && <div className="mt-2">
+                      <strong>DNS · {t.tier === "pro" ? "без ключа ожидается REFUSED или адрес маячка для привязанного IP" : "проверка A-записи маячка"}</strong>
+                      {Object.entries(ru.dns).map(([protocol, result]) => <div key={protocol}>
+                        {protocol} · {result.ok}/{result.total} · {result.error}
+                        {result.nodes.map((n, i) => <div key={i} className="text-xs text-mute">
+                          {n.node} · {n.answer && n.answer + " · "}{n.error || (n.ok ? n.latencyMs === null ? "ответ получен" : n.latencyMs + " мс" : "нет данных")}
+                        </div>)}
+                      </div>)}
+                    </div>}
                     {ru?.control && <div>Контроль ICMP · Германия · {ru.control.ok ? "есть ответ" : ru.control.error || "нет ответа"}</div>}
+                    {stats?.stream5m && !stale && <div className="mt-2 text-xs">
+                      <strong>nginx · за 5 минут</strong>
+                      <div>Завершено {stats.stream5m.sessions} · двусторонний обмен {stats.stream5m.exchange} · ошибки upstream {stats.stream5m.upstream_error}</div>
+                      <div>Пустое SNI около 5 с · {stats.stream5m.preread_timeout}. Прочие пустые · {stats.stream5m.empty_sni}. Нет значения · {stats.stream5m.missing_sni}.</div>
+                      <div className="text-mute">Данные по всему узлу. Пустое SNI не указывает домен и причину обрыва.</div>
+                    </div>}
                     {skew && <div className={skew.skewed ? "text-warn" : ""}>Пул {skew.pool} · {skew.onlineUsers5m} клиентов · база {skew.baseline} · {Math.round(skew.ratio * 100)}% с учётом веса</div>}
                     {ru?.alertedAt && <div>Уведомление · {fmtDt(ru.alertedAt)}</div>}
                     {stats?.alertedAt && <div>Уведомление о нагрузке · {fmtDt(stats.alertedAt)}</div>}
