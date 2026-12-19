@@ -48,17 +48,19 @@ nodes:
   primary: 153.80.200.170
   include_primary_in_dns: false   # false = отдавать в DNS только здоровые воркеры; true = включать primary наравне с воркерами
   probe_sni: claude.ai
-  max_clients: 300                # порог активных клиентов за 5 минут по умолчанию для нод Free
+  max_clients: 3000                # порог активных клиентов за 5 минут по умолчанию для нод Free
   pools:
     default:
       note: Общий пул — всё, у чего пул не задан явно.
+      max_clients: 600
     ai:
       note: ИИ-платформы — важно, чтобы все запросы сервиса шли с одного IP/локации.
       fallback: default
-      max_clients: 200             # защита IP ИИ-нод от бана Google Gemini (unusual traffic)
+      max_clients: 400             # защита IP ИИ-нод от бана Google Gemini (unusual traffic)
     media:
       note: Тяжёлый трафик (видео, стриминги, соцсети) — отдельные ноды, чтобы не мешать ИИ.
       fallback: default
+      max_clients: 600
   workers:
     # Добавляйте сюда дополнительные VPS-воркеры по мере роста нагрузки.
     # pools — в каких пулах участвует нода (по умолчанию только default).
