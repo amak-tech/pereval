@@ -6,16 +6,18 @@ import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import tempfile
 import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from pro_node_agent import DOMAIN_RE
+from pro_node_agent import AgentControlPlane, DOMAIN_RE, run_probe_loop
 
 API = "/api/internal/v1/node/config"
-SOFTWARE = "dedicated-6"
+SOFTWARE = "dedicated-7"
+WATCH_SOCKET = Path("/run/pereval-dedicated-watch.sock")
 ROOT = Path("/var/lib/pereval-dedicated")
 ACK = Path("/run/pereval-dedicated/dns.json")
 
@@ -74,13 +76,15 @@ def render(data, template, directory=None):
     target = host + " 127.0.0.1:18443;" if host else ""
     # A probe never chooses an upstream or joins the subscriber ACL. Pin the
     # single diagnostic SNI to the configured control plane, even on retries.
-    probe = ""
-    if data.get("proxy_probe") is True and data["mode"] == "proxy":
+    probe = watch = ""
+    if data["mode"] == "proxy" and (data.get("proxy_probe") is True or os.environ.get("CP_ORIGIN")):
         cp = urlsplit(os.environ["CP_ORIGIN"]).hostname
         if not cp or not DOMAIN_RE.fullmatch(cp):
             raise ValueError("invalid probe origin")
-        probe = "check-dedicated-proxy.%s %s:443;" % (cp, cp)
-    template = template.replace("{{probe_target}}", probe)
+        if data.get("proxy_probe") is True:
+            probe = "check-dedicated-proxy.%s %s:443;" % (cp, cp)
+        watch = "check-dedicated-watch-proxy.%s unix:%s;" % (cp, WATCH_SOCKET)
+    template = template.replace("{{probe_target}}", probe).replace("{{watch_target}}", watch)
     games = """
     map $client_allowed $game_target { default 127.0.0.1:9; 1 127.0.0.1:19339; }
     server { listen {{ip}}:9339; proxy_pass $game_target; }
@@ -248,6 +252,73 @@ async def update_clients(lock, template):
             await asyncio.sleep(1)
 
 
+class WatchGate:
+    """Only nginx selects the diagnostic SNI. Forward opaque TLS to the fixed CP."""
+    def __init__(self, origin):
+        self.host = urlsplit(origin).hostname
+        if not self.host or not DOMAIN_RE.fullmatch(self.host):
+            raise ValueError("invalid probe origin")
+        self.server = self.timer = None
+        self.clients = set()
+
+    def close(self):
+        if self.timer:
+            self.timer.cancel()
+            self.timer = None
+        if self.server:
+            self.server.close()
+            self.server = None
+            WATCH_SOCKET.unlink(missing_ok=True)
+        for task in self.clients:
+            task.cancel()
+
+    async def change(self, seconds):
+        self.close()
+        if self.clients:
+            await asyncio.gather(*self.clients, return_exceptions=True)
+        if not seconds:
+            return
+        # Root owns /run. The nginx workers need permission to connect.
+        self.server = await asyncio.start_unix_server(self.accept, path=str(WATCH_SOCKET), backlog=16)
+        self.timer = asyncio.get_running_loop().call_later(seconds, self.close)
+        WATCH_SOCKET.chmod(0o666)
+
+    async def accept(self, reader, writer):
+        if not self.server or len(self.clients) >= 16:
+            writer.close()
+            return
+        task = asyncio.current_task()
+        self.clients.add(task)
+        pipes = []
+        upstream = None
+
+        async def copy(source, dest):
+            remaining = 65536
+            while remaining:
+                chunk = await source.read(min(remaining, 16384))
+                if not chunk:
+                    break
+                remaining -= len(chunk)
+                dest.write(chunk)
+                await dest.drain()
+
+        try:
+            remote, upstream = await asyncio.wait_for(
+                asyncio.open_connection(self.host, 443, family=socket.AF_INET), 4)
+            pipes = [asyncio.create_task(copy(reader, upstream)), asyncio.create_task(copy(remote, writer))]
+            await asyncio.wait(pipes, timeout=12, return_when=asyncio.FIRST_COMPLETED)
+        except (OSError, asyncio.TimeoutError):
+            pass
+        finally:
+            writer.close()
+            if upstream:
+                upstream.close()
+            self.clients.discard(task)
+            for pipe in pipes:
+                pipe.cancel()
+            await asyncio.gather(*pipes, return_exceptions=True)
+
+
 async def run():
     from pro_dns import ControlPlane
     instance, ip = os.environ["DEDICATED_INSTANCE"], os.environ["PRO_DNS_IP"]
@@ -269,9 +340,15 @@ async def run():
             print("Dedicated cache unavailable:", type(exc).__name__, flush=True)
     lock = asyncio.Lock()
     acl_task = asyncio.create_task(update_clients(lock, template))
+    # Keep the watch path independent of DNS snapshots and subscriber connections.
+    gate = WatchGate(origin)
+    probe_cp = AgentControlPlane(origin, os.environ["NODE_SECRET"], 10)
+    probe_task = asyncio.create_task(run_probe_loop(probe_cp, asyncio.Event(), gate.change, 10))
     last_report = 0
     while True:
         try:
+            if probe_task.done():
+                await probe_task
             if acl_task.done():
                 await acl_task
             status, data = await cp.get_json(API + "?wait=25&version=" + known, timeout=40)
@@ -279,7 +356,7 @@ async def run():
                 if time.monotonic() - last_report < 60:
                     continue
                 for unit in ("pereval-dedicated-nginx", "pereval-dedicated-dns"):
-                    command("systemctl", "is-active", "--quiet", unit)
+                    await asyncio.to_thread(command, "systemctl", "is-active", "--quiet", unit)
             elif status == 200:
                 validate_snapshot(data, instance, ip)
                 try:
@@ -293,7 +370,8 @@ async def run():
             else:
                 if status in (401, 403):
                     (ROOT / "committed").unlink(missing_ok=True)
-                    command("systemctl", "stop", "pereval-dedicated-nginx", "pereval-dedicated-dns")
+                    gate.close()
+                    await asyncio.to_thread(command, "systemctl", "stop", "pereval-dedicated-nginx", "pereval-dedicated-dns")
                 raise RuntimeError("configuration unavailable")
             ack = json.loads(ACK.read_text())
             if ack.get("version") != known:

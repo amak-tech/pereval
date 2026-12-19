@@ -9,7 +9,7 @@ on:
         type: choice
         options:
           - status
-          - upgrade-6
+          - upgrade-7
           - check
       target_hash:
         description: "Для check — SHA-256 от user_id:IPv4 без перевода строки. Не указывайте сами данные клиента."
@@ -57,7 +57,7 @@ jobs:
           TARGET_HASH: ${{ inputs.target_hash }}
         run: |
           case "$OPERATION" in
-            status|upgrade-6) ;;
+            status|upgrade-7) ;;
             check) [[ "$TARGET_HASH" =~ ^[0-9a-f]{64}$ ]] || exit 1 ;;
             *) exit 1 ;;
           esac

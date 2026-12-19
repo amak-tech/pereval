@@ -1,7 +1,7 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { sql } from "@/lib/db/client";
 import { dedicatedChecksEnabled } from "@/lib/dedicated-access";
-import { upgradeDedicated6 } from "./dedicated-install";
+import { upgradeDedicated } from "./dedicated-install";
 
 async function inventory() {
   return sql()`select i.id,host(i.ip) ip,i.external,i.host_fingerprint,i.software_version,
@@ -20,9 +20,9 @@ async function inventory() {
 // Only counts and software versions go to public Actions logs.
 export async function maintainDedicated(apply: boolean) {
   const initial = await inventory();
-  const version = "dedicated-6";
-  console.log("Dedicated: total=%d healthy=%d v5=%d v6=%d busy=%d pinned=%d checks=%s",
-    initial.length, initial.filter(n => n.healthy).length, initial.filter(n => n.software_version === "dedicated-5").length,
+  const version = "dedicated-7";
+  console.log("Dedicated: total=%d healthy=%d legacy=%d v7=%d busy=%d pinned=%d checks=%s",
+    initial.length, initial.filter(n => n.healthy).length, initial.filter(n => n.software_version !== version).length,
     initial.filter(n => n.software_version === version).length, initial.filter(n => n.busy).length,
     initial.filter(n => n.host_fingerprint).length, dedicatedChecksEnabled());
   if (!apply) return;
@@ -34,10 +34,10 @@ export async function maintainDedicated(apply: boolean) {
         target.ip !== original.ip || target.external !== original.external)
       throw Error("Изменился экземпляр или нет свежего подтверждения конфигурации.");
     if (target.software_version === version) continue;
-    if (target.software_version !== "dedicated-5" || target.busy) throw Error("Неподходящая версия или выполняется другая задача.");
+    if (!["dedicated-5","dedicated-6"].includes(target.software_version) || target.busy) throw Error("Неподходящая версия или выполняется другая задача.");
     await sql()`insert into audit_log(id,action,details) values(${crypto.randomUUID()},'dedicated.upgrade',
       ${JSON.stringify({ instance: target.id, version })}::text::jsonb)`;
-    await upgradeDedicated6(target.ip, target.id, target.host_fingerprint, target.external);
+    await upgradeDedicated(target.ip, target.id, target.host_fingerprint, target.external);
     let confirmed = false;
     for (let attempt = 0; attempt < 30; attempt++) {
       const after = (await inventory()).find(n => n.id === target.id);
@@ -47,11 +47,11 @@ export async function maintainDedicated(apply: boolean) {
       }
       await sleep(2000);
     }
-    if (!confirmed) throw Error("Нет подтверждения dedicated-6 от ноды. Обновление остановлено.");
-    console.log("dedicated-6 applied");
+    if (!confirmed) throw Error("Нет подтверждения dedicated-7 от ноды. Обновление остановлено.");
+    console.log("dedicated-7 applied");
   }
   const done = await inventory();
   if (done.length !== initial.length || !done.every(n => n.healthy && n.software_version === version))
     throw Error("Проверьте состав и связь Dedicated.");
-  console.log("Dedicated: %d/%d dedicated-6 applied, healthy", done.length, initial.length);
+  console.log("Dedicated: %d/%d dedicated-7 applied, healthy", done.length, initial.length);
 }

@@ -1,3 +1,4 @@
+import asyncio
 import json
 import os
 import sys
@@ -40,6 +41,51 @@ class DedicatedNode(unittest.TestCase):
         self.assertIn("if ($client_allowed = 0) { return 403; }", config)
         for data in (self.data, dict(active, mode="plain"), dict(active, proxy_probe=False)):
             self.assertNotIn(target, sync.render(data, self.template))
+
+    @patch.dict(os.environ, CP_ORIGIN="https://cp.example.org")
+    def test_watch_route_is_independent_of_manual_check_and_client_acl(self):
+        target = "check-dedicated-watch-proxy.cp.example.org unix:%s;" % sync.WATCH_SOCKET
+        for enabled in (False, True):
+            config = sync.render(dict(self.data, proxy_probe=enabled), self.template)
+            self.assertIn(target, config)
+            self.assertIn("default $client_target;", config)
+            self.assertEqual(config.count("192.0.2.2 1;"), 2)
+            self.assertEqual("check-dedicated-proxy.cp.example.org cp.example.org:443;" in config, enabled)
+        self.assertNotIn(target, sync.render(dict(self.data, mode="plain"), self.template))
+
+    def test_watch_socket_forwards_only_to_cp_and_closes_without_poll(self):
+        async def run():
+            async def echo(reader, writer):
+                writer.write(await reader.read(1024))
+                await writer.drain()
+                await reader.read()
+                writer.close()
+
+            server = await asyncio.start_server(echo, "127.0.0.1", 0)
+            port = server.sockets[0].getsockname()[1]
+            connect = asyncio.open_connection
+
+            async def upstream(host, target_port, family):
+                self.assertEqual((host, target_port), ("cp.example.org", 443))
+                return await connect("127.0.0.1", port, family=family)
+
+            path = self.root / "watch.sock"
+            gate = sync.WatchGate("https://cp.example.org")
+            with patch.object(sync, "WATCH_SOCKET", path), patch.object(asyncio, "open_connection", upstream):
+                async with server:
+                    for timed in (False, True):
+                        await gate.change(1 if timed else 60)
+                        reader, writer = await asyncio.open_unix_connection(str(path))
+                        writer.write(b"opaque TLS")
+                        await writer.drain()
+                        self.assertEqual(await asyncio.wait_for(reader.read(10), 1), b"opaque TLS")
+                        if not timed:
+                            await gate.change(0)
+                        self.assertEqual(await asyncio.wait_for(reader.read(), 2), b"")
+                        self.assertFalse(path.exists())
+                        writer.close()
+                        await writer.wait_closed()
+        asyncio.run(run())
 
     def test_initial_tls_activation_starts_dns_once(self):
         ack = self.root / "ack.json"

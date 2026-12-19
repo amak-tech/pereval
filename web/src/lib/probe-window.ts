@@ -7,7 +7,31 @@ const channel = "pereval_probe";
 const key = (nodeId: string) => "blockwatch:probe:" + nodeId;
 const lifetime = 60_000;
 type Phase = "opening" | "open" | "closing" | "closed";
-type Window = { id: string; phase: Phase; until: number };
+type DedicatedBinding = { ip: string; instance: string };
+type Window = { id: string; phase: Phase; until: number; dedicated?: DedicatedBinding };
+
+// A registration alone is insufficient. Verify the current tenant, address,
+// applied software and subscription again when the long poll returns.
+async function dedicatedBinding(nodeId: string, ip: string, secretHash?: string) {
+  const [row] = await sql()`select i.id, i.software_version
+    from nodes n join dedicated_instances i on i.node_id=n.id
+    join dedicated_servers s on s.id=i.server_id and s.user_id=n.tenant_user_id
+    where n.id=${nodeId} and n.kind='dedicated' and n.enabled and n.ip=${ip}
+      and (${secretHash ?? null}::text is null or n.secret_hash=${secretHash ?? null})
+      and host(i.ip)=n.ip and i.status='ready' and s.status='ready'
+      and n.last_health->>'state'='applied' and n.last_health->>'instance'=i.id
+      and n.last_health->>'software'=i.software_version
+      and exists (select 1 from subscriptions sub where sub.user_id=s.user_id
+        and sub.plan='dedicated_family' and sub.status in ('active','cancelled') and sub.period_end>now())`;
+  return row;
+}
+
+export async function canOpenDedicatedProbe(nodeId: string, id: string, secretHash: string) {
+  const w = await current(nodeId);
+  if (!w?.dedicated || w.id !== id || !["opening", "open"].includes(w.phase)) return false;
+  const row = await dedicatedBinding(nodeId, w.dedicated.ip, secretHash);
+  return row?.id === w.dedicated.instance && row.software_version === "dedicated-7";
+}
 
 async function current(nodeId: string) {
   const w = await getSetting<Window>(key(nodeId));
@@ -52,21 +76,28 @@ async function waitForAck(nodeId: string, id: string, phase: "opening" | "closin
 
 export type WindowResult<T> = { result?: T; error?: string; closed?: boolean };
 
-export async function withProbeWindow<T>(nodeId: string, measure: (deadline: number) => Promise<T>): Promise<WindowResult<T>> {
+export async function withProbeWindow<T>(nodeId: string, measure: (deadline: number) => Promise<T>, dedicatedIp?: string): Promise<WindowResult<T>> {
+  let dedicated: DedicatedBinding | undefined;
+  if (dedicatedIp) {
+    const row = await dedicatedBinding(nodeId, dedicatedIp);
+    if (!row) return { error: "Нет готового Dedicated с действующей подпиской и подтверждённой конфигурацией" };
+    if (row.software_version !== "dedicated-7") return { error: "Для HTTPS в blockwatch требуется dedicated-7" };
+    dedicated = { ip: dedicatedIp, instance: row.id };
+  }
   const id = randomUUID();
   const until = Date.now() + lifetime;
   const [created] = await sql()`
     insert into settings (key, value, updated_at)
-    values (${key(nodeId)}, jsonb_build_object('id', ${id}::text, 'until', ${until}::bigint, 'phase', 'opening'), now())
+    values (${key(nodeId)}, ${JSON.stringify({ id, until, phase: "opening", dedicated })}::text::jsonb, now())
     on conflict (key) do update set value=excluded.value, updated_at=now()
       where settings.value->>'phase'='closed' or coalesce((settings.value->>'until')::bigint, 0) <= ${Date.now()}
     returning key`;
-  if (!created) return { error: "На воркере уже идёт проверка" };
+  if (!created) return { error: "На узле уже идёт проверка" };
   const out: WindowResult<T> = {};
   try {
     await notify(channel);
     if (await waitForAck(nodeId, id, "opening") !== "open") {
-      out.error = "Воркер не подтвердил открытие HTTPS для проверки из РФ";
+      out.error = "Узел не подтвердил открытие HTTPS для проверки из РФ";
     } else {
       const result = await measure(until - 2_000);
       if (Date.now() >= until - 2_000) out.error = "Истекло время проверки HTTPS";
@@ -75,7 +106,7 @@ export async function withProbeWindow<T>(nodeId: string, measure: (deadline: num
   } finally {
     const closing = await transition(nodeId, id, ["opening", "open"], "closing");
     out.closed = closing && await waitForAck(nodeId, id, "closing") === "closed";
-    if (!out.closed) out.error ??= "Нет подтверждения закрытия HTTPS, действует таймер воркера";
+    if (!out.closed) out.error ??= "Нет подтверждения закрытия HTTPS, действует таймер узла";
   }
   return out;
 }

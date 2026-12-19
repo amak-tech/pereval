@@ -49,7 +49,7 @@ export async function installNode(ip: string, instance: string, secret: string, 
 
 type Pin = string | ((fingerprint: string) => Promise<void>);
 
-export async function upgradeDedicated6(ip: string, instance: string, pin: string, external: boolean) {
+export async function upgradeDedicated(ip: string, instance: string, pin: string, external: boolean) {
   if (!isPublicIPv4(ip) || !/^[a-f0-9-]{36}$/.test(instance) || !/^SHA256:[A-Za-z0-9+/]{43}$/.test(pin))
     throw Error("Проверьте адрес, экземпляр и отпечаток SSH Dedicated.");
   const bundle = await readFile("src/generated/dedicated.tar.gz");

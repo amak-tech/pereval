@@ -24,6 +24,7 @@ server {
 # Host differs from the TLS SNI. Match names case-insensitively.
 map $ssl_server_name $public_probe {
     default 0;
+    check-dedicated-watch-proxy.${SITE_DOMAIN} 1;
     check-dedicated-proxy.${SITE_DOMAIN} 1;
     check-pro-proxy.${SITE_DOMAIN} 1;
 }

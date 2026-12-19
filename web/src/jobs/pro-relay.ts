@@ -11,7 +11,7 @@ export type ProRelayResult = {
   error: string | null;
 };
 
-export function matchesRelay(body: string, tier: "free" | "pro", ip: string): boolean {
+export function matchesRelay(body: string, tier: "free" | "pro" | "dedicated", ip: string): boolean {
   try {
     const data = JSON.parse(body);
     return data?.pereval === true && data.tier === tier && data.mode === "proxy" && data.nodeIp === ip;
@@ -20,11 +20,11 @@ export function matchesRelay(body: string, tier: "free" | "pro", ip: string): bo
   }
 }
 
-// The CP is already trusted by the worker ACL. Pin the TCP destination but verify
-// the certificate against the pool hostname sent in SNI and Host. Never follow redirects.
-export function probeProRelay(
+// Pin the TCP destination and verify the certificate against the beacon hostname
+// sent in SNI and Host. Never follow redirects.
+export function probeRelay(
   ip: string, pool: string, host: string,
-  { port = 443, ca, timeoutMs = 8_000 }: { port?: number; ca?: string; timeoutMs?: number } = {},
+  { port = 443, ca, timeoutMs = 8_000, tier = "pro" }: { tier?: "pro" | "dedicated"; port?: number; ca?: string; timeoutMs?: number } = {},
 ): Promise<ProRelayResult> {
   const started = performance.now();
   const signal = AbortSignal.timeout(timeoutMs);
@@ -55,8 +55,8 @@ export function probeProRelay(
       });
       res.on("end", () => {
         stage = "beacon";
-        finish(matchesRelay(Buffer.concat(chunks).toString("utf8"), "pro", ip)
-          ? null : "Маячок не подтвердил выход через этот Pro-воркер");
+        finish(matchesRelay(Buffer.concat(chunks).toString("utf8"), tier, ip)
+          ? null : "Маячок не подтвердил выход через этот узел");
       });
     });
     req.on("socket", socket => {
@@ -69,7 +69,7 @@ export function probeProRelay(
   });
 }
 
-export async function probeProRelays(target: NodeTarget, probe = probeProRelay): Promise<ProRelayResult[] | undefined> {
+export async function probeProRelays(target: NodeTarget, probe = probeRelay): Promise<ProRelayResult[] | undefined> {
   if (target.tier !== "pro" || target.kind !== "worker") return;
   // A registration alone cannot be identified as Pro by /api/check/ping.
   const known = catalog.pro?.workers.some(w => w.ip === target.ip);

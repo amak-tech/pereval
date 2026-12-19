@@ -9,7 +9,7 @@ import { nodeInventory, probeTcpDirect, type Registration } from "../node-target
 import { checkNodesLoad, type NodeWatchReport } from "../nodewatch";
 import {
   checkNodesBlocking, classifyNodeBlockStatus, collectBlockWatchTargets,
-  probeAdhocIps, probeFromRussia, probeProFromRussia, formatBlockWatchLine, type BlockWatchReport,
+  probeAdhocIps, probeFromRussia, probeWindowFromRussia, formatBlockWatchLine, type BlockWatchReport,
 } from "../blockwatch";
 
 vi.mock("@/lib/probe-window", () => ({
@@ -25,6 +25,8 @@ vi.mock("../pro-relay", async (original) => {
   const relay = await original<typeof import("../pro-relay")>();
   return {
     ...relay,
+    probeRelay: async (_ip: string, pool: string, host: string, opts: {tier: string}) =>
+      ({ pool, host, ok: opts.tier === "dedicated", stage: "beacon", latencyMs: 42, error: null }),
     probeProRelays: (target: Parameters<typeof relay.probeProRelays>[0]) =>
       relay.probeProRelays(target, async (_ip, pool, host) =>
         ({ pool, host, ok: true, stage: "beacon", latencyMs: 42, error: null })),
@@ -58,13 +60,13 @@ function probes(received: number[], relayFailures = 0) {
     }
     const i = Number(String(url).split("/").at(-1)) - 1;
     const request = requests[i]!;
-    if (request.type === "http" && catalog.pro?.workers.some(w => w.ip === request.target)) {
+    if (request.type === "http" && (request.target === dedicated.ip || catalog.pro?.workers.some(w => w.ip === request.target))) {
       const loc = typeof request.locations === "string" ? requests[0]!.locations[0] : request.locations[0];
       return Response.json({ status: "finished", results: [{
         probe: { city: "Test", ...loc },
         result: i < relayFailures ? { status: "failed", rawOutput: "connection timed out" } :
           { status: "finished", statusCode: 200, resolvedAddress: request.target, tls: { authorized: true },
-            rawBody: JSON.stringify({ pereval: true, mode: "proxy", tier: "pro", nodeIp: request.target }) },
+            rawBody: JSON.stringify({ pereval: true, mode: "proxy", tier: request.target === dedicated.ip ? "dedicated" : "pro", nodeIp: request.target }) },
       }] });
     }
     return Response.json({ status: "finished", results: [{
@@ -143,7 +145,7 @@ describe("инфраструктура", () => {
   it("при отсутствии ACK не запускает HTTPS и не подтверждает восстановление по ICMP", async () => {
     const target = collectBlockWatchTargets([worker]).find(t => t.ip === worker.ip)!;
     const { opts, requests } = probes([2]);
-    const ru = await probeProFromRussia(target, opts, "no-ack");
+    const ru = await probeWindowFromRussia(target, opts, "no-ack");
     expect(requests.map(r => r.type)).toEqual(["ping"]);
     expect(classifyNodeBlockStatus({ ...ru, cpReachable: true, probeTcp443: false, trafficSkew: null }).status).toBe("unknown");
   });
@@ -152,11 +154,35 @@ describe("инфраструктура", () => {
     const target = collectBlockWatchTargets().find(t => t.tier === "pro" && t.kind === "worker");
     if (!target) return;
     const { opts, requests } = probes([], Number(failures));
-    const ru = await probeProFromRussia(target, opts, "ready");
+    const ru = await probeWindowFromRussia(target, opts, "ready");
     expect(requests[1]?.locations).toBe("1");
     expect(requests[2]?.locations[0]?.country).toBe("DE");
     expect(requests.every(r => r.type === "http")).toBe(true);
     expect(classifyNodeBlockStatus({ ...ru, cpReachable: true, probeTcp443: false, trafficSkew: null }).status).toBe(status);
+  });
+
+  it("при отсутствии ACK Dedicated показывает только TCP и не подтверждает восстановление", async () => {
+    const target = collectBlockWatchTargets([dedicated]).find(t => t.ip === dedicated.ip)!;
+    const { opts, requests } = probes([]);
+    const ru = await probeWindowFromRussia(target, opts, "no-ack");
+    expect(requests.map(r => r.measurementOptions)).toEqual([{ protocol: "TCP", port: 443, packets: 2 }]);
+    expect(ru.dedicatedHttps).toBeUndefined();
+    expect(classifyNodeBlockStatus({ ...ru, cpReachable: true, probeTcp443: true, trafficSkew: null }).status).toBe("unknown");
+  });
+
+  it.each([[0, "ok"], [2, "blocked"], [3, "unknown"]])("проверяет Dedicated по ASN с контролем DE (%i)", async (failures, status) => {
+    vi.stubEnv("DATABASE_URL", "postgres://mock");
+    try {
+      const { opts, requests } = probes([], Number(failures));
+      const [entry] = await probeAdhocIps([dedicated.ip], { ...opts, asn: 12389 });
+      expect(entry).toMatchObject({ tier: "dedicated", status, method: "HTTPS/443", publicProbe: { closed: true },
+        dedicatedHttps: { ok: true, host: entry!.publicProbe!.host } });
+      expect(requests[0]!.locations[0]).toMatchObject({ country: "RU", asn: 12389 });
+      if (failures) {
+        expect(requests[1]!.locations).toBe("1");
+        expect(requests[2]!.locations[0]).toMatchObject({ country: "DE" });
+      }
+    } finally { vi.unstubAllEnvs(); }
   });
 
   it("проверяет одинаковый набор адресов с CP и из РФ и отображает оба отчёта", async () => {
@@ -181,10 +207,13 @@ describe("инфраструктура", () => {
       expect(dns.filter(r => r.target === catalog.meta.check_domain && String(r.locations) === t.ruProbe?.requestId)
         .map(r => r.measurementOptions)).toEqual(["UDP", "TCP"].map(protocol => ({ protocol, resolver: t.ip, query: { type: "A" } })));
     }
-    expect(requests.find((r) => r.target === dedicated.ip)?.measurementOptions).toEqual({ protocol: "TCP", port: 443, packets: 2 });
+    expect(requests.find((r) => r.target === dedicated.ip)?.measurementOptions).toEqual({
+      protocol: "HTTPS", port: 443, request: { host: expect.stringMatching(/^check-dedicated-watch-proxy\./), method: "GET", path: "/ping" },
+    });
     const render = (time: Date) => renderToStaticMarkup(createElement(ServerGroups, { nodes: [dedicated], now: time, load, block }));
     const html = render(now);
-    expect(html).toContain("TCP/443 · 1/1");
+    expect(html).toContain("HTTPS через Dedicated с CP");
+    expect(html).toContain("Сервер подтвердил закрытие");
     if (catalog.pro?.workers.length) {
       expect(html).toContain("HTTPS через Pro с CP");
       expect(html).toContain("Воркер подтвердил закрытие");

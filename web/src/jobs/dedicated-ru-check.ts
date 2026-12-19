@@ -1,3 +1,4 @@
+import { matchesRelay } from "./pro-relay";
 import { sql } from "@/lib/db/client";
 import { env } from "@/lib/env";
 import { dedicatedChecksEnabled, family, supportsProxyProbe } from "@/lib/dedicated-access";
@@ -28,15 +29,6 @@ const checks = ["UDP/53", "TCP/53", "TCP/853", "TCP/443", "HTTP/80", "HTTPS/443"
 type Check = (typeof checks)[number];
 type Result = { check: Check; first: RuProbeSummary; repeat?: RuProbeSummary };
 
-function matchesBeacon(body: string, ip: string) {
-  try {
-    const data = JSON.parse(body);
-    return data?.pereval === true && data.tier === "dedicated" && data.mode === "proxy" && data.nodeIp === ip;
-  } catch {
-    return false;
-  }
-}
-
 type CheckOptions = RuProbeOptions & { legacyNode?: boolean };
 
 function parseResult(raw: GlobalpingMeasurementResponse, check: Check, ip: string, targets: Network[], legacyNode = false): RuProbeSummary {
@@ -66,7 +58,7 @@ function parseResult(raw: GlobalpingMeasurementResponse, check: Check, ip: strin
             ok = false;
             error = code !== 200 ? "HTTPS " + code : "сертификат не подтверждён";
           } else if (result.rawBody && result.tls?.authorized === true) {
-            ok = matchesBeacon(result.rawBody, ip);
+            ok = matchesRelay(result.rawBody, "dedicated", ip);
             if (!ok) error = "маячок не подтвердил выход через этот VPS";
           } else error = "нет тела ответа или данных TLS";
         }

@@ -82,11 +82,12 @@ export function ServerGroups(props: Props) {
         </nav>
         <div className="mt-3 flex flex-wrap gap-x-6 gap-y-1 text-xs text-mute">
           <span>TCP/443 с управляющего сервера · каждую минуту · {fmtDt(load?.checkedAt)}</span>
-          <span>Из РФ и HTTPS через Pro с CP · каждые 30 минут · {fmtDt(block?.checkedAt)}</span>
+          <span>Из РФ и HTTPS через Pro и Dedicated с CP · каждые 30 минут · {fmtDt(block?.checkedAt)}</span>
         </div>
         <p className="m-0 mt-1 text-xs text-mute">
-          Для Pro управляющий сервер (CP) проверяет HTTPS через каждый пул и сверяет адрес выхода.
-          Для точек в РФ на время проверки открывается только HTTPS-маячок. Если воркер не подтвердил открытие, доступен только ICMP.
+          CP сверяет адрес выхода через каждый пул Pro и через каждый активный Dedicated.
+          Для точек в РФ на время проверки открывается только HTTPS-маячок.
+          Без подтверждения открытия остаётся ICMP для Pro или TCP/443 для Dedicated.
           Раскройте строку для диагностики и управления.
         </p>
       </Card>
@@ -106,8 +107,8 @@ export function ServerGroups(props: Props) {
             const method = ru?.method ?? probeMethod(t);
             const probe = ru?.ruProbe;
             const skew = ru?.trafficSkew;
-            const relays = ru?.proHttps;
-            const viaPro = relays?.filter(r => r.ok).length ?? 0;
+            const relays = ru?.dedicatedHttps ? [ru.dedicatedHttps] : ru?.proHttps;
+            const confirmed = relays?.filter(r => r.ok).length ?? 0;
             const ruLabel = ru?.publicProbe?.error ? "Нет подтверждения"
               : relays && !probe?.responded ? "Нет данных"
               : (relays || ru?.status === "down") && probe?.responded
@@ -130,8 +131,8 @@ export function ServerGroups(props: Props) {
                     <span className={mobileLabel}>С CP</span>
                     {inactive ?? (!health ? "Ожидание" : stale ? "Устарело" : health.reachable ? "На связи" : "Нет ответа")}
                     {health && <span className="block text-xs text-mute">TCP/443 · {stale || health.latencyMs === null ? fmtDt(load?.checkedAt) : health.latencyMs + " мс"}</span>}
-                    {relays && <span className={"block text-xs " + (!ruStale && viaPro === relays.length ? "text-ok" : "text-warn")}>
-                      HTTPS · {ruStale ? "Устарело" : viaPro + "/" + relays.length}
+                    {relays && <span className={"block text-xs " + (!ruStale && confirmed === relays.length ? "text-ok" : "text-warn")}>
+                      HTTPS · {ruStale ? "Устарело" : confirmed + "/" + relays.length}
                     </span>}
                   </span>
                   <span className={!ru ? "text-mute" : ruStale ? "text-warn" : ruOk ? "text-ok" : "font-medium text-warn"}>
@@ -153,19 +154,17 @@ export function ServerGroups(props: Props) {
                     <strong>Диагностика</strong>
                     {health && <div>TCP/443 · {fmtDt(load?.checkedAt)} · {health.reachable ? "есть ответ" : "нет ответа"}</div>}
                     {relays && <div className="my-2">
-                      <strong>HTTPS через Pro с CP</strong>
+                      <strong>HTTPS через {tiers[t.tier]} с CP</strong>
                       {relays.map(r => <div key={r.pool} className={r.ok ? "" : "text-warn"}>
                         {formatProRelay(r)}
                         {r.host && <div className="text-xs text-mute">{r.host}/ping</div>}
                       </div>)}
                     </div>}
                     {ru && <div>Blockwatch · {fmtDt(ru.checkedAt)} · {ru.reason}</div>}
-                    {relays && <div className="mt-2"><strong>{method} из РФ</strong>
-                      {ru?.publicProbe && <>
-                        <div className="text-xs text-mute">{ru.publicProbe.host}/ping</div>
-                        {ru.publicProbe.error && <div className="text-warn">{ru.publicProbe.error}</div>}
-                        {ru.publicProbe.closed && <div>Воркер подтвердил закрытие</div>}
-                      </>}
+                    {ru?.publicProbe && <div className="mt-2"><strong>{method} из РФ</strong>
+                      <div className="text-xs text-mute">{ru.publicProbe.host}/ping</div>
+                      {ru.publicProbe.error && <div className="text-warn">{ru.publicProbe.error}</div>}
+                      {ru.publicProbe.closed && <div>{t.tier === "dedicated" ? "Сервер" : "Воркер"} подтвердил закрытие</div>}
                     </div>}
                     {probe?.error && <div>{probe.error}</div>}
                     {probe?.nodes.map((n, i) => <div key={i} className="text-xs text-mute">

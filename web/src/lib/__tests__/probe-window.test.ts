@@ -56,7 +56,40 @@ it.skipIf(!process.env.DEDICATED_TEST_DATABASE_URL)("ограничивает к
     expect(await poll(fresh.id)).toEqual({ id: fresh.id, until: 0 });
     expect(await ack(fresh.id, "closed")).toBe(200);
     expect(await next).toEqual({ result: "ok", closed: true });
+
+    // The same protocol, but a Dedicated assignment must still match at ACK time.
+    const ip = "192.0.2.47";
+    await client`insert into users(id, email) values (${worker}, ${worker + "@example.test"})`;
+    await client`insert into dedicated_servers(id,user_id,slug,location,status)
+      values (${worker},${worker},${worker},'nl','ready')`;
+    await client`insert into dedicated_instances(id,server_id,node_id,ip,dc_id,status,monthly_cost_cents_eur,software_version)
+      values (${worker},${worker},${worker},${ip},1,'ready',298,'dedicated-6')`;
+    const software = async (version: string) => {
+      await client`update nodes set kind='dedicated', ip=${ip}, tenant_user_id=${worker},
+        last_health=${JSON.stringify({ instance: worker, state: "applied", software: version })}::text::jsonb where id=${worker}`;
+      await client`update dedicated_instances set software_version=${version} where id=${worker}`;
+    };
+    await software("dedicated-6");
+    expect((await withProbeWindow(worker, measure, ip)).error).toContain("подпиской");
+    await client`insert into subscriptions(id,user_id,plan,status,period_end)
+      values (${worker},${worker},'dedicated_family','active',now()+interval '1 day')`;
+    expect((await withProbeWindow(worker, measure, ip)).error).toContain("dedicated-7");
+    await software("dedicated-7");
+    expect((await withProbeWindow(worker, measure, "192.0.2.48")).error).toContain("Нет готового");
+    const dedicated = withProbeWindow(worker, async () => "dedicated", ip);
+    const open = await poll();
+    expect(open.until).toBeGreaterThan(Date.now());
+    await client`update dedicated_servers set status='suspended' where id=${worker}`;
+    expect(await ack(open.id, "open")).toBe(409);
+    await client`update dedicated_servers set status='ready' where id=${worker}`;
+    expect(await ack(open.id, "open")).toBe(200);
+    expect(await poll(open.id)).toEqual({ id: open.id, until: 0 });
+    expect(await ack(open.id, "closed")).toBe(200);
+    expect(await dedicated).toEqual({ result: "dedicated", closed: true });
   } finally {
+    await client`delete from dedicated_instances where id=${worker}`;
+    await client`delete from dedicated_servers where id=${worker}`;
+    await client`delete from users where id=${worker}`;
     await client`delete from settings where key=${key}`;
     await client`delete from nodes where id in ${client([worker, other, dns])}`;
     await client.end({ timeout: 1 });

@@ -22,7 +22,7 @@ import { manualDedicated } from "@/lib/dedicated-access";
  *   webhook replay <id>           переиграть сохранённый вебхук
  *   cert names | cert status      имена единого сертификата (для deploy/issue-cert.sh) | что лежит на CP и что отдают хосты
  *   supercell status | check      последний сохранённый отчёт supercellwatch | выполнить проверку апстримов Supercell :9339
- *   blockwatch asn <number> [node]   разовая проверка входов DNS или узла из каталога, для Pro-воркера нужна БД CP
+ *   blockwatch asn <number> [node]   разовая проверка входов DNS или узла по имени, для Pro-воркера и Dedicated нужна БД CP
  *   blockwatch status | check [ip...]  последний отчёт blockwatch | проверить доступность нод из РФ (или указанные IP)
  *   policy | acl                  показать текущий снапшот
  */
@@ -70,9 +70,9 @@ async function main(argv: string[]): Promise<number> {
       return 0;
     }
     case "dedicated": {
-      if (rest[0] === "status" || rest[0] === "upgrade-6") {
+      if (rest[0] === "status" || rest[0] === "upgrade-7") {
         const { maintainDedicated } = await import("@/jobs/dedicated-upgrade");
-        await maintainDedicated(rest[0] === "upgrade-6");
+        await maintainDedicated(rest[0] === "upgrade-7");
         return 0;
       }
       if(rest[0]==="datacenters"){console.table(await new NetGrid().datacenters());return 0;}
@@ -180,9 +180,11 @@ async function main(argv: string[]): Promise<number> {
         const asn = Number(number);
         if (!number || !/^\d+$/.test(number) || asn < 1 || asn >= 2 ** 32 || ips.length > 2)
           throw Error("blockwatch asn <number> [node]");
-        const targets = bw.collectBlockWatchTargets().filter(t => node ? t.name === node : t.kind === "dns");
-        if (!targets.length) throw Error("Нет такого узла в каталоге");
-        const entries = await bw.probeAdhocIps(targets.map(t => t.ip), { asn });
+        const nodes = node && !bw.collectBlockWatchTargets().some(t => t.name === node)
+          ? await db().select().from(schema.nodes) : undefined;
+        const targets = bw.collectBlockWatchTargets(nodes).filter(t => node ? t.name === node : t.kind === "dns");
+        if (!targets.length) throw Error("Нет такого активного узла");
+        const entries = await bw.probeAdhocIps(targets.map(t => t.ip), { asn }, nodes);
         for (const e of entries) {
           console.log(bw.formatBlockWatchLine(e), e.reason);
           for (const [label, result] of Object.entries({ [e.method!]: e.ruProbe, ...e.dns })) {

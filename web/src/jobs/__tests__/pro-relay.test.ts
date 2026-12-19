@@ -6,7 +6,7 @@ import net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
-import { matchesRelay, probeProRelay, probeProRelays } from "../pro-relay";
+import { matchesRelay, probeRelay, probeProRelays } from "../pro-relay";
 
 const ip = "127.0.0.1";
 const host = "check-test-proxy.example.org";
@@ -59,11 +59,15 @@ it("проходит через TCP-реле до HTTPS-маячка и пров
       client.pipe(remote).pipe(client);
     });
     const port = await listen(relay);
-    const check = () => probeProRelay(ip, "test", host, { port, ca });
+    const check = () => probeRelay(ip, "test", host, { port, ca });
     expect(await check()).toMatchObject({ ok: true, stage: "beacon", latencyMs: expect.any(Number) });
     expect(received).toEqual(["GET", "/ping", host, host]);
-    expect(await probeProRelay(ip, "test", host, { port })).toMatchObject({ ok: false, stage: "tls" });
-    expect(await probeProRelay(ip, "test", "wrong.example.org", { port, ca })).toMatchObject({ ok: false, stage: "tls" });
+    expect(await probeRelay(ip, "test", host, { port })).toMatchObject({ ok: false, stage: "tls" });
+    expect(await probeRelay(ip, "test", "wrong.example.org", { port, ca })).toMatchObject({ ok: false, stage: "tls" });
+    const dedicated = () => probeRelay(ip, "Dedicated", host, { port, ca, tier: "dedicated" });
+    expect(await dedicated()).toMatchObject({ ok: false, stage: "beacon" });
+    body = JSON.stringify({ ...beacon, tier: "dedicated" });
+    expect(await dedicated()).toMatchObject({ ok: true, stage: "beacon" });
     body = JSON.stringify({ ...beacon, nodeIp: "192.0.2.1" });
     expect(await check()).toMatchObject({ ok: false, stage: "beacon" });
     body = "x".repeat(4097);
@@ -71,7 +75,7 @@ it("проходит через TCP-реле до HTTPS-маячка и пров
     status = 302;
     expect(await check()).toMatchObject({ ok: false, error: "HTTP 302" });
     status = 0;
-    expect(await probeProRelay(ip, "test", host, { port, ca, timeoutMs: 250 })).toMatchObject({ ok: false, error: "Таймаут HTTPS" });
+    expect(await probeRelay(ip, "test", host, { port, ca, timeoutMs: 250 })).toMatchObject({ ok: false, error: "Таймаут HTTPS" });
   } finally {
     relay?.close();
     origin?.close();

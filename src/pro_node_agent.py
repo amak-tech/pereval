@@ -369,6 +369,44 @@ class Nft:
 # =============================================================================
 
 
+async def run_probe_loop(cp, stop_event, change, timeout):
+    """Apply one bounded window per ID. The local gate owns its expiry."""
+    active = ""
+    while not stop_event.is_set():
+        try:
+            status, cmd = await cp.get_json(
+                "%s?active=%s" % (PROBE_API, active), timeout=20 + timeout)
+            if status != 200 or not isinstance(cmd, dict):
+                raise ValueError("probe poll HTTP %s" % status)
+            ident, until = cmd.get("id"), cmd.get("until")
+            if not isinstance(ident, str) or type(until) is not int or until < 0:
+                raise ValueError("invalid probe command")
+            if ident and not re.fullmatch(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", ident):
+                raise ValueError("invalid probe ID")
+            if until == 0:
+                if active or ident:
+                    await change(0)
+                    active = ""
+                if ident:
+                    await cp.ack_probe(ident, "closed")
+                continue
+            if not ident:
+                raise ValueError("missing probe ID")
+            if ident != active:
+                seconds = (until - int(time.time() * 1000)) // 1000
+                if not PROBE_TTL - 10 <= seconds <= PROBE_TTL:
+                    raise ValueError("expired probe or clock skew")
+                await change(seconds)
+                active = ident
+                await cp.ack_probe(ident, "open")
+        except Exception as exc:
+            log("probe window: %s" % exc)
+            try:
+                await asyncio.wait_for(stop_event.wait(), timeout=2 if active else 10)
+            except asyncio.TimeoutError:
+                pass
+
+
 class Agent:
     def __init__(self, args):
         self.args = args
@@ -384,7 +422,7 @@ class Agent:
         if not args.no_cp:
             if not args.cp_origin or not args.node_secret:
                 raise SystemExit("CP_ORIGIN и NODE_SECRET обязательны (или --no-cp для проверки nftables)")
-            self.cp = _ControlPlane(args.cp_origin, args.node_secret, args.cp_timeout, args.cp_ca_file)
+            self.cp = AgentControlPlane(args.cp_origin, args.node_secret, args.cp_timeout, args.cp_ca_file)
 
     # ------------------------------------------------------------- nftables
 
@@ -526,41 +564,12 @@ class Agent:
         self.nft.apply_script(render_probe_window(seconds))
 
     async def probe_loop(self):
-        # The kernel owns the deadline. The long poll only shortens the window.
-        active = ""
-        while not self.stop_event.is_set():
-            try:
-                status, cmd = await self.cp.get_json(
-                    "%s?active=%s" % (PROBE_API, active), timeout=20 + self.args.cp_timeout)
-                if status != 200 or not isinstance(cmd, dict):
-                    raise ValueError("probe poll HTTP %s" % status)
-                ident, until = cmd.get("id"), cmd.get("until")
-                if not isinstance(ident, str) or type(until) is not int or until < 0:
-                    raise ValueError("invalid probe command")
-                if ident and not re.fullmatch(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", ident):
-                    raise ValueError("invalid probe ID")
-                if until == 0:
-                    if active or ident:
-                        await asyncio.to_thread(self.nft.apply_script, render_probe_window())
-                        active = ""
-                    if ident:
-                        await self.cp.ack_probe(ident, "closed")
-                    continue
-                if not ident:
-                    raise ValueError("missing probe ID")
-                if ident != active:
-                    seconds = (until - int(time.time() * 1000)) // 1000
-                    if not PROBE_TTL - 10 <= seconds <= PROBE_TTL:
-                        raise ValueError("expired probe or clock skew")
-                    await asyncio.to_thread(self.open_probe, seconds)
-                    active = ident
-                    await self.cp.ack_probe(ident, "open")
-            except Exception as exc:
-                log("probe window: %s" % exc)
-                try:
-                    await asyncio.wait_for(self.stop_event.wait(), timeout=2 if active else 10)
-                except asyncio.TimeoutError:
-                    pass
+        async def change(seconds):
+            if seconds:
+                await asyncio.to_thread(self.open_probe, seconds)
+            else:
+                await asyncio.to_thread(self.nft.apply_script, render_probe_window())
+        await run_probe_loop(self.cp, self.stop_event, change, self.args.cp_timeout)
 
     async def config_loop(self):
         args = self.args
@@ -637,7 +646,7 @@ class Agent:
         return 0
 
 
-class _ControlPlane:
+class AgentControlPlane:
     """GET JSON к control plane с Bearer-секретом (тот же контракт, что у pro_dns.py)."""
 
     def __init__(self, origin: str, secret: str, timeout: float, ca_file: str = None):
