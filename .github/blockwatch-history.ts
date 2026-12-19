@@ -32,9 +32,14 @@ async function verify() {
   const [previous] = await sql()`select max(checked_at) as at from blockwatch_history
     where checked_at < ${at.toISOString()}::timestamptz and checked_at > now() - interval '72 hours'`;
   if (previous?.at) {
+    const [fallback] = await sql()`select count(distinct (tier, ip))::int nodes,
+      count(distinct (tier, ip)) filter (where detail like 'Узел не подтвердил открытие HTTPS%')::int timeouts
+      from blockwatch_history where checked_at = ${new Date(previous.at).toISOString()}::timestamptz
+      and method in ('ICMP', 'TCP/443')`;
+    console.log("Previous sweep fallback nodes", fallback?.nodes, "opening ACK timeouts recorded", fallback?.timeouts);
     const [rotation] = await sql()`with pairs as (
       select checked_at, tier, ip, array_agg(distinct (asn::text || '/' || city) order by (asn::text || '/' || city)) as locations
-      from blockwatch_history where checked_at in (${new Date(previous.at).toISOString()}::timestamptz, ${at.toISOString()}::timestamptz) and method='HTTPS/443' and ok is not null
+      from blockwatch_history where checked_at in (${new Date(previous.at).toISOString()}::timestamptz, ${at.toISOString()}::timestamptz) and method in ('HTTPS/443', 'ICMP', 'TCP/443') and ok is not null
       group by checked_at, tier, ip
     )
     select count(*)::int compared, count(*) filter (where a.locations <> b.locations)::int changed
@@ -51,13 +56,17 @@ async function verify() {
     const checks = group.flatMap(t => t.method === "HTTPS/443" ? t.ruProbe?.nodes ?? [] : []);
     console.log("Relays", tier, group.length, "HTTPS pass", checks.filter(r => r.ok).length, "fail",
       checks.filter(r => r.ok === false).length, "missing", checks.filter(r => r.ok === null).length,
-      "closed", group.filter(t => t.publicProbe?.closed).length);
+      "closed", group.filter(t => t.publicProbe?.closed).length,
+      "opening ACK timeouts", group.filter(t => t.publicProbe?.error?.startsWith("Узел не подтвердил открытие HTTPS")).length);
   }
   for (const method of ["UDP/53", "TCP/53", "HTTPS/443"]) {
     const points = rows.filter(r => r.method === method);
     console.log("Protocol", method, "pass", points.filter(r => r.ok).length, "fail",
       points.filter(r => r.ok === false).length, "missing", points.filter(r => r.ok === null).length);
   }
+  const measuredTargets = targets.filter(t => t.method === "HTTPS/443" && t.ruProbe?.responded &&
+    (t.kind === "dns" || t.tier === "free" || t.publicProbe?.closed));
+  console.log("Relays and DNS with real HTTPS results and required close ACKs", measuredTargets.length, "of", targets.length);
   const view = await readBlockwatchHistory({method:"HTTPS/443"});
   for (const p of monitorPoints) {
     const group = rows.filter(r => r.method === "HTTPS/443" && r.asn === p.asn && r.city === p.city);
@@ -66,11 +75,15 @@ async function verify() {
       group.filter(r => r.ok === false).length, "tls", group.filter(r => r.stage === "tls").length,
       "missing", group.filter(r => r.ok === null).length);
   }
-  const point = view.summary.find(s => s.measured);
-  if (!point) throw Error();
-  const filtered = await readBlockwatchHistory({method:"HTTPS/443", asn:point.asn, city:point.city});
-  const filterOk = filtered.rows.length > 0 && filtered.rows.every(r => r.asn === point.asn && r.city === point.city && r.method === "HTTPS/443");
-  console.log("Admin filters", filterOk);
+  const measured = view.summary.filter(s => s.measured);
+  let verified = 0;
+  for (const point of measured) {
+    const filtered = await readBlockwatchHistory({ method: "HTTPS/443", asn: point.asn, city: point.city });
+    if (filtered.rows.length && filtered.rows.every(r => r.asn === point.asn && r.city === point.city && r.method === "HTTPS/443") &&
+        filtered.summary.length === 1 && filtered.summary[0]?.measured === point.measured) verified++;
+  }
+  const filterOk = verified > 0 && verified === measured.length;
+  console.log("Admin filters", verified, "of", measured.length);
   // Check a public measurement per tier independently of the stored city labels.
   for (const tier of ["free", "pro", "dedicated"]) {
     const sample = targets.find(t => t.tier === tier && t.kind !== "dns" && t.method === "HTTPS/443" && t.ruProbe?.ok);
@@ -85,7 +98,7 @@ async function verify() {
     console.log("Globalping sample", tier, matches);
     if (!matches) throw Error();
   }
-  if (!equal || !filterOk || !targets.length || paired.length !== targets.length || requested > budget ||
+  if (!equal || !filterOk || measuredTargets.length !== targets.length || !targets.length || paired.length !== targets.length || requested > budget ||
       Date.now() - +at > 40 * 60_000) throw Error();
 }
 
