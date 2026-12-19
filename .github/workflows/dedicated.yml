@@ -11,6 +11,7 @@ on:
           - status
           - upgrade-7
           - check
+          - blockwatch
       target_hash:
         description: "Для check — SHA-256 от user_id:IPv4 без перевода строки. Не указывайте сами данные клиента."
         type: string
@@ -30,24 +31,28 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
-        if: inputs.operation == 'check'
+        if: inputs.operation == 'check' || inputs.operation == 'blockwatch'
         with:
           persist-credentials: false
       - uses: actions/setup-python@v6
-        if: inputs.operation == 'check'
+        if: inputs.operation == 'check' || inputs.operation == 'blockwatch'
         with:
           python-version: "3.x"
       - uses: actions/setup-node@v5
-        if: inputs.operation == 'check'
+        if: inputs.operation == 'check' || inputs.operation == 'blockwatch'
         with:
           node-version: 22
       - name: Bundle the admin check with the same guards as the web panel
-        if: inputs.operation == 'check'
+        if: inputs.operation == 'check' || inputs.operation == 'blockwatch'
         working-directory: web
+        env:
+          OPERATION: ${{ inputs.operation }}
         run: |
           python3 -m pip install pyyaml
           python3 ../src/generate.py ../services.yaml -q
-          npx --yes esbuild@0.27.7 ../.github/dedicated-check.ts --tsconfig=tsconfig.json --bundle --platform=node --target=node22 --format=esm --packages=external --outfile=check.mjs
+          entry=dedicated-check.ts
+          if [[ "$OPERATION" == blockwatch ]]; then entry=blockwatch-check.ts; fi
+          npx --yes esbuild@0.27.7 "../.github/$entry" --tsconfig=tsconfig.json --bundle --platform=node --target=node22 --format=esm --packages=external --outfile=check.mjs
       - name: Run pinned Dedicated maintenance on the control plane
         env:
           CP_HOST: ${{ secrets.CP_HOST }}
@@ -57,7 +62,7 @@ jobs:
           TARGET_HASH: ${{ inputs.target_hash }}
         run: |
           case "$OPERATION" in
-            status|upgrade-7) ;;
+            status|upgrade-7|blockwatch) ;;
             check) [[ "$TARGET_HASH" =~ ^[0-9a-f]{64}$ ]] || exit 1 ;;
             *) exit 1 ;;
           esac
@@ -65,7 +70,9 @@ jobs:
           trap 'rm "$KEY"' EXIT
           printf '%s\n' "$CP_SSH_KEY" > "$KEY"
           remote=(ssh -i "$KEY" -o StrictHostKeyChecking=accept-new -o BatchMode=yes "$CP_SSH_USER@$CP_HOST")
-          if [[ "$OPERATION" == check ]]; then
+          if [[ "$OPERATION" == blockwatch ]]; then
+            "${remote[@]}" "cd /opt/pereval && docker compose exec -T jobs node --input-type=module - 2>/dev/null" < web/check.mjs
+          elif [[ "$OPERATION" == check ]]; then
             "${remote[@]}" "cd /opt/pereval && docker compose exec -T jobs node --input-type=module - $TARGET_HASH" < web/check.mjs
           else
             "${remote[@]}" "cd /opt/pereval && docker compose exec -T jobs node dist/admin.mjs dedicated $OPERATION"
