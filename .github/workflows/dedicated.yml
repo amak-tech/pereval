@@ -13,6 +13,7 @@ on:
           - check
           - blockwatch
           - blockwatch-access
+          - blockwatch-history
       target_hash:
         description: "Для check — SHA-256 от user_id:IPv4 без перевода строки. Не указывайте сами данные клиента."
         type: string
@@ -32,19 +33,19 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
-        if: contains(fromJSON('["check","blockwatch","blockwatch-access"]'), inputs.operation)
+        if: contains(fromJSON('["check","blockwatch","blockwatch-access","blockwatch-history"]'), inputs.operation)
         with:
           persist-credentials: false
       - uses: actions/setup-python@v6
-        if: contains(fromJSON('["check","blockwatch","blockwatch-access"]'), inputs.operation)
+        if: contains(fromJSON('["check","blockwatch","blockwatch-access","blockwatch-history"]'), inputs.operation)
         with:
           python-version: "3.x"
       - uses: actions/setup-node@v5
-        if: contains(fromJSON('["check","blockwatch","blockwatch-access"]'), inputs.operation)
+        if: contains(fromJSON('["check","blockwatch","blockwatch-access","blockwatch-history"]'), inputs.operation)
         with:
           node-version: 22
       - name: Bundle the admin check with the same guards as the web panel
-        if: contains(fromJSON('["check","blockwatch","blockwatch-access"]'), inputs.operation)
+        if: contains(fromJSON('["check","blockwatch","blockwatch-access","blockwatch-history"]'), inputs.operation)
         working-directory: web
         env:
           OPERATION: ${{ inputs.operation }}
@@ -53,6 +54,7 @@ jobs:
           python3 ../src/generate.py ../services.yaml -q
           entry=dedicated-check.ts
           if [[ "$OPERATION" == blockwatch* ]]; then entry=blockwatch-check.ts; fi
+          if [[ "$OPERATION" == blockwatch-history ]]; then entry=blockwatch-history.ts; fi
           npx --yes esbuild@0.27.7 "../.github/$entry" --tsconfig=tsconfig.json --bundle --platform=node --target=node22 --format=esm --packages=external --outfile=check.mjs
       - name: Run pinned Dedicated maintenance on the control plane
         env:
@@ -63,7 +65,7 @@ jobs:
           TARGET_HASH: ${{ inputs.target_hash }}
         run: |
           case "$OPERATION" in
-            status|upgrade-7|blockwatch|blockwatch-access) ;;
+            status|upgrade-7|blockwatch|blockwatch-access|blockwatch-history) ;;
             check) [[ "$TARGET_HASH" =~ ^[0-9a-f]{64}$ ]] || exit 1 ;;
             *) exit 1 ;;
           esac
