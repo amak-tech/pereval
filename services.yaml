@@ -427,6 +427,9 @@ categories:
         domains:
           - x.ai
           - grok.com
+          # Grok Build в терминале: запросы к моделям и синхронизация удалённых сессий.
+          - cli-chat-proxy.grok.com
+          - code.grok.com
       - name: Microsoft Copilot
         note: "Microsoft ограничивает доступ к Copilot и Microsoft Designer с IP-адресов РФ и РБ («Sorry, Microsoft Copilot is not available in your region»)."
         domains:
@@ -447,7 +450,6 @@ categories:
           - gateway.bingviz.microsoftapp.net
           - api.microsoftapp.net
           - copilotprodattachments.blob.core.windows.net
-          - production-copilot-host-westus.webpubsub.azure.com
           - odc.officeapps.live.com
           - api.msn.com
           - assets.msn.com
@@ -481,6 +483,15 @@ categories:
           - copilot-custom-models.githubusercontent.com
           - copilot.github.com
           - copilot-reports.github.com
+          # WebSocket облачных сессий на GitHub.com. Общий webpubsub.azure.com не проксируем.
+          # https://docs.github.com/en/copilot/reference/copilot-allowlist-reference
+          - production-copilot-host.webpubsub.azure.com
+          - production-copilot-host-centralus.webpubsub.azure.com
+          - production-copilot-host-centralus-02.webpubsub.azure.com
+          - production-copilot-host-eastasia.webpubsub.azure.com
+          - production-copilot-host-austriaeast.webpubsub.azure.com
+          - production-copilot-host-westus.webpubsub.azure.com
+          - production-copilot-host-westus3.webpubsub.azure.com
           - collector.github.com
           - api.mcp.github.com
           - default.exp-tas.com
@@ -493,12 +504,49 @@ categories:
       - name: Cursor
         note: "Часть языковых моделей и облачных прокси редактора Cursor недоступна напрямую с российских и белорусских IP-адресов."
         domains:
+          # https://docs.grok.com/build/agents-window/enterprise/network-configuration
+          # Для hosts явно перечисляем API, Tab, поиск по коду и региональные адреса агентов.
           - cursor.sh
+          - api2.cursor.sh
+          - api2direct.cursor.sh
+          - api3.cursor.sh
+          - api4.cursor.sh
+          - api5.cursor.sh
+          - repo42.cursor.sh
+          - us-asia.gcpp.cursor.sh
+          - us-eu.gcpp.cursor.sh
+          - us-only.gcpp.cursor.sh
+          - agent.api5.cursor.sh
+          - agentn.api5.cursor.sh
+          - agent.us.api5.cursor.sh
+          - agentn.us.api5.cursor.sh
+          - agent.global.api5.cursor.sh
+          - agentn.global.api5.cursor.sh
+          # Вход и SSO. accounts.x.ai и auth.grok.com уже покрывает xAI / Grok.
+          # https://docs.grok.com/x-subscription/sign-in-domains
+          - adminportal42.cursor.sh
+          - authenticate.cursor.sh
+          - authenticator.cursor.sh
+          - authentication.cursor.sh
+          - prod.authentication.cursor.sh
+          - accounts.spacexsi.com
+          - auth.grokusercontent.com
+          - auth.grokipedia.com
+          # Обновления редактора и CLI, расширения и сервер Remote SSH
           - cursor.com
+          - downloads.cursor.com
           - cursorapi.com
+          - marketplace.cursorapi.com
           - cursor-cdn.com
-          - cursorvm.com
+          - marketplace.cursor-cdn.com
+          - anysphere-binaries.s3.us-east-1.amazonaws.com
+          - cursor.blob.core.windows.net
           - download.todesktop.com
+          # https://docs.grok.com/build/agents-window/cloud-agent/self-hosted
+          - cursorvm.com
+          - agent-stores.s3.us-east-1.amazonaws.com
+          - agent-stores.s3.amazonaws.com
+          - cloud-agent-artifacts.s3.us-east-1.amazonaws.com
       - name: Windsurf / Codeium
         slug: windsurf
         note: "Облачные ИИ-модели в IDE Windsurf и расширении Codeium ограничивают соединения из неподдерживаемых регионов."
