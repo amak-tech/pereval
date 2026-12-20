@@ -637,27 +637,57 @@ categories:
       - name: JetBrains
         note: "Загрузка IDE, обновления в JetBrains Toolbox, облачный JetBrains AI / Junie и часть разделов jetbrains.com ограничивают доступ с российских IP (HTTP 451 / 403)."
         domains:
+          # IDE, JetBrains Account и Toolbox. Поддомены указаны явно для hosts.
+          # https://support.jetbrains.com/hc/en-us/articles/40250675463570
           - jetbrains.com
+          - account.jetbrains.com
+          - oauth.account.jetbrains.com
+          - frameworks.jetbrains.com
+          - resources.jetbrains.com
+          - cloudconfig.jetbrains.com
+          - data.services.jetbrains.com
+          - download.jetbrains.com
+          - download-cdn.jetbrains.com
+          - download-cf.jetbrains.com
+          - toolbox.app
+          # Marketplace, ReSharper и удалённая разработка
+          - plugins.jetbrains.com
+          - downloads.marketplace.jetbrains.com
+          - resharper-plugins.jetbrains.com
+          - cache-redirector.jetbrains.com
+          - code-with-me.jetbrains.com
+          - packages.jetbrains.team
+          - git.jetbrains.team
+          # JetBrains AI, Junie и Air
+          # https://www.jetbrains.com/help/air/environment-network-access.html
+          - jetbrains.ai
+          - api.jetbrains.ai
+          - cloudfront.api.jetbrains.ai
+          - api.ai.jetbrains.com.cn
+          - intellij.net
+          - api.app.prod.grazie.aws.intellij.net
+          - jetbrains.cloud
+          - api.jetbrains.cloud
+          - air.jetbrains.cloud
+          - console.jetbrains.cloud
+          - jetbrainscloud.com
+          - junie.jetbrains.com
+          - cdn.agentclientprotocol.com
+          - registry.jetbrains.team
+          - db2uklzeiyqq6.cloudfront.net
+          - ah-api-jetbrains-euw1.merge.dev
+          - ingrazzio-cloud-prod.labs.jb.gg
+          - grazie.ai
+          - auth.grazie.ai
           - myjetbrains.com
           - jetbrains.space
           - jetbrains.team
-          - jetbrains.cloud
-          - api.jetbrains.ai
+          - youtrack.jetbrains.com
           - youtrack.cloud
-          - toolbox.app
           - qodana.cloud
           - dvxdiz880bm14.cloudfront.net
           - d1do0znm134sif.cloudfront.net
-          - api.app.prod.grazie.aws.intellij.net
-          - api.ai.jetbrains.com.cn
           - jb.gg
-          - ingrazzio-cloud-prod.labs.jb.gg
-          - junie.jetbrains.com
-          - plugins.jetbrains.com
-          - download.jetbrains.com
-          - cloudfront.api.jetbrains.ai
-          - grazie.ai
-          - auth.grazie.ai
       - name: HashiCorp
         note: "Реестр провайдеров Terraform (registry.terraform.io) и загрузки HashiCorp возвращают ошибку 403/451 для IP-адресов из РФ и РБ."
         domains:
