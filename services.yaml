@@ -151,17 +151,33 @@ categories:
         slug: claude
         note: "Anthropic закрывает регистрацию, вход и API Claude с IP-адресов РФ и РБ (App unavailable in certain regions / HTTP 403)."
         domains:
+          # https://code.claude.com/docs/en/desktop#network-access-requirements
+          # Для динамических адресов предпросмотра и MCP нужен DNS, в hosts нет масок.
           - claude.ai
+          - claude.app
           - claude.com
           - claudeusercontent.com
+          - claudemcpcontent.com
           - anthropic.com
+          # Явные имена для hosts (Desktop, Claude Code и расширение Chrome).
+          - a.claude.ai
+          - assets.claude.ai
+          - downloads.claude.ai
+          - code.claude.com
+          - platform.claude.com
+          - sso.claude.com
+          - bridge.claudeusercontent.com
+          - api.anthropic.com
+          - a-api.anthropic.com
+          - a-cdn.anthropic.com
+          - s-cdn.anthropic.com
+          - mcp-proxy.anthropic.com
+          - www.anthropic.com
+          - assets-proxy.anthropic.com
           - anthropic.qualtrics.com
           - intercom.io
           - downloads.intercomcdn.com
           - vector.co
-          - sso.claude.com
-          - www.anthropic.com
-          - assets-proxy.anthropic.com
       - name: OpenAI / ChatGPT
         slug: chatgpt
         note: "OpenAI возвращает «ChatGPT is not available in your country» (HTTP 403) для запросов с российских и белорусских IP-адресов в браузере, приложениях и API."
