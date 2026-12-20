@@ -277,6 +277,7 @@ categories:
           - proactivebackend-pa.clients6.google.com
           - robinfrontend-pa.googleapis.com
           - robinfrontend-pa.clients6.google.com
+          - webchannel-robinfrontend-pa.googleapis.com
           - speechs3proto2-pa.googleapis.com
           - speechs3proto2-pa.clients6.google.com
           - taskassist-pa.googleapis.com
@@ -297,6 +298,8 @@ categories:
           - geminiweb-pa.clients.google.com
           - geminiweb-pa.clients6.google.com
           - geminiweb-pa.googleapis.com
+          # https://knowledge.workspace.google.com/admin/generative-ai/gemini-app/gemini-app-firewall-settings
+          - jnn-pa.googleapis.com
           - opal.withgoogle.com
           - notebook-pa.googleapis.com
           - playground.google
@@ -342,14 +345,23 @@ categories:
           - autopush-cloudcode-pa.sandbox.googleapis.com
           - staging-cloudaicompanion.sandbox.googleapis.com
           - aicode.googleapis.com
+          # Выбор проекта и корпоративные API: https://antigravity.google/docs/business/networking/
+          # Общий вход Google (accounts.google.com, oauth2.googleapis.com) остаётся прямым.
+          - cloudresourcemanager.googleapis.com
           - businessaicode.googleapis.com
+          - businessaicode.mtls.googleapis.com
           - businessaicode.us.rep.googleapis.com
           - businessaicode.eu.rep.googleapis.com
+          - us-central1-aiplatform.googleapis.com
+          - aiplatform.mtls.googleapis.com
           - aiplatform.us.rep.googleapis.com
           - aiplatform.eu.rep.googleapis.com
           - discoveryengine.googleapis.com
           - us-discoveryengine.googleapis.com
           - eu-discoveryengine.googleapis.com
+          - discoveryengine.mtls.googleapis.com
+          - us-discoveryengine.mtls.googleapis.com
+          - eu-discoveryengine.mtls.googleapis.com
           - jetski-webchannel.googleapis.com
           - appcatalyst.pa.googleapis.com
           - developerprofiles-pa.googleapis.com
