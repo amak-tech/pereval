@@ -427,6 +427,23 @@ categories:
         domains:
           - x.ai
           - grok.com
+          - grok.x.com
+          # Веб-клиент, вложения, артефакты и виджеты MCP
+          - grokusercontent.com
+          - assets.grokusercontent.com
+          - artifacts.grokusercontent.com
+          - mcp-sandbox.grokusercontent.com
+          - groktpcontent.com
+          - app-builder-deployer.grok.com
+          - media.x.ai
+          - data.x.ai
+          # Явные имена для hosts: https://docs.grok.com/developers/advanced-api-usage/regions
+          - us.api.grok.com
+          - us.api.x.ai
+          - management-api.x.ai
+          - console.x.ai
+          - docs.x.ai
+          - docs.grok.com
           # Grok Build в терминале: запросы к моделям и синхронизация удалённых сессий.
           - cli-chat-proxy.grok.com
           - code.grok.com
@@ -436,6 +453,11 @@ categories:
           - copilot.microsoft.com
           - copilot.cloud.microsoft
           - m365.cloud.microsoft
+          # Мобильный клиент, Copilot в Edge и WebSocket для помощи при письме
+          # https://learn.microsoft.com/en-us/deployedge/microsoft-edge-security-endpoints
+          - ccm.mobile.m365.svc.cloud.microsoft
+          - cr.m365copilotapp.svc.cloud.microsoft
+          - substrate.svc.cloud.microsoft
           - copilot.com
           - copilot-stg.com
           - designer.microsoft.com
@@ -549,10 +571,30 @@ categories:
           - cloud-agent-artifacts.s3.us-east-1.amazonaws.com
       - name: Windsurf / Codeium
         slug: windsurf
-        note: "Облачные ИИ-модели в IDE Windsurf и расширении Codeium ограничивают соединения из неподдерживаемых регионов."
+        note: "Облачные ИИ-модели в редакторе Windsurf (теперь Devin Desktop) и расширении Codeium ограничивают соединения из неподдерживаемых регионов."
         domains:
           - windsurf.com
+          - server.self-serve.windsurf.com
+          - docs.windsurf.com
           - codeium.com
+          - server.codeium.com
+          - web-backend.codeium.com
+          - unleash.codeium.com
+          # Обновления редактора, CLI и сервер удалённых расширений
+          # https://docs.devin.ai/desktop/devin-desktop-faq
+          - windsurf-stable.codeium.com
+          - windsurf-next.codeium.com
+          - codeiumdata.com
+          - windsurf-stable.codeiumdata.com
+          - windsurf-nightly.codeiumdata.com
+          # Devin Desktop: вход, API, WebSocket и загрузка клиента
+          - devin.ai
+          - static.devin.ai
+          - docs.devin.ai
+          - cli.devin.ai
+          - devinenterprise.com
+          - static.devinenterprise.com
+          - docs.devinenterprise.com
       - name: OpenRouter
         domains:
           - openrouter.ai
