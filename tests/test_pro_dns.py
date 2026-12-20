@@ -842,7 +842,7 @@ class FreeTierAndQuotaTests(unittest.TestCase):
     def test_free_primary_quota_shared_across_pools_on_failover(self):
         pm = dict(POLICY_MAP, tier="free", primary=W1, primary_max_clients=2, max_clients=10,
                   pools={"default": {"max_clients": 4}, "ai": {"max_clients": 1}},
-                  workers=[{"ip": W2, "pools": ["default", "ai"]}])
+                  workers=[{"ip": W2, "pools": ["ai"]}])
         srv = make_server(self.tmp, ["--tier", "free"], policy_map=pm)
         self.assertEqual(srv.pick_worker("a", "ai", now=100), W2)
         self.assertIsNone(srv.pick_worker("b", "ai", now=100))
