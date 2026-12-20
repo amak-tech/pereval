@@ -207,6 +207,7 @@ class NodesConfig(Cluster):
     def __init__(self):
         super().__init__()
         self.primary = None
+        self.primary_max_clients = None
         self.include_primary_in_dns = False
         self.probe_sni = "claude.ai"
 
@@ -610,6 +611,7 @@ def parse(path):
             raise ParseError("%s должен быть словарём" % where)
         if nodes_raw.get("primary") is not None:
             doc.nodes.primary = str(nodes_raw["primary"]).strip()
+        doc.nodes.primary_max_clients = _opt_int(nodes_raw, "primary_max_clients", where)
         doc.nodes.include_primary_in_dns = _opt_bool(nodes_raw, "include_primary_in_dns", where)
         probe_sni = _opt_str(nodes_raw, "probe_sni", where)
         if probe_sni:
@@ -910,6 +912,9 @@ def validate(doc, primary_ip=None):
         except ipaddress.AddressValueError:
             errors.append("некорректный IPv4-адрес nodes.primary: «%s»" % doc.nodes.primary)
 
+    if doc.nodes.primary_max_clients is not None and doc.nodes.primary_max_clients < 1:
+        errors.append("nodes.primary_max_clients должен быть >= 1")
+
     if doc.nodes.probe_sni and not DOMAIN_RE.match(doc.nodes.probe_sni):
         errors.append("некорректный домен nodes.probe_sni: «%s»" % doc.nodes.probe_sni)
 
@@ -1054,6 +1059,7 @@ def cluster_nodes_json(doc, primary_ip):
         ("include_primary_in_dns", bool(doc.nodes.include_primary_in_dns)),
         ("probe_sni", doc.nodes.probe_sni or "claude.ai"),
         ("max_clients", doc.nodes.max_clients),
+        ("primary_max_clients", doc.nodes.primary_max_clients),
         ("pools", OrderedDict((n, p.as_dict()) for n, p in doc.nodes.pools.items())),
         ("workers", [w.as_dict(idx) for idx, w in enumerate(doc.active_workers(primary_ip), 1)]),
     ])
@@ -1107,6 +1113,7 @@ def free_policy_map_json(doc, primary_ip):
         ("include_primary_in_dns", bool(doc.nodes.include_primary_in_dns)),
         ("probe_sni", doc.nodes.probe_sni or "claude.ai"),
         ("max_clients", doc.nodes.max_clients),
+        ("primary_max_clients", doc.nodes.primary_max_clients),
         ("pools", OrderedDict((n, p.as_dict()) for n, p in doc.nodes.pools.items())),
         ("workers", [w.as_dict(idx, with_ssh=False) for idx, w in enumerate(doc.active_workers(primary_ip), 1)]),
         ("categories", [
@@ -1233,6 +1240,7 @@ def services_json(doc, primary_ip):
             ("doh_url", "https://%s/dns-query" % free_domain),
             ("dot_host", free_domain),
             ("max_clients", doc.nodes.max_clients),
+            ("primary_max_clients", doc.nodes.primary_max_clients),
             ("pools", pools_dict(doc.nodes)),
             ("workers", [w.as_dict(idx, with_ssh=False) for idx, w in enumerate(doc.active_workers(primary_ip), 1)]),
         ])),

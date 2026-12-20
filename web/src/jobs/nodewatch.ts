@@ -212,7 +212,13 @@ export function collectMonitoredTargets(defaultMaxClients: number, disabledIps: 
   }
   if (catalog.free.dns_ip) {
     addWorker(
-      { ip: catalog.free.dns_ip, name: "free-primary", weight: 1, pools: ["default"] },
+      {
+        ip: catalog.free.dns_ip,
+        name: "free-primary",
+        weight: 1,
+        pools: ["default"],
+        max_clients: catalog.free.primary_max_clients,
+      },
       "free",
       catalog.free.pools,
       catalog.free.max_clients,

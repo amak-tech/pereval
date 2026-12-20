@@ -120,6 +120,16 @@ def token_from_sni(server_name, pro_domain: str):
 # =============================================================================
 
 
+def _client_limit(value):
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        limit = int(value)
+    except (TypeError, ValueError):
+        return None
+    return limit if limit >= 1 else None
+
+
 class PolicyMap:
     """Каталог: домены -> {service, category_id, tier, pool}, категории, пулы, воркеры, passthrough."""
 
@@ -138,14 +148,8 @@ class PolicyMap:
         self.primary = str(data.get("primary") or self.dns_ip or "").strip()
         self.include_primary_in_dns = bool(data.get("include_primary_in_dns", False))
         self.probe_sni = str(data.get("probe_sni") or self.domain or "").strip()
-        mc = data.get("max_clients")
-        self.max_clients = None
-        if mc is not None and not isinstance(mc, bool):
-            try:
-                if int(mc) >= 1:
-                    self.max_clients = int(mc)
-            except (TypeError, ValueError):
-                self.max_clients = None
+        self.max_clients = _client_limit(data.get("max_clients"))
+        self.primary_max_clients = _client_limit(data.get("primary_max_clients"))
         self.pools = poolrouting.normalize_pools(data.get("pools") or {})
         self.proxy_checks = {host: pool for pool, host in (data.get("proxy_checks") or {}).items()
                              if pool in self.pools}
@@ -803,17 +807,14 @@ class ProDnsServer:
             )
         if self.policy_map.primary:
             pip = self.policy_map.primary
-            for pname in self.policy_map.pools:
-                self.node_limits.setdefault((pname, pip), poolrouting.resolve_node_max_clients(
+            primary_limit = self.policy_map.primary_max_clients if self.tier == "free" else None
+            for pname in (*self.policy_map.pools, ""):
+                key = (pname, pip) if pname else pip
+                self.node_limits.setdefault(key, primary_limit or poolrouting.resolve_node_max_clients(
                     pip, pname, self.policy_map.pools, workers,
                     cluster_max_clients=self.policy_map.max_clients,
                     default_max_clients=self.default_max_clients,
                 ))
-            self.node_limits.setdefault(pip, poolrouting.resolve_node_max_clients(
-                pip, "", self.policy_map.pools, workers,
-                cluster_max_clients=self.policy_map.max_clients,
-                default_max_clients=self.default_max_clients,
-            ))
 
         self.health.forget_missing(set(self.all_worker_ips))
         healthy = [w for w in workers if self.health.is_healthy(str(w.get("ip")))]

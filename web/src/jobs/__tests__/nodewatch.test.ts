@@ -108,6 +108,11 @@ describe("collectMonitoredTargets", () => {
     const defaultMax = 150;
     const targets = collectMonitoredTargets(defaultMax);
     expect(targets.length).toBeGreaterThan(0);
+    const primary = targets.find((t) => t.tier === "free" && t.ip === catalog.free.dns_ip);
+    expect(primary?.maxClients).toBe(
+      catalog.free.primary_max_clients ??
+        resolveNodeMaxClients({ pools: ["default"] }, catalog.free.pools, catalog.free.max_clients, defaultMax),
+    );
     const freeAi = targets.find((t) => t.tier === "free" && t.pools.includes("ai"));
     const catalogWorker = catalog.free.workers.find((w) => w.pools.includes("ai"));
     expect(freeAi).toBeDefined();

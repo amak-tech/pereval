@@ -16,7 +16,7 @@ export type ClusterHealthSummary = {
   workers?: ClusterWorkerStatus[];
 } | null;
 
-export type FreeCapacityConfig = Pick<Catalog["free"], "max_clients" | "pools" | "workers">;
+export type FreeCapacityConfig = Pick<Catalog["free"], "max_clients" | "primary_max_clients" | "pools" | "workers">;
 
 export type FreeClusterLoad = {
   online: number;
@@ -70,7 +70,7 @@ export function computeFreeClusterCapacity(
   freeConfig: FreeCapacityConfig = catalog.free,
   clusterHealth: ClusterHealthSummary = null,
 ): number {
-  const primaryMax = posInt(freeConfig.max_clients) ?? FALLBACK_NODE_MAX_CLIENTS;
+  const primaryMax = posInt(freeConfig.primary_max_clients) ?? posInt(freeConfig.max_clients) ?? FALLBACK_NODE_MAX_CLIENTS;
   const configuredWorkers = (freeConfig.workers ?? []).filter(
     (w) => w.ip && !w.ip.startsWith("203.0.113."),
   );
@@ -97,7 +97,7 @@ export function computeFreeClusterCapacity(
   }
 
   return activeWorkers.reduce(
-    (sum, w) => sum + resolveFreeWorkerMaxClients(w, freeConfig.pools, freeConfig.max_clients, primaryMax),
+    (sum, w) => sum + resolveFreeWorkerMaxClients(w, freeConfig.pools, freeConfig.max_clients),
     0,
   );
 }

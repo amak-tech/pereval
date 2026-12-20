@@ -206,6 +206,19 @@ class GenerateMaxClientsTests(unittest.TestCase):
         generate._validate_cluster(cluster, "nodes", set(), errors, warnings)
         self.assertEqual(len([e for e in errors if "max_clients" in e]), 3, errors)
 
+    def test_free_primary_max_clients(self):
+        doc = generate.parse(str(ROOT / "services.yaml"))
+        ip = doc.nodes.primary
+        doc.nodes.primary_max_clients = 17
+        for output in (generate.cluster_nodes_json, generate.free_policy_map_json):
+            self.assertEqual(json.loads(output(doc, ip))["primary_max_clients"], 17)
+        catalog = json.loads(generate.services_json(doc, ip))
+        self.assertEqual(catalog["free"]["primary_max_clients"], 17)
+        self.assertNotIn("primary_max_clients", catalog["pro"])
+        doc.nodes.primary_max_clients = 0
+        errors, _ = generate.validate(doc)
+        self.assertTrue(any("nodes.primary_max_clients" in err for err in errors), errors)
+
     def test_services_yaml_exports_max_clients_and_free_policy_map(self):
         doc = generate.parse(str(ROOT / "services.yaml"))
         self.assertIsNotNone(doc.nodes.max_clients)

@@ -82,6 +82,12 @@ describe("free cluster load & smart Pro upsell", () => {
     ],
   };
 
+  it("применяет отдельный лимит Primary при отказе воркеров", () => {
+    const config = { ...sampleFree, primary_max_clients: 500 };
+    expect(computeFreeClusterCapacity(config)).toBe(700);
+    expect(computeFreeClusterCapacity(config, { fail_open_active: true })).toBe(500);
+  });
+
   it("считает ёмкость здоровых узлов и переходит на лимит primary при падении воркеров или fail-open", () => {
     expect(resolveFreeWorkerMaxClients(sampleFree.workers[0]!, sampleFree.pools, sampleFree.max_clients)).toBe(300);
     expect(resolveFreeWorkerMaxClients(sampleFree.workers[1]!, sampleFree.pools, sampleFree.max_clients)).toBe(200);

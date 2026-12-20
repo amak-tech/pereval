@@ -37,6 +37,7 @@ export type Catalog = {
     dns_ip: string;
     doh_url: string;
     dot_host: string;
+    primary_max_clients?: number | null;
     max_clients?: number | null;
     pools: Record<string, PoolInfo>;
     workers: WorkerInfo[];

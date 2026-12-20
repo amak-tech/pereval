@@ -839,6 +839,30 @@ class FreeTierAndQuotaTests(unittest.TestCase):
         _quiet()
         self.tmp = tu.tmpdir()
 
+    def test_free_primary_quota_shared_across_pools_on_failover(self):
+        pm = dict(POLICY_MAP, tier="free", primary=W1, primary_max_clients=2, max_clients=10,
+                  pools={"default": {"max_clients": 4}, "ai": {"max_clients": 1}},
+                  workers=[{"ip": W2, "pools": ["default", "ai"]}])
+        srv = make_server(self.tmp, ["--tier", "free"], policy_map=pm)
+        self.assertEqual(srv.pick_worker("a", "ai", now=100), W2)
+        self.assertIsNone(srv.pick_worker("b", "ai", now=100))
+
+        srv.health.update(W2, "worker", False, 0, "down", 101, fail_threshold=1)
+        srv.recompute_routing()
+        self.assertTrue(srv.fail_open)
+        self.assertEqual(srv.pick_worker("a", "ai", now=101), W1)
+        self.assertEqual(srv.pick_worker("b", "ai", now=101), W1)
+        self.assertIsNone(srv.pick_worker("c", "default", now=101))
+        self.assertEqual(srv.pick_worker("a", "default", now=102), W1)
+
+    def test_free_primary_without_override_uses_pool_then_cluster(self):
+        pm = dict(POLICY_MAP, tier="free", primary=W1, include_primary_in_dns=True,
+                  pools={"default": {}, "ai": {"max_clients": 1}}, max_clients=2,
+                  workers=[{"ip": W2, "pools": ["default"]}])
+        srv = make_server(self.tmp, ["--tier", "free"], policy_map=pm)
+        self.assertEqual(srv.node_limits[("ai", W1)], 1)
+        self.assertEqual(srv.node_limits[("default", W1)], 2)
+
     def test_pro_sticky_users_and_quota_shedding(self):
         pm = dict(
             POLICY_MAP,
