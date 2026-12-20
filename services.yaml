@@ -182,10 +182,34 @@ categories:
         slug: chatgpt
         note: "OpenAI возвращает «ChatGPT is not available in your country» (HTTP 403) для запросов с российских и белорусских IP-адресов в браузере, приложениях и API."
         domains:
+          # https://help.openai.com/en/articles/9247338-network-recommendations-for-chatgpt-errors-on-web-and-apps
+          # Для hosts явно перечисляем адреса входа, API и постоянных соединений.
           - openai.com
+          - api.openai.com
+          - auth.openai.com
+          - auth0.openai.com
+          - setup.auth.openai.com
+          - sentinel.openai.com
+          - statsigcdn.openai.com
+          - chat.openai.com
+          - android.chat.openai.com
+          - ios.chat.openai.com
+          - tcr9i.chat.openai.com
+          - platform.openai.com
+          - cdn.platform.openai.com
           - images.openai.com
           - chatgpt.com
+          - ws.chatgpt.com
+          - realtime.chatgpt.com
+          - transceiver.api.openai.com
+          # Codex использует chatgpt.com для стриминга и persistent.oaistatic.com для проверки обновлений.
+          - codex-cloud-backend.chatgpt.com
+          - codex-portals.api.openai.com
+          - releases.openai.com
           - oaistatic.com
+          - auth-cdn.oaistatic.com
+          - cdn.oaistatic.com
+          - file-frame.oaistatic.com
           - persistent.oaistatic.com
           - oaiusercontent.com
           - files.oaiusercontent.com
@@ -205,6 +229,7 @@ categories:
           - openaicom-api-bdcpf8c6d2e9atf6.z01.azurefd.net
           - openaicomproductionae4b.blob.core.windows.net
           - openaiassets.blob.core.windows.net
+          - oaisidekickupdates.blob.core.windows.net
           - oaidalleapiprodscus.blob.core.windows.net
           - statsig.com
           - statsigapi.net
@@ -218,7 +243,11 @@ categories:
           - auth0.com
           - arkoselabs.com
           - workos.com
+          - forwarder.workos.com
+          - frontend-apps-multi-region.workos.com
+          - setup.workos.com
           - workoscdn.com
+          - images.workoscdn.com
           - workos-dns.com
           - workos.imgix.net
           - browser-intake-datadoghq.com
