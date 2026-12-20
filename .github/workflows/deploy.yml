@@ -2,7 +2,7 @@ name: Deploy (DNS/proxy nodes)
 
 # Раскатывает конфиги и демоны на Python/nginx-ноды:
 #   * Free-кластер (primary 153.80.200.170 + воркеры из cluster-nodes.json) — всегда;
-#   * Pro-ноды (pro.dns_ip + pro.workers из services.yaml) — при deploy_pro=true
+#   * Pro-ноды (pro.dns_ip + pro.workers из config/pro-cluster.yaml) — при deploy_pro=true
 #     Новые ноды регистрируются через SSH на CP. NODE_DEPLOY_SECRET остаётся на runner.
 #   Единый TLS-сертификат раздаёт control plane: Free primary забирает его по FREE_PRIMARY_SECRET.
 # Сайт/кабинет/API (pereval.top) деплоит отдельный workflow web.yml.
@@ -86,7 +86,7 @@ jobs:
           SUTTON_SSH_KEY: ${{ secrets.SUTTON_SSH_KEY }}
           SUTTON_SSH_USER: ${{ secrets.SUTTON_SSH_USER }}
           CP_ORIGIN: ${{ secrets.CP_ORIGIN }}
-          # Optional per-worker secrets (referenced via ssh_user_env / ssh_key_env in services.yaml):
+          # Optional per-worker secrets (referenced via ssh_user_env / ssh_key_env in config/*-cluster.yaml):
 #          WORKER1_SSH_USER: ${{ secrets.WORKER1_SSH_USER }}
 #          WORKER1_SSH_KEY: ${{ secrets.WORKER1_SSH_KEY }}
         run: |

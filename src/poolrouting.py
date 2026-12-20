@@ -235,7 +235,7 @@ class ClientQuotaTracker:
 def normalize_pools(pools):
     """Приводит описание пулов к {name: {"fallback": str|None, "strict_allowlist": bool, "note": str, ...}}.
 
-    Принимает словарь из services.yaml / cluster-nodes.json / pro-policy-map.json.
+    Принимает словарь из config/*-cluster.yaml / cluster-nodes.json / pro-policy-map.json.
     Пул «default» добавляется всегда.
     """
     out = OrderedDict()

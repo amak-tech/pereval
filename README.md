@@ -88,8 +88,12 @@ sudo python3 src/update_hosts.py --ip 153.80.200.170 --services /path/to/service
 
 ## Архитектура и масштабирование
 
-- **Free-кластер:** основной узел `153.80.200.170` (DNS, DoH, DoT, сайт-редирект) + прокси-воркеры. `dnsmasq` отдаёт в ответах IP здоровых воркеров, демон `healthcheck.py` каждые 5 секунд проверяет их и переключает DNS/nginx при отказах (fail-open на основной узел).
-- **Пулы воркеров:** в `services.yaml` воркеры объединяются в пулы (`default`, `ai`, `media`), а категориям и сервисам назначается пул. Все домены одного сервиса резолвятся в одну ноду пула (rendezvous-хэш), «тяжёлые» сервисы можно вынести на отдельные машины.
+Каталог Free и Pro находится в [services.yaml](services.yaml). Домен, локации и лимиты тарифов Dedicated задаются в [config/dedicated.yaml](config/dedicated.yaml). Генератор читает указанные в `include` файлы относительно каталога `services.yaml`. Для проверки всей конфигурации выполните `python3 src/generate.py services.yaml --check`.
+
+Параметры локального кеша задаёт [шаблон dnsmasq](templates/dnsmasq/cache-dnsmasq.conf).
+
+- **Free-кластер:** основной узел `153.80.200.170` (DNS, DoH, DoT, сайт-редирект) + прокси-воркеры. Демон `pro_dns.py --tier free` проверяет здоровье воркеров, отдаёт их IP в DNS и переключает DNS/nginx при отказах (fail-open на основной узел).
+- **Пулы воркеров:** в [config/free-cluster.yaml](config/free-cluster.yaml) и [config/pro-cluster.yaml](config/pro-cluster.yaml) воркеры объединяются в пулы. Пул для категории или сервиса задаётся в `services.yaml`. Все домены одного сервиса резолвятся в одну ноду пула (rendezvous-хэш), «тяжёлые» сервисы можно вынести на отдельные машины.
 - **Pro:** DNS-нода `pro.pereval.top` (`src/pro_dns.py`: персональные токены, DoH/DoT, политика из control plane) и прокси-воркеры с nftables-ACL, открытым только для IP подписчиков (`src/pro_node_agent.py`).
 - **Control plane:** сайт, кабинет, биллинг и API — Next.js + PostgreSQL в `web/` (Docker Compose на `pereval.top`).
 - **Деплой:** `deploy.sh` раскатывает конфиги и демоны на DNS/прокси-ноды (`--all` для Free, `--pro` для Pro), автоматически доустанавливая пакеты и откатывая изменения при ошибке. Подробности для разработчиков — в [AGENTS.md](./AGENTS.md).

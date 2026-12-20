@@ -1,17 +1,9 @@
-# Единый источник данных: домены, пулы воркеров, категории, сервисы и их домены.
-#
-# Из этого файла generate.py собирает policy-карты для DNS (pro_dns.py --tier free|pro),
-# конфиги nginx / локального кэш-dnsmasq для всех нод и каталог сервисов для
-# веб-приложения (web/src/generated/services.json):
+# Каталог Free и Pro. Пути include задаются относительно этого файла.
 #
 #     python3 src/generate.py services.yaml 153.80.200.170
 #
 # Структура:
 #   meta             название и адрес сайта (лендинг, кабинет, API)
-#   free             домены DNS бесплатной версии (основной + устаревшие, которые
-#                    продолжают работать для старых профилей)
-#   nodes            кластер Free: основной узел (primary), пулы и воркеры
-#   dnsmasq_options  опциональное устаревшее поле (сохранено для совместимости парсера)
 #   categories       Free-каталог: категория (id, pool) -> сервисы (pool) -> домены.
 #                    Поддомены в DNS/SNI включаются автоматически (anthropic.com
 #                    покрывает api.anthropic.com), но нестандартные поддомены можно
@@ -19,8 +11,7 @@
 #   disabled         группы отключённых доменов с пояснением
 #   passthrough      домены, которые НЕЛЬЗЯ проксировать: российские сервисы,
 #                    блокирующие зарубежные адреса, включая казахстанские
-#   pro              инфраструктура и каталог платной версии (DNS-нода, пулы,
-#                    воркеры, категории, admin_services для тестирования админом)
+#   pro              категории Pro и admin_services для тестирования админом
 #
 # Пулы воркеров. У каждого сервиса есть пул: явно у сервиса, иначе у категории,
 # иначе «default». Нода в пуле выбирается взвешенным rendezvous-хэшем (HRW) с учётом
@@ -35,114 +26,15 @@
 #
 #     python3 src/generate.py services.yaml 153.80.200.170 --check
 
+include:
+  - config/free-cluster.yaml
+  - config/pro-cluster.yaml
+  - config/dedicated.yaml
+
 meta:
   name: Перевал
   origin: https://pereval.top
 
-free:
-  domain: free.pereval.top                 # DoH https://free.pereval.top/dns-query, DoT free.pereval.top
-  legacy_domains:
-    - pereval.portbuddy.tech               # старое имя: DoH/DoT продолжают работать, сайт -> 301 на origin
-
-nodes:
-  primary: 153.80.200.170
-  primary_max_clients: 3000        # общий лимит Primary за 5 минут, имеет приоритет над лимитами пулов
-  include_primary_in_dns: false   # false = отдавать в DNS только здоровые воркеры; true = включать primary наравне с воркерами
-  probe_sni: claude.ai
-  max_clients: 300                # порог активных клиентов за 5 минут по умолчанию для нод Free
-  pools:
-    default:
-      note: Общий пул — всё, у чего пул не задан явно.
-      max_clients: 600
-    ai:
-      note: ИИ-платформы — важно, чтобы все запросы сервиса шли с одного IP/локации.
-      fallback: default
-      max_clients: 400             # защита IP ИИ-нод от бана Google Gemini (unusual traffic)
-    media:
-      note: Тяжёлый трафик (видео, стриминги, соцсети) — отдельные ноды, чтобы не мешать ИИ.
-      fallback: default
-      max_clients: 600
-  workers:
-    # Добавляйте сюда дополнительные VPS-воркеры по мере роста нагрузки.
-    # pools — в каких пулах участвует нода (по умолчанию только default).
-    # По умолчанию для подключения к воркерам используются те же SSH-пользователь,
-    # SSH-ключ и порт, что и для основного узла (primary).
-    # При необходимости можно переопределить их для конкретного воркера напрямую
-    # или через секреты GitHub Actions (переменные окружения):
-    # - ip: 153.80.200.171
-    #   name: kz-media-1
-    #   pools: [media]
-    #   weight: 1
-    #   ssh_user_env: WORKER1_SSH_USER   # опционально: имя env-переменной (или ssh_user: ubuntu)
-    #   ssh_key_env: WORKER1_SSH_KEY     # опционально: имя env-переменной с приватным ключом или путём (или ssh_key: ~/.ssh/id_ed25519)
-    #   ssh_port: 22                     # опционально: по умолчанию наследует порт основного узла (22)
-
-
-    - ip: 151.247.25.123
-      name: fwue-d-1
-      pools: [ default, media ]
-
-    - ip: 162.35.51.217
-      name: fwus-ai-1
-      pools: [ ai ]
-
-    - ip: 162.35.51.215
-      name: fwus-ai-2
-      pools: [ ai ]
-
-    - ip: 45.91.138.24
-      name: fwus-ai-3
-      pools: [ ai ]
-
-    - ip: 144.31.159.147
-      name: fweu-ai-4
-      pools: [ ai ]
-
-    - ip: 144.31.159.185
-      name: fweu-ai-5
-      pools: [ ai ]
-
-    - ip: 151.247.25.223
-      name: fweu-ai-6
-      pools: [ ai ]
-
-    - ip: 144.31.159.214
-      name: fweu-ai-7
-      pools: [ ai ]
-
-    - ip: 144.31.159.229
-      name: fweu-ai-8
-      pools: [ ai ]
-
-    - ip: 144.31.159.235
-      name: fweu-ai-9
-      pools: [ ai ]
-
-#    - ip: 144.31.159.55
-#      name: fweu-ai-8
-#      pools: [ ai ]
-
-    - ip: 162.35.36.52
-      name: fwus-ai-10
-      pools: [ ai ]
-
-
-dnsmasq_options:
-  - listen-address=0.0.0.0
-  - port=53
-  - no-resolv
-  - no-hosts
-  - server=1.1.1.1
-  - server=8.8.8.8
-  - cache-size=10000
-  - min-cache-ttl=300
-  - dns-forward-max=1000
-  - max-tcp-connections=500
-  - bogus-priv
-  - bind-interfaces
-  - filter-AAAA
-  - filter-rr=HTTPS,SVCB
-  - local-ttl=60
 categories:
   - id: ai
     name: ИИ и языковые модели
@@ -1145,58 +1037,6 @@ passthrough:
 # с Pro-воркера перед публикацией на странице.
 # =============================================================================
 pro:
-  domain: pro.pereval.top                  # DoH https://pro.pereval.top/dns/<token>, DoT <token>.pro.pereval.top
-  dns_ip: 85.209.148.147                   # VPS pro-dns
-  cp_ip: 91.149.179.184                    # VPS pereval.top (control plane) — для nftables на воркерах
-  max_clients: 200                         # порог активных клиентов за 5 минут по умолчанию для нод Pro
-  regions:
-    eu:
-      name: Европа
-    us:
-      name: США
-      probe_timeout: 6.0                     # запас на трансатлантический RTT и TCP SYN retransmit
-      fail_threshold: 4                      # 4 ошибки подряд до DOWN вместо 2, чтобы убрать флапы
-      rise_threshold: 2
-  pools:
-    default:
-      note: Общий пул Pro.
-    ai:
-      note: ИИ-платформы Pro — постоянный IP на сервис.
-      fallback: default
-      max_clients: 100                      # консервативный лимит для пула ai в Pro (защита от бана Google Gemini)
-    media:
-      note: Музыкальный стриминг Pro — выделенный пул.
-      fallback: default
-#    reserve:
-#      note: Карантин — воркер выведен из обслуживания (его выходной IP Google относит к RU/недоступному региону; см. YouTube "GL" перед вводом в пул ai).
-  workers:
-    # Для нового воркера достаточно уникальных name и ip, региона и пулов.
-    # Actions регистрирует его на CP и выдаёт отдельный ключ из NODE_DEPLOY_SECRET.
-    # Уже выданные персональные секреты сохраняются.
-    - ip: 141.11.197.239
-      name: pweu-d-1
-      region: eu
-      pools: [ default, media ]
-    - ip: 162.35.175.122
-      name: pwus-d-2
-      region: us
-      pools: [ default, media ]
-    - ip: 141.11.197.214
-      name: pweu-ai-1
-      region: eu
-      pools: [ ai ]
-    - ip: 141.11.197.197
-      name: pweu-ai-2
-      region: eu
-      pools: [ ai ]
-    - ip: 162.35.51.158
-      name: pwus-ai-3
-      region: us
-      pools: [ ai ]
-    - ip: 104.37.186.122
-      name: pwus-ai-4
-      region: us
-      pools: [ ai ]
   categories:
     # Каталог Pro намеренно короткий: только сервисы, геоблок которых подтверждён пробами
     # из РФ (Yandex Cloud) и РБ (Белтелеком) против эталона с нидерландского воркера 2026-11-10,
@@ -1592,32 +1432,3 @@ pro:
     #   pool: default
     #   domains:
     #     - example-test.org
-
-# Продажи выключены до проверки домена и идентификаторов NetGrid.
-dedicated:
-  enabled: true
-  domain: "pereval.cc"
-  locations:
-    - {id: "gr", country: "GR", name: "Греция", dc_id: 101, enabled: true}
-    - {id: "bg", country: "BG", name: "Болгария", dc_id: 100, enabled: true}
-    - {id: "de", country: "DE", name: "Германия", dc_id: 108, enabled: true}
-    - {id: "nl", country: "NL", name: "Нидерланды", dc_id: 104, enabled: true}
-    - {id: "cz", country: "CZ", name: "Чехия", dc_id: 12, enabled: true}
-    - {id: "us", country: "US", name: "США", dc_id: 11, enabled: true}
-    - {id: "ch", country: "CH", name: "Швейцария", dc_id: 6, enabled: true}
-    - {id: "es", country: "ES", name: "Испания", dc_id: 102, enabled: true}
-    - {id: "ro", country: "RO", name: "Румыния", dc_id: 103, enabled: true}
-    - {id: "lv", country: "LV", name: "Латвия", dc_id: 105, enabled: true}
-    - {id: "ua", country: "UA", name: "Украина", dc_id: 106, enabled: false}
-    - {id: "pl", country: "PL", name: "Польша", dc_id: 107, enabled: true}
-  plans:
-    family:
-      provider: netgrid
-      provider_plan: starter
-      max_profiles: 10
-      max_bound_ips: 10
-      max_custom_services: 30
-      max_custom_domains: 200
-      max_exclusions: 30
-      qps_limit: 150
-      supercell: true

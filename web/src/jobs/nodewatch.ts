@@ -309,7 +309,7 @@ export async function checkNodesLoad(
           `  • Порог ноды (max_clients): ${target.maxClients}`,
           `  • Активных TCP-соединений: ${st.activeConnections ?? "н/д"}`,
           ``,
-          `Чтобы избежать перегрузки и бана IP со стороны целевых сервисов (например, Google Gemini unusual traffic), добавьте новый воркер в пул [${poolsLabel}] в services.yaml и выкатите его через ./deploy.sh.`,
+          `Чтобы избежать перегрузки и бана IP со стороны целевых сервисов (например, Google Gemini unusual traffic), добавьте новый воркер в пул [${poolsLabel}] в config/${target.tier}-cluster.yaml и выкатите его через ./deploy.sh.`,
           ``,
           `На уровне DNS новые клиенты сверх порога автоматически перенаправляются на свободные ноды пула/fallback либо в прямой DNS.`,
           `Повторное уведомление по этой ноде не будет отправляться в течение ${cooldownMinutes} мин (или пока нагрузка не опустится до ≤ ${Math.floor(0.8 * target.maxClients)} клиентов).`,

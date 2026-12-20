@@ -6,6 +6,8 @@ on:
     paths:
       - "web/**"
       - "services.yaml"
+      - "config/*.yaml"
+      - "templates/dnsmasq/**"
       - "src/*.py"
       - "templates/dedicated/**"
       - "templates/nginx/dedicated-nginx.conf"
@@ -16,6 +18,8 @@ on:
     paths:
       - "web/**"
       - "services.yaml"
+      - "config/*.yaml"
+      - "templates/dnsmasq/**"
       - "src/*.py"
       - "templates/dedicated/**"
       - "templates/nginx/dedicated-nginx.conf"

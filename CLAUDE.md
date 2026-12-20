@@ -8,7 +8,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 Два слоя в одном репозитории:
 
-- **Корень (`services.yaml`, `src/*.py`, `templates/`, `deploy.sh`)** — Smart DNS + SNI-прокси для Free/Pro нод. Python только stdlib (3.9+), генератор конфигов `src/generate.py` собирает `build/` (gitignored) из единого источника `services.yaml`.
+- **Корень (`services.yaml`, `config/*.yaml`, `src/*.py`, `templates/`, `deploy.sh`)** — Smart DNS + SNI-прокси для Free/Pro нод. Python только stdlib (3.9+), генератор конфигов `src/generate.py` собирает `build/` (gitignored) из единого источника `services.yaml`.
 - **`web/`** — control plane `pereval.top`: Next.js 16 App Router (лендинг, кабинет `/account`, админка `/admin`, API), Drizzle + Postgres 16, Auth.js v5, биллинг lava.top, фоновый процесс `jobs`. Docker Compose на сервере.
 
 ## Команды
@@ -24,7 +24,7 @@ python3 -m unittest tests.test_poolrouting.RendezvousTests.test_minimal_reshuffl
 ./deploy.sh 153.80.200.170 ~/.ssh/id_ed25519 root [--pro | --role pro-worker | --dry-run]
 ```
 
-После любой правки `services.yaml` или `templates/` — `--check` (в CI `web.yml` каталог `web/src/generated/services.json` генерируется автоматически).
+После любой правки `services.yaml`, `config/*.yaml` или `templates/` — `--check` (в CI `web.yml` каталог `web/src/generated/services.json` генерируется автоматически).
 
 ### Control plane (`web/`, pnpm 12, Node 22)
 
@@ -59,4 +59,4 @@ pnpm lava:mock payment.success <invoiceId> <email>   # эмуляция вебх
 - Новый плейсхолдер `{{...}}` в шаблоне → добавить в `build_values()` / `pro_values()` в `generate.py`; каждый объявленный пул должен иметь воркера.
 - **Покрытые поддомены в `services.yaml`** (например, `plugins.jetbrains.com` рядом с `jetbrains.com`) не удалять: в DNS/SNI они покрыты родительским доменом, но нужны для работы через `/etc/hosts` (`src/update_hosts.py`).
 - **Новые сервисы в `services.yaml` → всегда обновлять `web/src/content/pseo-services.ts`**: для каждого нового сервиса (включая добавляемые в `pro.admin_services`) обязательно добавлять запись в `OVERRIDES` (и при необходимости подпродукты/игры в `SUB_PRODUCTS`) в `web/src/content/pseo-services.ts`. Пока сервис находится в `pro.admin_services`, на публичный сайт он не попадает, а при переносе в `pro.categories` страница включается автоматически. Тесты проверяют инварианты каталога динамически — править тесты при изменении списка сервисов и хардкодить в них перечни слагов не нужно.
-- Адреса из `203.0.113.0/24` в `services.yaml` — заглушки (генератор предупреждает).
+- Адреса из `203.0.113.0/24` в `config/*-cluster.yaml` — заглушки (генератор предупреждает).

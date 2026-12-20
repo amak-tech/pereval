@@ -36,11 +36,11 @@
 
 ## 3. Карта проекта и Dedicated
 
-Каталог и топология — `services.yaml`, сборка — `src/generate.py`, конфигурации — `templates/`. Демоны и тесты — `src/` и `tests/`. В `web/src/` находятся маршруты Next.js (`app/`), контент (`content/`), серверная логика (`lib/`) и фоновые задачи (`jobs/`). CI — `.github/workflows/{deploy,web,release}.yml`.
+Каталог — `services.yaml`, топология — `config/*-cluster.yaml`, сборка — `src/generate.py`, конфигурации — `templates/`. Демоны и тесты — `src/` и `tests/`. В `web/src/` находятся маршруты Next.js (`app/`), контент (`content/`), серверная логика (`lib/`) и фоновые задачи (`jobs/`). CI — `.github/workflows/{deploy,web,release}.yml`.
 
 ### Dedicated
 
-- Параметры тарифа и разрешённые страны задаёт `dedicated` в YAML. Для «Семьи» доступны 10 профилей, IP/DDNS и свои сервисы в `/account/dedicated`. Украина выключена. Генератор разделяет публичный каталог и внутренние ID дата-центров (`dedicated-locations.json`).
+- Параметры тарифа и разрешённые страны задаёт секция `dedicated` в `config/dedicated.yaml`. Для «Семьи» доступны 10 профилей, IP/DDNS и свои сервисы в `/account/dedicated`. Украина выключена. Генератор разделяет публичный каталог и внутренние ID дата-центров (`dedicated-locations.json`).
 - `family-billing.ts` проверяет подписку Lava.top MONTHLY ($14 или 1 190 ₽), доступность страны, баланс, лимит и публикацию обоих списков. Продажи и исполнение управляются отдельно через `DEDICATED_SALES` и `DEDICATED_AUTOMATION`. Изменения GitHub Secrets применяются при деплое.
 - `web/src/jobs/dedicated.ts` и `web/src/lib/netgrid.ts` заказывают Starter с Ubuntu 24.04 и автопродлением (€2,98 сразу за месяц без возврата). Имя `pv-xxxxxxxx-xxxxxxxx` кодирует владельца и экземпляр. Сохранять его до заказа. При неопределённом результате сверять инвентарь, не повторять платный запрос. Старые имена сохраняются. После окончания доступа VPS остаётся оператору и продолжает оплачиваться.
 - `dedicated-install.ts` устанавливает SSH-ключ и отключает вход по паролю. `dedicated-cert.ts` выпускает индивидуальный сертификат через Cloudflare DNS-01 и Let's Encrypt для имён в pereval.cc. Не передавать общий ключ CP на Dedicated. Для синхронизации менять вместе `src/dedicated_config.py` и `web/src/lib/dedicated-config.ts`.
@@ -52,10 +52,20 @@
 ## 4. `services.yaml` и `src/generate.py`
 
 ### 4.1. Модель
+
+Генератор читает список `include` в `services.yaml` относительно каталога этого файла. Вложенные подключения и дубли разделов запрещены. В секции `pro` объединяются разные поля из двух файлов. Однофайловые конфигурации без `include` также поддерживаются.
+
+- `services.yaml` содержит `meta`, `categories`, `disabled`, `passthrough`, `pro.categories` и `pro.admin_services`.
+- `config/free-cluster.yaml` содержит `free` и `nodes`.
+- `config/pro-cluster.yaml` содержит инфраструктуру `pro`, включая DNS, регионы, пулы и воркеры.
+- `config/dedicated.yaml` содержит секцию `dedicated` с доменом, локациями и тарифами.
+
+Рабочий конфиг локального кеша задаёт `templates/dnsmasq/cache-dnsmasq.conf`.
+
+После объединения доступны следующие поля.
 - `meta.name`, `meta.origin` (`https://pereval.top` — сайт/кабинет/API).
 - `free.domain` (`free.pereval.top`) и `free.legacy_domains` (`pereval.portbuddy.tech`): все имена попадают в `server_name`, в SNI-map (→ 8443); legacy-имена вне зоны сайта добавляются в SAN единого сертификата (`cert_domains`).
 - `nodes`: `primary`, `include_primary_in_dns`, `probe_sni`, `pools` (`{name: {note, fallback, strict_allowlist}}`), `workers` (`ip, name, weight, pools[], ssh_*`).
-- `dnsmasq_options`: опциональное устаревшее поле (сохраняется для совместимости парсера `services.yaml`).
 - `categories[]`: `id` (slug), `name`, `pool`, `services[]` (`name`, `pool?`, `domains[]`, `exclude_domains?[]`). Поддомены в DNS/SNI покрываются автоматически, но конкретные поддомены допустимо указывать явно — они нужны для работы через `/etc/hosts` (`src/update_hosts.py`). `exclude_domains` исключает служебные UDP/STUN/P2P-поддомены из проксирования в `pro_dns.py` и `nginx`, не подмешивая их в витрину российских сайтов `passthrough`.
 - `disabled[]`, `passthrough`: как раньше (закомментированные домены; российские домены, которые нельзя проксировать).
 - `pro`: `domain`, `dns_ip`, `cp_ip`, `pools`, `workers`, `categories[]` (тот же формат, tier=pro), опционально `admin_services[]` (или `admin_only: true` у сервиса в `pro.categories`) — сервисы Pro только для админов (`ADMIN_EMAIL`/`ADMIN_EMAILS`), скрытые с сайта и исключённые из статистики. Адреса из `203.0.113.0/24` считаются заглушками (предупреждение).
@@ -119,7 +129,7 @@ python3 -m unittest discover -s tests
 - Primary/worker (`apply.sh`): пакеты, sysctl, `poolrouting.py`/`dnscommon.py`/`healthcheck.py` в `/usr/local/lib/pereval/`, локальный кеш `dnsmasq` (`cache-dnsmasq.conf` на `127.0.0.1:53`), удаление старой статики сайта и устаревших юнитов (`pereval-doh.service`, `pereval-healthcheck.service`, `pereval-leads.service`), проверки портов 53/80/443/853/8053. На Primary: `pereval-free-dns.service` (`/usr/local/bin/pereval-free-dns.py`, `pro_dns.py --tier free`), `/etc/pereval/node.env` (из `FREE_PRIMARY_SECRET`), `pereval-cert-sync.{service,timer}` → `/etc/nginx/geoblock/ssl/` (`nginx reload` + `SIGHUP pereval-free-dns`); `certbot.timer` отключается. Пока боевого сертификата нет — старый LE этой ноды или самоподписанный с SAN на все Free-имена.
 - pro-dns (`apply-pro.sh`): пользователь `pereval-dns`, `/etc/pereval/{node.env,pro-policy-map.json,ssl/}`, dnsmasq-кеш на 127.0.0.1:53 и `/etc/resolv.conf → 127.0.0.1`, nginx (DoH), `pereval-pro-dns.service`; сертификат — `pereval-cert-sync` с CP в `/etc/pereval/ssl/` (`--group pereval-dns`, reload nginx + `SIGHUP pro_dns`), первая синхронизация выполняется при деплое до старта демонов; пока сертификата на CP нет — временный самоподписанный.
 - pro-worker: карты → `/etc/nginx/geoblock/nginx-*-allow.map` (+ пустые `extra-*-allow.map`), `cluster-nodes.json` для stats, nftables `/etc/nftables.d/pereval-pro.nft` (include в `/etc/nftables.conf`, порты 80/443/9339), `pereval-supercell.service`, `pereval-pro-agent.service`, `pereval-stats.service`.
-- Для нового Pro-воркера добавьте в `pro.workers` уникальные `name`, `ip`, регион и пулы. Нужен доступ по SSH. Запустите деплой с `deploy_pro=true`. Регистрация в админке и новые секреты в GitHub не требуются.
+- Для нового Pro-воркера добавьте в `pro.workers` файла `config/pro-cluster.yaml` уникальные `name`, `ip`, регион и пулы. Нужен доступ по SSH. Запустите деплой с `deploy_pro=true`. Регистрация в админке и новые секреты в GitHub не требуются.
 - `deploy.yml` запускает `src/enroll_nodes.py`. Из одного GitHub Actions Secret `NODE_DEPLOY_SECRET` (32 случайных байта в hex) runner получает отдельные Bearer-ключи через HMAC-SHA256 по роли, имени и IPv4. У действующих нод приоритет имеют персональные ключи из `LEGACY_*` в workflow. Free-воркеры не обращаются к CP, Dedicated управляется отдельно.
 - Сначала разверните web с командой `admin node enroll`. Runner передаёт на CP через SSH только манифест с хешами автоматически выданных ключей. Повторный запуск оставляет записи и статус отключённых нод без изменений. Конфликт имени, IP или ключа останавливает деплой до обновления нод. Для прекращения доступа отключите ноду в админке и уберите из каталога. Удалённая запись при наличии в каталоге создастся снова. Ротация мастер-ключа или смена IP требует согласованной замены регистраций.
 - `deploy.sh` читает ключи из временного `NODE_SECRETS_DIR` и передаёт каждой ноде только её `node.env`. Для ручных запусков без этого каталога поддерживаются `FREE_PRIMARY_SECRET`, `PRO_DNS_SECRET`, `secret_env` (по умолчанию `<NAME>_SECRET`) и старый запасной `PRO_WORKER_SECRET`.
@@ -137,7 +147,7 @@ python3 -m unittest discover -s tests
 
 ## 8. Правила для агентов и контрибьюторов
 
-1. **Не править `build/` и `web/src/generated/`** — только `services.yaml`, `templates/`, `src/`, затем `generate.py` (оба каталога gitignored и генерируются автоматически в CI и при сборке).
+1. **Не править `build/` и `web/src/generated/`** — только `services.yaml`, `config/*.yaml`, `templates/`, `src/`, затем `generate.py` (оба каталога gitignored и генерируются автоматически в CI и при сборке).
 2. **Домены и сервисы**: в DNS/SNI родительский домен покрывает поддомены автоматически, но явно указанные поддомены (например, `plugins.jetbrains.com` при наличии `jetbrains.com`) удалять не нужно и можно добавлять — покрытые поддомены нужны для работы `/etc/hosts` (`src/update_hosts.py`, который не поддерживает wildcard и разворачивает только типовые префиксы); не добавлять широкие общие домены (`google.com`, `googleapis.com`, `cloudflare.com`); числовые домены — в кавычках; после правок — `--check` и полная сборка; Pro-домены — в `pro.categories`, с пулом. **При добавлении новых сервисов в `services.yaml` (`categories`, `pro.categories` или `pro.admin_services`) всегда обновлять `web/src/content/pseo-services.ts`** (`OVERRIDES`, а для значимых подпродуктов/игр — `SUB_PRODUCTS`; карточки для `pro.admin_services` не публикуются на сайте до переноса в `pro.categories`, но сразу готовы к публикации). **Тесты (`tests/*`, `web/tests/*`) проверяют общие инварианты каталога динамически — зашивать в тесты конкретные списки сервисов или править тесты при изменении списка сервисов не нужно.**
 3. **Пулы**: новый воркер — в `nodes.workers`/`pro.workers` с `pools`; новая категория/сервис — с `pool` при необходимости; каждый объявленный пул должен иметь воркера (иначе ошибка сборки).
 4. **Шаблоны**: `{{placeholder}}`; новый плейсхолдер → `build_values()`; шаблоны самодостаточны.

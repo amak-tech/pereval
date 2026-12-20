@@ -1,4 +1,4 @@
-"""Секрет на Pro-воркер: secret_env в services.yaml / pro-nodes.json и имя переменной по умолчанию."""
+"""Секрет на Pro-воркер: secret_env в config/pro-cluster.yaml / pro-nodes.json и имя переменной по умолчанию."""
 import json
 import sys
 import unittest

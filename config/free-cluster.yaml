@@ -1,0 +1,86 @@
+free:
+  domain: free.pereval.top                 # DoH https://free.pereval.top/dns-query, DoT free.pereval.top
+  legacy_domains:
+    - pereval.portbuddy.tech               # старое имя: DoH/DoT продолжают работать, сайт -> 301 на origin
+
+nodes:
+  primary: 153.80.200.170
+  primary_max_clients: 3000        # общий лимит Primary за 5 минут, имеет приоритет над лимитами пулов
+  include_primary_in_dns: false   # false = отдавать в DNS только здоровые воркеры; true = включать primary наравне с воркерами
+  probe_sni: claude.ai
+  max_clients: 300                # порог активных клиентов за 5 минут по умолчанию для нод Free
+  pools:
+    default:
+      note: Общий пул — всё, у чего пул не задан явно.
+      max_clients: 600
+    ai:
+      note: ИИ-платформы — важно, чтобы все запросы сервиса шли с одного IP/локации.
+      fallback: default
+      max_clients: 400             # защита IP ИИ-нод от бана Google Gemini (unusual traffic)
+    media:
+      note: Тяжёлый трафик (видео, стриминги, соцсети) — отдельные ноды, чтобы не мешать ИИ.
+      fallback: default
+      max_clients: 600
+  workers:
+    # Добавляйте сюда дополнительные VPS-воркеры по мере роста нагрузки.
+    # pools — в каких пулах участвует нода (по умолчанию только default).
+    # По умолчанию для подключения к воркерам используются те же SSH-пользователь,
+    # SSH-ключ и порт, что и для основного узла (primary).
+    # При необходимости можно переопределить их для конкретного воркера напрямую
+    # или через секреты GitHub Actions (переменные окружения):
+    # - ip: 153.80.200.171
+    #   name: kz-media-1
+    #   pools: [media]
+    #   weight: 1
+    #   ssh_user_env: WORKER1_SSH_USER   # опционально: имя env-переменной (или ssh_user: ubuntu)
+    #   ssh_key_env: WORKER1_SSH_KEY     # опционально: имя env-переменной с приватным ключом или путём (или ssh_key: ~/.ssh/id_ed25519)
+    #   ssh_port: 22                     # опционально: по умолчанию наследует порт основного узла (22)
+
+
+    - ip: 151.247.25.123
+      name: fwue-d-1
+      pools: [ default, media ]
+
+    - ip: 162.35.51.217
+      name: fwus-ai-1
+      pools: [ ai ]
+
+    - ip: 162.35.51.215
+      name: fwus-ai-2
+      pools: [ ai ]
+
+    - ip: 45.91.138.24
+      name: fwus-ai-3
+      pools: [ ai ]
+
+    - ip: 144.31.159.147
+      name: fweu-ai-4
+      pools: [ ai ]
+
+    - ip: 144.31.159.185
+      name: fweu-ai-5
+      pools: [ ai ]
+
+    - ip: 151.247.25.223
+      name: fweu-ai-6
+      pools: [ ai ]
+
+    - ip: 144.31.159.214
+      name: fweu-ai-7
+      pools: [ ai ]
+
+    - ip: 144.31.159.229
+      name: fweu-ai-8
+      pools: [ ai ]
+
+    - ip: 144.31.159.235
+      name: fweu-ai-9
+      pools: [ ai ]
+
+#    - ip: 144.31.159.55
+#      name: fweu-ai-8
+#      pools: [ ai ]
+
+    - ip: 162.35.36.52
+      name: fwus-ai-10
+      pools: [ ai ]

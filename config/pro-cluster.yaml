@@ -1,0 +1,53 @@
+pro:
+  domain: pro.pereval.top                  # DoH https://pro.pereval.top/dns/<token>, DoT <token>.pro.pereval.top
+  dns_ip: 85.209.148.147                   # VPS pro-dns
+  cp_ip: 91.149.179.184                    # VPS pereval.top (control plane) — для nftables на воркерах
+  max_clients: 200                         # порог активных клиентов за 5 минут по умолчанию для нод Pro
+  regions:
+    eu:
+      name: Европа
+    us:
+      name: США
+      probe_timeout: 6.0                     # запас на трансатлантический RTT и TCP SYN retransmit
+      fail_threshold: 4                      # 4 ошибки подряд до DOWN вместо 2, чтобы убрать флапы
+      rise_threshold: 2
+  pools:
+    default:
+      note: Общий пул Pro.
+    ai:
+      note: ИИ-платформы Pro — постоянный IP на сервис.
+      fallback: default
+      max_clients: 100                      # консервативный лимит для пула ai в Pro (защита от бана Google Gemini)
+    media:
+      note: Музыкальный стриминг Pro — выделенный пул.
+      fallback: default
+#    reserve:
+#      note: Карантин — воркер выведен из обслуживания (его выходной IP Google относит к RU/недоступному региону; см. YouTube "GL" перед вводом в пул ai).
+  workers:
+    # Для нового воркера достаточно уникальных name и ip, региона и пулов.
+    # Actions регистрирует его на CP и выдаёт отдельный ключ из NODE_DEPLOY_SECRET.
+    # Уже выданные персональные секреты сохраняются.
+    - ip: 141.11.197.239
+      name: pweu-d-1
+      region: eu
+      pools: [ default, media ]
+    - ip: 162.35.175.122
+      name: pwus-d-2
+      region: us
+      pools: [ default, media ]
+    - ip: 141.11.197.214
+      name: pweu-ai-1
+      region: eu
+      pools: [ ai ]
+    - ip: 141.11.197.197
+      name: pweu-ai-2
+      region: eu
+      pools: [ ai ]
+    - ip: 162.35.51.158
+      name: pwus-ai-3
+      region: us
+      pools: [ ai ]
+    - ip: 104.37.186.122
+      name: pwus-ai-4
+      region: us
+      pools: [ ai ]

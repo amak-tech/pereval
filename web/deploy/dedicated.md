@@ -32,8 +32,8 @@
    Если API не сообщает отпечаток SSH, jobs доверяет первому соединению (TOFU)
    и сохраняет SHA256 до аутентификации. При подмене первого соединения это
    не защищает пароль. Последующая смена ключа требует ручной проверки.
-2. Выделить отдельную зону в Cloudflare. В services.yaml задать dedicated.domain,
-   enabled и locations. Для каждого элемента указать id, country (ISO alpha-2),
+2. Выделить отдельную зону в Cloudflare. В `config/dedicated.yaml` в секции
+   `dedicated` задать `domain`, `enabled` и `locations`. Для каждого элемента указать id, country (ISO alpha-2),
    name, положительный dc_id из каталога, enabled и необязательный recommended.
    Пересобрать каталог и архив по templates/dedicated/README.md, скопировать
    build/dedicated.tar.gz в web/src/generated/ перед локальной сборкой образа.

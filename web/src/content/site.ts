@@ -1,6 +1,6 @@
 import { catalog } from "@/lib/catalog";
 
-/** Общие константы сайта (название, домены, ссылки). Источник правды — services.yaml → services.json. */
+/** Общие константы сайта (название, домены, ссылки). Источник правды — services.yaml и config/*.yaml → services.json. */
 export const SITE = {
   name: catalog.meta.name,
   origin: catalog.meta.origin,

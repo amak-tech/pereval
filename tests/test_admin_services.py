@@ -33,8 +33,6 @@ nodes:
     - ip: 151.247.25.123
       name: free-w1
       pools: [default]
-dnsmasq_options:
-  - port=53
 categories:
   - id: ai
     name: ИИ

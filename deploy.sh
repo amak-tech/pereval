@@ -124,7 +124,7 @@ usage() {
 В Actions ключи готовит src/enroll_nodes.py в NODE_SECRETS_DIR.
 При ручном запуске секреты нод (см. web: pnpm admin node add): FREE_PRIMARY_SECRET (Free primary: забирает единый TLS-сертификат
 с control plane), PRO_DNS_SECRET, и по одному на Pro-воркер — в переменных окружения, попадут в /etc/pereval/node.env.
-Секрет Pro-воркера берётся из переменной secret_env воркера в services.yaml (по умолчанию <NAME>_SECRET,
+Секрет Pro-воркера берётся из переменной secret_env воркера в config/pro-cluster.yaml (по умолчанию <NAME>_SECRET,
 например PRO_WORKER_AI_1_SECRET), а если она пуста — из общего PRO_WORKER_SECRET.
 CP_ORIGIN по умолчанию = site_origin из services.yaml.
 TLS: один wildcard-сертификат (cert_domains в cluster-nodes.json) выпускается на control plane
@@ -353,7 +353,7 @@ while IFS= read -r line; do
 	[[ -n $line ]] && PRO_WORKER_LINES+=("$line")
 done < <(printf '%s\n' "$CLUSTER_META" | sed -n 's/^PRO_WORKER=//p')
 if ((NEED_PRO)); then
-	[[ -n $PRO_DOMAIN && -n $PRO_DNS_IP ]] || die "в $PRO_NODES нет domain/dns_ip — заполните секцию pro в $SOURCE_YAML"
+	[[ -n $PRO_DOMAIN && -n $PRO_DNS_IP ]] || die "в $PRO_NODES нет domain/dns_ip — заполните секцию pro в config/pro-cluster.yaml"
 	info "Pro: домен $PRO_DOMAIN, DNS-нода $PRO_DNS_IP, воркеров: ${#PRO_WORKER_LINES[@]}"
 fi
 
@@ -374,16 +374,17 @@ if ((NEED_FREE)) && [[ $ROLE != "worker" ]]; then
 	fi
 fi
 
-if [[ -f $SOURCE_YAML ]]; then
+for source_yaml in "$SOURCE_YAML" config/*.yaml; do
+	[[ -f $source_yaml ]] || continue
 	for f in "${LOCAL_FILES[@]}"; do
 		[[ $f == *.py ]] && continue
-		if [[ $SOURCE_YAML -nt $f ]]; then
-			warn "$SOURCE_YAML новее, чем $f — возможно, забыли пересобрать"
+		if [[ $source_yaml -nt $f ]]; then
+			warn "$source_yaml новее, чем $f — возможно, забыли пересобрать"
 			((FORCE)) || die "перезапустите $SRC_DIR/generate.py или добавьте --force"
-			break
+			break 2
 		fi
 	done
-fi
+done
 
 # --------------------------------------------- разрешение SSH-реквизитов
 
@@ -438,7 +439,7 @@ resolve_worker_port() {
 	fi
 }
 
-# Какая env-переменная хранит секрет Pro-воркера: secret_env из services.yaml, иначе общий PRO_WORKER_SECRET.
+# Какая env-переменная хранит секрет Pro-воркера: secret_env из config/pro-cluster.yaml, иначе общий PRO_WORKER_SECRET.
 # Печатает имя переменной (пусто, если секрета нет ни в одной).
 resolve_pro_worker_secret_var() {
 	local secret_env="$1"
@@ -1766,7 +1767,7 @@ if ((DEPLOY_PRO)); then
 		deploy_node "$w_ip" "$eff_user" "$eff_key" "$eff_port" "pro-worker" "$w_name" "$w_secret_env"
 	done
 elif [[ $ROLE == "pro-worker" ]]; then
-	# одиночный воркер: имя и secret_env берём из services.yaml по IP, если он там описан
+	# одиночный воркер: имя и secret_env берём из config/pro-cluster.yaml по IP, если он там описан
 	pw_name="$ROLE-$SERVER_IP"; pw_secret_env=""
 	for wline in "${PRO_WORKER_LINES[@]}"; do
 		[[ -z $wline ]] && continue

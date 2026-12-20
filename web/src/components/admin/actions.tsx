@@ -225,7 +225,7 @@ export function NodeMaxClientsForm({ defaultMaxClients }: { defaultMaxClients: n
           Сохранить порог
         </button>
         <span className="text-xs text-mute">
-          Используется, если в services.yaml не задан max_clients у воркера, пула или кластера.
+          Используется, если в конфигурации кластера не задан max_clients у воркера, пула или кластера.
         </span>
       </div>
       <Outcome result={a.result} error={a.error} />

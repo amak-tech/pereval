@@ -9,7 +9,7 @@
 собирает фрагменты и подставляет их в шаблоны на месте {{имя}}. Двойные скобки
 не конфликтуют ни с $переменными nginx, ни с {} в JSON.
 
-Структура YAML (сокращённо):
+Структура YAML после объединения services.yaml и файлов из include (сокращённо):
 
     meta:
       name: Перевал
@@ -21,7 +21,6 @@
       primary: 153.80.200.170
       pools: {default: {}, ai: {fallback: default}}
       workers: [{ip: 1.2.3.4, name: w1, pools: [ai, default]}]
-    dnsmasq_options: [...]
     categories:                             # Free-каталог
       - id: ai
         name: ИИ и языковые модели
@@ -267,7 +266,6 @@ class Doc:
         self.nodes = NodesConfig()
         self.pro = ProConfig()
         self.dedicated = None
-        self.dnsmasq_options = []
         self.categories = []
         self.disabled = []
         self.passthrough = Group("passthrough")
@@ -575,13 +573,46 @@ def _parse_categories(raw, where, tier):
     return out
 
 
-def parse(path):
+def _read_yaml(path):
     try:
-        data = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError) as exc:
+        raise ParseError("%s: не удалось прочитать YAML — %s" % (path, exc)) from exc
     except yaml.YAMLError as exc:
         raise ParseError("%s: не разобрался YAML — %s" % (path, exc))
     if not isinstance(data, dict):
-        raise ParseError("%s: на верхнем уровне ожидался словарь с ключами meta / categories" % path)
+        raise ParseError("%s: на верхнем уровне ожидался словарь" % path)
+    return data
+
+
+def _load_config(path):
+    data = _read_yaml(path)
+    includes = data.pop("include", [])
+    if not isinstance(includes, list):
+        raise ParseError("%s: include должен быть списком путей" % path)
+    for name in includes:
+        if not isinstance(name, str) or not name.strip() or Path(name).is_absolute() or ".." in Path(name).parts:
+            raise ParseError("%s: неверный относительный путь в include: %r" % (path, name))
+        source = path.parent / name
+        part = _read_yaml(source)
+        if "include" in part:
+            raise ParseError("%s: вложенные include не поддерживаются" % source)
+        for key, value in part.items():
+            if key not in data:
+                data[key] = value
+                continue
+            # Только pro разделён между каталогом и инфраструктурой.
+            if key != "pro" or not isinstance(data[key], dict) or not isinstance(value, dict):
+                raise ParseError("%s: раздел «%s» уже задан" % (source, key))
+            for field, item in value.items():
+                if field in data[key]:
+                    raise ParseError("%s: поле pro.%s уже задано" % (source, field))
+                data[key][field] = item
+    return data
+
+
+def parse(path):
+    data = _load_config(Path(path))
 
     doc = Doc()
 
@@ -620,11 +651,6 @@ def parse(path):
         _parse_pools(nodes_raw.get("pools"), where, doc.nodes)
         _parse_regions(nodes_raw.get("regions"), where, doc.nodes)
         _parse_workers(nodes_raw.get("workers"), where, doc.nodes)
-
-    opts = data.get("dnsmasq_options") or []
-    if not isinstance(opts, list):
-        raise ParseError("%s: dnsmasq_options должен быть списком строк" % path)
-    doc.dnsmasq_options = [str(o).strip() for o in opts if str(o).strip()]
 
     doc.categories = _parse_categories(data.get("categories"), path, "free")
 
@@ -747,7 +773,7 @@ def _validate_cluster(cluster, label, forbidden_ips, errors, warnings):
             _validate_env_ref(w.ssh_user, "ssh_user", w.name, errors)
         if w.ssh_key is not None:
             if "-----BEGIN" in w.ssh_key or "\n" in w.ssh_key:
-                errors.append("%s: воркер «%s»: нельзя хранить приватный SSH-ключ в services.yaml; "
+                errors.append("%s: воркер «%s»: нельзя хранить приватный SSH-ключ в конфигурации кластера; "
                               "используйте ssh_key_env или путь к файлу" % (label, w.name))
             elif w.ssh_key.startswith("$"):
                 _validate_env_ref(w.ssh_key, "ssh_key", w.name, errors)
