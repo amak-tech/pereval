@@ -35,6 +35,7 @@ it.skipIf(!process.env.DEDICATED_TEST_DATABASE_URL)(
     vi.spyOn(provider, "locations").mockResolvedValue([42]);
     vi.spyOn(provider, "balance").mockResolvedValue(2980);
     const order = vi.spyOn(provider, "order").mockRejectedValue(Error("timeout"));
+    const pilotServer = async () => (await familyOverview()).servers.find((server) => server.id === "pilot");
     try {
       Object.assign(env(), { DEDICATED_AUTOMATION: "1", LAVA_MOCK: "0" });
       family.domain = "example.org";
@@ -56,12 +57,12 @@ it.skipIf(!process.env.DEDICATED_TEST_DATABASE_URL)(
           expect(order).toHaveBeenCalledTimes(1);
           const [i] = await tx`select * from dedicated_instances where server_id='pilot'`;
           expect(i?.provider_hostname).toBe(hostname("pilot", i!.id));
-          expect((await familyOverview()).servers[0]?.provider_hostname).toBe(i!.provider_hostname);
+          expect((await pilotServer())?.provider_hostname).toBe(i!.provider_hostname);
           expect(i?.order_sent_at).toBeTruthy();
           await tx`update dedicated_operations set next_attempt_at=now()-interval '1 minute' where id='pilot'`;
           await runProvisioner(provider);
           expect(order).toHaveBeenCalledTimes(1);
-          expect((await familyOverview()).servers[0]?.operation).toBe("needs_attention");
+          expect((await pilotServer())?.operation).toBe("needs_attention");
           await familyAction({ id: null, email: "test@example.org" }, "pilot", "retry");
           list.mockResolvedValue([
             {
