@@ -56,7 +56,7 @@ pro:
   backup:
     domain: ru.pro.pereval.top
     dns_ip: 87.251.84.124
-    publish: false
+    publish: true
     mirrors: # имя зарубежного воркера -> IPv4 российского зеркала
       pweu-d-1: 87.251.84.121
       pwus-d-2: 87.251.84.131

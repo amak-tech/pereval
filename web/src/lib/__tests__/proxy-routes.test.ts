@@ -34,7 +34,11 @@ it("uses the account prediction for Pro, excluding disabled categories", () => {
     ipInDynamicAcl: true, dynamicAclExpiresAt: null, lastDnsSeenAt: null, dohUrl: null, dotHost: null,
     disabledCategories: [], routes: { [pool]: null },
   } };
-  const pro = decodeBeacon({ pereval: true, tier: "pro", mode: "proxy" }, 10);
+  const pro = decodeBeacon({ pereval: true, tier: "pro", mode: "proxy", route: "primary" }, 10);
+  const legacy = decodeBeacon({ pereval: true, tier: "pro", mode: "proxy" }, 10);
+  const legacyRow = proxyRoutes(context, legacy, {}).find(r => r.pool === pool);
+  expect(legacyRow).toBeDefined();
+  expect(legacyRow?.expected).toBe(catalog.pro?.backup ? undefined : null);
   const rows = proxyRoutes(context, pro, {});
   expect(rows.every(r => r.tier === "pro")).toBe(true);
   expect(rows.find(r => r.pool === pool)?.expected).toBeNull();
