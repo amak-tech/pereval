@@ -14,8 +14,10 @@ export type Revenue = {
 };
 
 export async function adminRevenue(now: Date, store = sql()) {
-  const since = new Date(now.getTime() - 30 * 86_400_000);
-  const previous = new Date(now.getTime() - 60 * 86_400_000);
+  // Drizzle отключает сериализацию Date у общего клиента postgres.js.
+  const until = now.toISOString();
+  const since = new Date(now.getTime() - 30 * 86_400_000).toISOString();
+  const previous = new Date(now.getTime() - 60 * 86_400_000).toISOString();
 
   // parent_contract_id уникален. Только исходный счёт даёт вклад в MRR,
   // продления и разовые доплаты по той же подписке идут только в выручку.
@@ -29,9 +31,9 @@ export async function adminRevenue(now: Date, store = sql()) {
       left join subscriptions s on s.parent_contract_id = i.id
         and s.provider = 'lava' and s.periodicity = 'MONTHLY'
         and s.status = 'active' and s.cancelled_at is null
-        and s.period_end > ${now}
+        and s.period_end > ${until}
         and i.kind not in ('topup', 'extra_ip_topup')
-      where i.status in ('completed', 'subscription-active') and i.updated_at <= ${now}
+      where i.status in ('completed', 'subscription-active') and i.updated_at <= ${until}
     )
     select currency, coalesce(sum(amount), 0)::text as total, count(*)::int as payments,
            coalesce(sum(amount) filter (where paid_at > ${since}), 0)::text as "last30",

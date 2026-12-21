@@ -90,7 +90,7 @@ export type AdminOverview = {
   subs: Record<string, number>;
   proxyUsers: number;
   dns: { users24h: number; queries24h: number; devices24h: number };
-  revenue: Revenue[];
+  revenue: Revenue[] | null;
   leads7d: number;
   mail: { pending: number; failed: number };
   webhooks: { errors7d: number; total7d: number };
@@ -129,7 +129,10 @@ export async function adminOverview(now: Date = new Date()): Promise<AdminOvervi
       })
       .from(schema.tokenActivity)
       .where(gt(schema.tokenActivity.lastSeen, dayAgo)),
-    adminRevenue(now),
+    adminRevenue(now).catch((error: unknown) => {
+      console.error("[admin] Revenue query failed", error instanceof Error ? error.message : "Unknown error");
+      return null;
+    }),
     db().select({ n: count }).from(schema.leads).where(gt(schema.leads.createdAt, weekAgo)),
     outboxStats(),
     db()

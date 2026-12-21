@@ -97,7 +97,9 @@ export default async function AdminOverviewPage() {
       </Card>
 
       <Card title="Выручка" actions={<Link href="/admin/billing" className="text-sm">Биллинг →</Link>}>
-        {o.revenue.length ? (
+        {o.revenue === null ? (
+          <p className="m-0 text-sm text-warn">Не удалось загрузить данные о выручке.</p>
+        ) : o.revenue.length ? (
           <div className="grid gap-3">
             {o.revenue.map((r) => {
               const money = (amount: string) => `${fmtN(Number(amount))} ${r.currency}`;

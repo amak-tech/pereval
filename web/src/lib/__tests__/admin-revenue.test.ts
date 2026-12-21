@@ -1,9 +1,12 @@
+import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
 import { expect, it } from "vitest";
 import { adminRevenue } from "../admin-revenue";
 
 it.skipIf(!process.env.DEDICATED_TEST_DATABASE_URL)("считает выручку по валютам и MRR один раз на действующий контракт", async () => {
-  const store = postgres(process.env.DEDICATED_TEST_DATABASE_URL!, { max: 1 });
+  const store = postgres(process.env.DEDICATED_TEST_DATABASE_URL!, { max: 1, prepare: false });
+  // Как в db/client.ts, Drizzle и SQL-запросы используют один клиент.
+  drizzle(store);
   const now = new Date("2026-12-01T00:00:00Z");
   try {
     await store`create temp table invoices (like public.invoices including defaults)`;
@@ -14,13 +17,13 @@ it.skipIf(!process.env.DEDICATED_TEST_DATABASE_URL)("считает выручк
         ('pro', 'u', 'first', 'pro', 'active', '2027-01-01'),
         ('ip', 'u', 'extra', 'extra_ip', 'active', '2027-01-01'),
         ('family', 'v', 'family', 'dedicated_family', 'active', '2027-01-01'),
-        ('old', 'w', 'old', 'pro', 'active', ${now}),
+        ('old', 'w', 'old', 'pro', 'active', ${now.toISOString()}),
         ('due', 'x', 'due', 'pro', 'past_due', '2027-01-01'),
         ('cancel', 'y', 'cancel', 'pro', 'cancelled', '2027-01-01')
     `;
     await store`
       insert into invoices (id, ref, email, subscription_id, kind, status, currency, amount, updated_at)
-      select id, id, 'test@example.org', sub, kind, status, currency, amount, ${now}::timestamptz - age * interval '24 hours'
+      select id, id, 'test@example.org', sub, kind, status, currency, amount, ${now.toISOString()}::timestamptz - age * interval '24 hours'
       from (values
         ('first', 'pro', 'first', 'completed', 'RUB', '300', 65),
         ('renewal', 'pro', 'renewal', 'completed', 'RUB', '300', 30),
