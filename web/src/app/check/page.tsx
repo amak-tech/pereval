@@ -1,3 +1,4 @@
+import Link from "next/link";
 import type { Metadata } from "next";
 import { DiagnosticsClient } from "@/components/check/DiagnosticsClient";
 import { SITE } from "@/content/site";
@@ -27,6 +28,7 @@ export default function CheckPage() {
         Проверьте, работает ли DNS {SITE.name} в браузере, через какие прокси идут запросы и отвечают ли контрольные сервисы. Ниже можно узнать, какой узел обслуживает конкретный сайт.
       </p>
 
+      <Link href="/docs/diagnostics#results">Как читать результаты диагностики</Link>
       <div className="mt-8">
         <DiagnosticsClient />
       </div>

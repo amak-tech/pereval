@@ -67,6 +67,8 @@ export default function SetupIndexPage() {
               Главная
             </Link>
             <span aria-hidden>/</span>
+            <Link href="/docs">Документация</Link>
+            <span aria-hidden>/</span>
             <span className="text-ink font-medium">Настройка устройств</span>
           </nav>
           <p className="eyebrow m-0 mb-3">База знаний · {guides.length} инструкций</p>

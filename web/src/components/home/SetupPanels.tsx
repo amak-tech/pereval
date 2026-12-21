@@ -214,6 +214,10 @@ networksetup -setdnsservers Wi-Fi empty`}</Code>
       label: "Windows",
       content: (
         <>
+          <p className="mb-4 text-sm">
+            <Link href="/docs/windows-10-doh">Windows 10 — настройка DoH через YogaDNS или браузер</Link>.
+            Для Windows 11 выполните следующие шаги.
+          </p>
           <Steps>
             <Step>«Параметры» → «Сеть и Интернет» → ваше подключение («Wi-Fi» или «Ethernet») → «Свойства оборудования».</Step>
             <Step>
@@ -223,14 +227,14 @@ networksetup -setdnsservers Wi-Fi empty`}</Code>
               </div>
             </Step>
             <Step>
-              <strong>Windows 11:</strong> в пункте «DNS через HTTPS» выберите «Вкл. (ручной шаблон)» и укажите шаблон ниже — запросы будут зашифрованы. В Windows 10 этого пункта нет, пропустите шаг.
+              <strong>Windows 11:</strong> в пункте «DNS через HTTPS» выберите «Вкл. (ручной шаблон)» и укажите шаблон ниже — запросы будут зашифрованы.
               <div className="mt-3">
                 <CopyField label="Шаблон DNS через HTTPS (DoH)" value={v.doh} />
               </div>
             </Step>
-            <Step>IPv6 оставьте выключенным и нажмите «Сохранить».</Step>
+            <Step>Нажмите «Сохранить» и перезапустите приложение.</Step>
           </Steps>
-          <Alt title="PowerShell от администратора">
+          <Alt title="Windows 11 · PowerShell от администратора">
             <Code>{`Set-DnsClientServerAddress -InterfaceAlias "Wi-Fi" -ServerAddresses ${v.ip}
 # Windows 11: включить DNS-over-HTTPS для этого сервера
 Add-DnsClientDohServerAddress -ServerAddress ${v.ip} -DohTemplate ${v.doh} -AllowFallbackToUdp $false -AutoUpgrade $true

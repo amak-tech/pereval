@@ -1,3 +1,4 @@
+import { articles } from "@/content/docs";
 import { posts } from "@/content/blog";
 import type { MetadataRoute } from "next";
 import { allDeviceGuides } from "@/content/pseo-devices";
@@ -23,6 +24,8 @@ export default function sitemap(): MetadataRoute.Sitemap {
     page("/dedicated", now, "monthly", 0.7),
     page("/donate", now, "monthly", 0.6),
     page("/services", now, "weekly", 0.8),
+    page("/docs", now, "weekly", 0.9),
+    ...articles.map(a => page("/docs/" + a.slug, now, "monthly", 0.8)),
     page("/setup", now, "monthly", 0.8),
     page("/check", now, "weekly", 0.8),
     page("/blog", new Date(Math.max(...posts.map(p => Date.parse(p.updated)))), "weekly", 0.8),

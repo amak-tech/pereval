@@ -26,6 +26,7 @@ export function SiteFooter() {
           <Link href="/dedicated" className="text-mute no-underline transition-colors hover:text-ink">{SITE.name} Dedicated</Link>
           <Link href="/blog" className="text-mute no-underline transition-colors hover:text-ink">Блог</Link>
           <Link href="/services" className="text-mute no-underline transition-colors hover:text-ink">Каталог сервисов</Link>
+          <Link href="/docs" className="text-mute no-underline transition-colors hover:text-ink">Документация</Link>
           <Link href="/setup" className="text-mute no-underline transition-colors hover:text-ink">Настройка устройств</Link>
           <Link href="/check" className="text-mute no-underline transition-colors hover:text-ink">Диагностика DNS</Link>
           <Link href="/stats" className="text-mute no-underline transition-colors hover:text-ink">Статистика</Link>

@@ -1,6 +1,7 @@
 "use client";
 
 import { useId, useState } from "react";
+import Link from "next/link";
 import { Apple, Monitor, Router, Smartphone } from "lucide-react";
 import { CopyField } from "@/components/CopyButton";
 
@@ -94,11 +95,22 @@ export function DeviceSetup({ dns: primary, backup, appleUrl, profile }: {
               <li>Вставляйте только имя хоста без https:// и номера порта. Нажмите «Сохранить».</li>
             </ol>
             {dns.dotHost ? <CopyField label="Имя хоста частного DNS (DoT)" value={dns.dotHost} /> : null}
+            {dns.dohUrl && (
+              <details className="text-sm">
+                <summary className="cursor-pointer font-medium">Альтернатива — DoH через Intra</summary>
+                <p className="my-3 text-mute">
+                  Если частный DNS недоступен, вставьте этот адрес в настройки Intra.
+                  Приложение занимает VPN-подключение Android. <Link href="/docs/android-doh">Пошаговая инструкция</Link>
+                </p>
+                <CopyField label="DoH URL для Intra" value={dns.dohUrl} />
+              </details>
+            )}
           </>
         ) : null}
         {tab === "desktop" ? (
           <>
             <ol className="prose-pereval m-0 grid gap-1.5 text-sm text-mute">
+              <li>Windows 10. Скопируйте DoH URL ниже и <Link href="/docs/windows-10-doh">настройте YogaDNS или браузер</Link>.</li>
               <li>Windows 11. Откройте «Параметры» → «Сеть и Интернет» → свойства подключения → «Назначение DNS-сервера» → «Изменить». Выберите «Вручную», включите IPv4 и укажите IP ниже. Для DNS через HTTPS выберите ручной шаблон и вставьте DoH URL.</li>
               <li>Для отдельного браузера найдите в настройках «Безопасный DNS» или «DNS через HTTPS». Выберите своего провайдера и вставьте полный DoH URL.</li>
             </ol>

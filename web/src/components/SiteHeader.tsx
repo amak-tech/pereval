@@ -17,7 +17,7 @@ export function SiteHeader() {
         <Link href="/" className="group flex items-center gap-2.5 no-underline text-ink" aria-label={`${SITE.name} — на главную`}>
           <Image src="/favicon.svg" alt="" width={28} height={28} className="rounded-lg ring-1 ring-ink/10 transition-transform duration-150 group-hover:scale-105" priority />
           <span className="text-[15.5px] font-semibold tracking-[-0.02em]">{SITE.name}</span>
-          <span className="hidden rounded-md border border-line bg-panel px-2 py-0.5 font-mono text-[11px] text-mute sm:inline">Smart DNS</span>
+          <span className="hidden rounded-md border border-line bg-panel px-2 py-0.5 font-mono text-[11px] text-mute sm:max-lg:inline xl:inline">Smart DNS</span>
         </Link>
         <nav className="hidden items-center gap-1 lg:flex" aria-label="Основная навигация">
           {NAV.map((n) => (
@@ -25,7 +25,7 @@ export function SiteHeader() {
               key={n.href}
               href={n.href}
               aria-current={isActive(n.href) ? "page" : undefined}
-              className={`rounded-lg px-3 py-1.5 text-[14px] no-underline transition-colors ${
+              className={`rounded-lg px-2 py-1.5 text-[14px] xl:px-2.5 no-underline transition-colors ${
                 isActive(n.href) ? "bg-accent-soft text-accent font-medium" : "text-mute hover:bg-ink/[0.04] hover:text-ink"
               }`}
             >

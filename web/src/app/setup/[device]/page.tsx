@@ -101,7 +101,16 @@ export default async function DeviceSetupPage({ params }: { params: Promise<{ de
       </section>
 
       <Section id="steps" eyebrow="Пошаговая инструкция" title={`Настройка на ${guide.shortName}`}>
+        <p className="mb-5 text-sm leading-relaxed text-mute">
+          Для <Link href="/account">Pro</Link> и <Link href="/account/dedicated">Dedicated</Link> возьмите данные своего устройства в кабинете.
+          Используйте адреса одного комплекта. <Link href="/docs/start#format">Как выбрать формат DNS</Link>
+        </p>
         {guide.content}
+        <nav aria-label="Помощь по настройке" className="mt-5 flex flex-wrap gap-4 text-sm">
+          <Link href="/docs">Документация</Link>
+          <Link href="/docs/diagnostics">DNS не работает</Link>
+          <Link href="/docs/reset">Как отменить изменения</Link>
+        </nav>
       </Section>
 
       {guide.group !== "consoles" ? (

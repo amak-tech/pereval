@@ -186,7 +186,7 @@ const GUIDES: DeviceGuideData[] = [
               Выберите пункт <strong>«Имя хоста поставщика частного DNS»</strong> (в поле нельзя вводить цифры IP — только текстовое доменное имя):
             </p>
             <CopyField label={`Имя хоста DoT (${SITE.name} Free)`} value={FREE_DOT} />
-            <CopyField label={`Шаблон для ${SITE.name} Pro (токен берётся в кабинете)`} value={`<ваш-токен>.${PRO_DOMAIN}`} />
+            <p>Для Pro скопируйте «Имя хоста частного DNS» из <Link href="/account">кабинета</Link>.</p>
           </Step>
           <Step title="Сохраните и проверьте работу">
             <p className="m-0">
@@ -194,6 +194,14 @@ const GUIDES: DeviceGuideData[] = [
             </p>
           </Step>
         </Steps>
+        <aside className="card">
+          <h3 className="font-semibold">Частный DNS не подключается?</h3>
+          <p className="mt-2 text-sm text-mute">
+            Если в вашей сети недоступен порт 853, попробуйте{" "}
+            <Link href="/docs/android-doh">настроить DNS-over-HTTPS на Android через Intra</Link>.
+            Приложение принимает полный URL и использует порт 443.
+          </p>
+        </aside>
       </div>
     ),
     troubleshooting: [
@@ -232,17 +240,25 @@ const GUIDES: DeviceGuideData[] = [
     protocolBadge: "DNS-over-HTTPS (DoH) и IPv4",
     tierNote: "free_and_pro",
     title: `Настройка Smart DNS и DoH в Windows 11 и Windows 10 без VPN — ${SITE.name}`,
-    description: `Пошаговая инструкция по настройке зашифрованного DNS (DoH) ${SITE.name} в Windows 11 и Windows 10 через Параметры или PowerShell для ChatGPT, Cursor, Miro и игр.`,
+    description: `Пошаговая инструкция по настройке зашифрованного DNS (DoH) ${SITE.name} в Windows 11 через параметры системы и в Windows 10 через YogaDNS или браузер.`,
     h1: "Как настроить Smart DNS в Windows 11 и Windows 10 без VPN",
-    lead: "В Windows 11 встроена нативная поддержка зашифрованного протокола DNS-over-HTTPS (DoH) на уровне всей системы — запросы шифруются даже если провайдер перехватывает обычный порт 53. В Windows 10 можно прописать IPv4-адрес сервера в свойствах адаптера или включить DoH в браузере.",
+    lead: "В Windows 11 встроена нативная поддержка зашифрованного протокола DNS-over-HTTPS (DoH) на уровне всей системы — запросы шифруются даже если провайдер перехватывает обычный порт 53. Для Windows 10 используйте YogaDNS или настройте DoH в отдельном браузере.",
     summary: "Штатный шифрованный DNS-over-HTTPS в Windows 11, настройка Windows 10 и готовый скрипт PowerShell.",
     howToSteps: [
       { name: "Откройте параметры сетевого адаптера", text: "Зайдите в «Параметры → Сеть и Интернет → Wi-Fi (или Ethernet) → Свойства оборудования»." },
       { name: "Пропишите адрес предпочтительного DNS IPv4", text: `Нажмите «Изменить» напротив «Назначение DNS-сервера», выберите «Вручную», включите IPv4 и введите ${FREE_IP}.` },
-      { name: "Включите шифрование DNS через HTTPS (Windows 11)", text: `Выберите «Вкл. (ручной шаблон)», вставьте ${FREE_DOH}, оставьте IPv6 выключенным и нажмите «Сохранить».` },
+      { name: "Включите шифрование DNS через HTTPS (Windows 11)", text: `Выберите «Вкл. (ручной шаблон)», вставьте ${FREE_DOH} и нажмите «Сохранить».` },
     ],
     content: (
       <div className="grid gap-5">
+        <aside className="card">
+          <h3 className="font-semibold">У вас Windows 10?</h3>
+          <p className="mt-2 text-sm text-mute">
+            <Link href="/docs/windows-10-doh">Настройте DoH через YogaDNS или браузер</Link>.
+            Для обычного DNS без шифрования откройте <Link href="/docs/reset#windows">свойства адаптера IPv4</Link>.
+            Шаги ниже относятся к Windows 11.
+          </p>
+        </aside>
         <Steps>
           <Step title="Откройте настройки активного подключения">
             <p className="m-0">
@@ -256,18 +272,18 @@ const GUIDES: DeviceGuideData[] = [
             <CopyField label={`Предпочтительный DNS IPv4 (${SITE.name} Free)`} value={FREE_IP} />
             <CopyField label={`Шаблон DNS через HTTPS в Windows 11 (${SITE.name} Free)`} value={FREE_DOH} />
             <p className="m-0 text-sm">
-              <strong>Для подписчиков {SITE.name} Pro:</strong> привяжите текущий домашний IP в <Link href="/account">личном кабинете</Link>, укажите в IPv4 адрес <code>{PRO_IP}</code>, а в поле шаблона DoH — персональную ссылку <code>https://{PRO_DOMAIN}/dns/&lt;ваш-токен&gt;</code>.
+              <strong>Для подписчиков {SITE.name} Pro:</strong> скопируйте IPv4 и персональный шаблон DoH из одного раздела <Link href="/account">кабинета</Link>. При обычном DNS без DoH привяжите внешний IP сети.
             </p>
           </Step>
-          <Step title="Отключите IPv6 для DNS и сохраните">
+          <Step title="Сохраните настройки и проверьте подключение">
             <p className="m-0">
-              Тумблер <strong>IPv6</strong> в этом окне оставьте выключенным, альтернативный DNS — пустым, и нажмите <strong>«Сохранить»</strong>. В Windows 10 поля «DNS через HTTPS» нет — достаточно сохранить IPv4-адрес.
+              В Windows 11 выберите «DNS через HTTPS» → «Вкл. (ручной шаблон)» и вставьте полный URL. Оставьте альтернативный DNS пустым и нажмите <strong>«Сохранить»</strong>.
             </p>
           </Step>
         </Steps>
 
         <div className="card">
-          <h3 className="m-0 text-[16px] font-semibold">Быстрая настройка через PowerShell (от имени администратора)</h3>
+          <h3 className="m-0 text-[16px] font-semibold">Windows 11 через PowerShell (от имени администратора)</h3>
           <p className="m-0 mt-1.5 text-sm text-mute">
             Замените <code>&quot;Wi-Fi&quot;</code> на <code>&quot;Ethernet&quot;</code>, если компьютер подключён кабелем (список адаптеров покажет <code>Get-NetAdapter</code>):
           </p>
@@ -290,7 +306,7 @@ Clear-DnsClientCache
       },
       {
         symptom: "В Windows 10 провайдер подменяет обычные DNS-запросы на порту 53",
-        fix: "Если интернет-провайдер принудительно заворачивает UDP/53 на свой резолвер, настройте шифрованный DNS-over-HTTPS в браузере (/setup/browsers) или на домашнем роутере Keenetic / MikroTik.",
+        fix: "Если интернет-провайдер принудительно заворачивает UDP/53 на свой резолвер, настройте DoH через YogaDNS, в браузере или на домашнем роутере.",
       },
     ],
     popularServiceSlugs: ["chatgpt", "cursor", "jetbrains", "miro", "notion", "spotify", "autodesk", "github-copilot"],
@@ -476,7 +492,7 @@ curl -I https://claude.ai`}</CodeBlock>
       <div className="grid gap-5">
         <div className="card grid gap-3">
           <CopyField label={`URL сервера DNS-over-HTTPS (${SITE.name} Free)`} value={FREE_DOH} />
-          <CopyField label={`Шаблон URL для ${SITE.name} Pro (в кабинете /account)`} value={`https://${PRO_DOMAIN}/dns/<ваш-токен>`} />
+          <p>Для Pro скопируйте полный DoH URL из <Link href="/account">кабинета</Link>.</p>
         </div>
         <Steps>
           <Step title="Google Chrome, Яндекс.Браузер, Brave, Opera, Vivaldi">
@@ -531,7 +547,7 @@ curl -I https://claude.ai`}</CodeBlock>
     summary: "Шифрованный DoH/DoT в KeeneticOS на все устройства дома + автообновление IP по DynDNS для Pro.",
     howToSteps: [
       { name: "Установите компоненты DoT/DoH в KeeneticOS", text: "В веб-интерфейсе my.keenetic.net проверьте наличие компонентов «Прокси-сервер DNS-over-TLS» и «Прокси-сервер DNS-over-HTTPS» в «Общие настройки системы → Изменить набор компонентов»." },
-      { name: "Включите игнорирование DNS провайдера", text: "В разделе «Интернет → Проводной» поставьте галочку «Игнорировать DNS провайдера» и отключите IPv6 на внешнем подключении." },
+      { name: "Включите игнорирование DNS провайдера", text: "В разделе «Интернет → Проводной» поставьте галочку «Игнорировать DNS провайдера» и проверьте DNS, полученные по IPv6." },
       { name: "Добавьте сервер DoH или DoT", text: `Перейдите в «Сетевые правила → Интернет-фильтр → Настройка DNS», добавьте сервер DNS-over-HTTPS ${FREE_DOH} (или персональную ссылку Pro) и сохраните.` },
     ],
     content: (
@@ -542,9 +558,9 @@ curl -I https://claude.ai`}</CodeBlock>
               Откройте веб-панель роутера (<code>http://my.keenetic.net</code> или <code>192.168.1.1</code>) → <strong>«Управление» → «Параметры системы» → «Изменить набор компонентов»</strong>. В разделе «Сетевые функции» убедитесь, что отмечены <strong>«Прокси-сервер DNS-over-HTTPS»</strong> и/или <strong>«Прокси-сервер DNS-over-TLS»</strong>.
             </p>
           </Step>
-          <Step title="Отключите DNS провайдера и IPv6">
+          <Step title="Проверьте DNS провайдера">
             <p className="m-0">
-              Перейдите в <strong>«Интернет» → «Проводной»</strong> (ваше WAN-подключение) и поставьте галочку <strong>«Игнорировать DNS от провайдера»</strong>. Если провайдер выдаёт IPv6, выключите компонент/тумблер IPv6, чтобы телевизоры и смартфоны не уходили к сервисам в обход роутера.
+              Перейдите в <strong>«Интернет» → «Проводной»</strong> (ваше WAN-подключение) и поставьте галочку <strong>«Игнорировать DNS от провайдера»</strong>. Если провайдер выдаёт IPv6, проверьте, какие DNS получают клиенты по IPv6. Сторонний DNS может повлиять на выбор маршрута.
             </p>
           </Step>
           <Step title="Добавьте зашифрованный сервер DoH или DoT">
@@ -613,7 +629,7 @@ curl -I https://claude.ai`}</CodeBlock>
         <Steps>
           <Step title="Импортируйте корневой сертификат Let's Encrypt и настройте DoH">
             <p className="m-0">
-              Откройте <strong>New Terminal</strong> в WinBox или подключитесь по SSH и выполните команды (подходит для RouterOS v7):
+              Сохраните конфигурацию и убедитесь, что межсетевой экран закрывает доступ к DNS роутера из интернета по TCP и UDP 53. Пример рассчитан на один WAN с DHCP. Откройте <strong>New Terminal</strong> в WinBox или подключитесь по SSH и выполните команды (подходит для RouterOS v7):
             </p>
             <CodeBlock>{`# 1. Корневой сертификат ISRG Root X1 для проверки HTTPS
 /tool fetch url="https://letsencrypt.org/certs/isrgrootx1.pem" dst-path=isrgrootx1.pem
@@ -675,7 +691,7 @@ curl -I https://claude.ai`}</CodeBlock>
     summary: "Конфигурация https-dns-proxy в OpenWrt, нативного DoT в ASUSWRT и классического WAN DNS в TP-Link.",
     howToSteps: [
       { name: "Зайдите в веб-интерфейс роутера", text: "Откройте 192.168.1.1 или 192.168.0.1 и перейдите в настройки внешнего подключения WAN / Интернет." },
-      { name: "Отключите автоматический DNS провайдера и IPv6", text: "Переключите получение DNS в ручной режим и выключите раздачу IPv6 в локальную сеть." },
+      { name: "Проверьте DNS провайдера", text: "Переключите получение DNS в ручной режим и проверьте, что по IPv6 не раздаются сторонние DNS." },
       { name: "Пропишите адрес сервера или DoT/DoH", text: `Укажите ${FREE_IP} (в ASUS/OpenWrt — также DoT ${FREE_DOT} или DoH ${FREE_DOH}) и перезапустите подключение.` },
     ],
     content: (
@@ -720,7 +736,7 @@ uci commit https-dns-proxy
     faq: [
       {
         q: "Что вписывать во второе поле «Альтернативный DNS» на роутере, если роутер требует оба поля?",
-        a: `<p>Не вписывайте туда <code>8.8.8.8</code> или <code>1.1.1.1</code>, иначе половина запросов пойдёт мимо прокси! Если прошивка TP-Link не даёт оставить второе поле пустым, проверьте: многие модели позволяют указать основной адрес в первом поле, а при подписке Pro привязать IP и использовать адрес ноды.</p>`,
+        a: `<p>Не вписывайте туда <code>8.8.8.8</code> или <code>1.1.1.1</code>, иначе часть запросов может пройти мимо прокси. Если прошивка TP-Link не даёт оставить второе поле пустым, проверьте: многие модели позволяют указать основной адрес в первом поле, а при подписке Pro привязать IP и использовать адрес ноды.</p>`,
       },
     ],
     priority: 0.76,
@@ -776,7 +792,7 @@ uci commit https-dns-proxy
     troubleshooting: [
       {
         symptom: "После ввода DNS на Xbox всё равно выскакивает 0x80a40401",
-        fix: "Три частые причины: 1) В кабинете Pro не привязан ваш текущий внешний IP (или провайдер сменил динамический IP); 2) На роутере включён IPv6 — в «Параметрах сети» Xbox должно быть написано только «IPv4», а не «IPv4 и IPv6»; 3) Интернет-провайдер перехватывает порт 53 — в этом случае пропишите наш зашифрованный DoH прямо на роутере (например, Keenetic или MikroTik).",
+        fix: "Три частые причины: 1) В кабинете Pro не привязан ваш текущий внешний IP (или провайдер сменил динамический IP); 2) Роутер раздаёт сторонний DNS по IPv6; 3) Интернет-провайдер перехватывает порт 53 — в этом случае пропишите наш зашифрованный DoH прямо на роутере (например, Keenetic или MikroTik).",
       },
       {
         symptom: "Провайдер выдаёт «серый» IP за CGNAT, можно ли привязать его?",
