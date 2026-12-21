@@ -96,6 +96,35 @@ export default async function AdminOverviewPage() {
         </div>
       </Card>
 
+      <Card title="Выручка" actions={<Link href="/admin/billing" className="text-sm">Биллинг →</Link>}>
+        {o.revenue.length ? (
+          <div className="grid gap-3">
+            {o.revenue.map((r) => {
+              const money = (amount: string) => `${fmtN(Number(amount))} ${r.currency}`;
+              return (
+                <div key={r.currency} className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
+                  <Stat label="За всё время" value={money(r.total)} hint={`Платежей за всё время — ${fmtN(r.payments)}`} />
+                  <Stat label="MRR" value={money(r.mrr)} hint={`Активных подписок — ${fmtN(r.subscriptions)}`} tone="ok" />
+                  <Stat label="За 30 дней" value={money(r.last30)} hint={`Предыдущие 30 дней — ${money(r.previous30)}`} />
+                  <Stat label="Средний чек за 30 дней" value={r.average30 === null ? "—" : money(r.average30)} hint={`Платежей за 30 дней — ${fmtN(r.payments30)}`} />
+                  {r.missing > 0 && (
+                    <p className="col-span-full m-0 text-xs text-warn">
+                      Счетов без суммы в {r.currency} — {fmtN(r.missing)}. Они учтены только в количестве.
+                    </p>
+                  )}
+                </div>
+              );
+            })}
+            <p className="m-0 text-xs text-mute">
+              Выручка по оплаченным счетам до комиссий. Возвраты учтены только при смене статуса счёта.
+              MRR — сумма за месяц по исходным счетам действующих подписок с автопродлением, без разовых доплат.
+            </p>
+          </div>
+        ) : (
+          <p className="m-0 text-sm text-mute">Оплаченных счетов пока нет.</p>
+        )}
+      </Card>
+
       <div className="grid min-w-0 grid-cols-1 gap-5 sm:gap-6 lg:grid-cols-2">
         <Card title="DNS за 24 часа">
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
@@ -107,19 +136,12 @@ export default async function AdminOverviewPage() {
             Динамический ACL: {fmtN(o.aclDynamic)} IP · версии policy {o.versions.policy} / acl {o.versions.acl}. Free-кластер — на <Link href="/stats">/stats</Link>.
           </p>
         </Card>
-        <Card title="Деньги за 30 дней" actions={<Link href="/admin/billing" className="text-sm">Биллинг →</Link>}>
-          {o.revenue30d.length ? (
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-              {o.revenue30d.map((r) => (
-                <Stat key={r.currency} label={`Оплачено, ${r.currency}`} value={`${Number(r.amount).toLocaleString("ru-RU")} ${r.currency}`} hint={`${r.count} платежей`} tone="ok" />
-              ))}
-            </div>
-          ) : (
-            <p className="m-0 text-sm text-mute">Оплаченных счетов за 30 дней нет.</p>
-          )}
-          <p className="m-0 mt-3 text-xs text-mute">
-            Вебхуков за 7 дней: {fmtN(o.webhooks.total7d)}, с ошибками: {fmtN(o.webhooks.errors7d)}. Заявок за 7 дней: {fmtN(o.leads7d)} (<Link href="/admin/leads">список</Link>).
-          </p>
+        <Card title="Вебхуки и заявки за 7 дней">
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+            <Stat label="Вебхуков" value={fmtN(o.webhooks.total7d)} />
+            <Stat label="С ошибками" value={<Link href="/admin/billing?errors=1">{fmtN(o.webhooks.errors7d)}</Link>} />
+            <Stat label="Заявок" value={<Link href="/admin/leads">{fmtN(o.leads7d)}</Link>} />
+          </div>
         </Card>
       </div>
 

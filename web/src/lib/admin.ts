@@ -1,3 +1,4 @@
+import { adminRevenue, type Revenue } from "@/lib/admin-revenue";
 import { isIP } from "node:net";
 import { and, asc, desc, eq, gt, ilike, inArray, isNotNull, isNull, lte, notInArray, or, sql as dsql } from "drizzle-orm";
 import { db, schema } from "@/lib/db/client";
@@ -89,7 +90,7 @@ export type AdminOverview = {
   subs: Record<string, number>;
   proxyUsers: number;
   dns: { users24h: number; queries24h: number; devices24h: number };
-  revenue30d: { currency: string; amount: string; count: number }[];
+  revenue: Revenue[];
   leads7d: number;
   mail: { pending: number; failed: number };
   webhooks: { errors7d: number; total7d: number };
@@ -112,7 +113,6 @@ export function agentStale(n: { enabled: boolean; kind: NodeKind; lastSeenAt: Da
 export async function adminOverview(now: Date = new Date()): Promise<AdminOverview> {
   const dayAgo = new Date(now.getTime() - 86_400_000);
   const weekAgo = new Date(now.getTime() - 7 * 86_400_000);
-  const monthAgo = new Date(now.getTime() - 30 * 86_400_000);
   const count = dsql<number>`count(*)::int`;
 
   const [[total], [new24h], [new7d], subsRows, states, [dns], revenue, [leads], mail, [wh], nodes, nodewatch, blockwatch, supercellwatch, cert, policyV, aclV, [acl], audit] = await Promise.all([
@@ -129,15 +129,7 @@ export async function adminOverview(now: Date = new Date()): Promise<AdminOvervi
       })
       .from(schema.tokenActivity)
       .where(gt(schema.tokenActivity.lastSeen, dayAgo)),
-    db()
-      .select({
-        currency: dsql<string>`coalesce(${schema.invoices.currency}, '?')`,
-        amount: dsql<string>`coalesce(sum((${schema.invoices.amount})::numeric),0)::text`,
-        count: count,
-      })
-      .from(schema.invoices)
-      .where(and(inArray(schema.invoices.status, ["completed", "subscription-active"]), gt(schema.invoices.updatedAt, monthAgo)))
-      .groupBy(schema.invoices.currency),
+    adminRevenue(now),
     db().select({ n: count }).from(schema.leads).where(gt(schema.leads.createdAt, weekAgo)),
     outboxStats(),
     db()
@@ -163,7 +155,7 @@ export async function adminOverview(now: Date = new Date()): Promise<AdminOvervi
     subs: Object.fromEntries(subsRows.map((r) => [r.status, r.n])),
     proxyUsers,
     dns: { users24h: dns?.users ?? 0, devices24h: dns?.devices ?? 0, queries24h: dns?.queries ?? 0 },
-    revenue30d: revenue.map((r) => ({ currency: r.currency, amount: r.amount, count: r.count })),
+    revenue,
     leads7d: leads?.n ?? 0,
     mail,
     webhooks: { total7d: wh?.total ?? 0, errors7d: wh?.errors ?? 0 },
