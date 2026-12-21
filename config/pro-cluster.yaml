@@ -21,8 +21,8 @@ pro:
     media:
       note: Музыкальный стриминг Pro — выделенный пул.
       fallback: default
-#    reserve:
-#      note: Карантин — воркер выведен из обслуживания (его выходной IP Google относит к RU/недоступному региону; см. YouTube "GL" перед вводом в пул ai).
+  #    reserve:
+  #      note: Карантин — воркер выведен из обслуживания (его выходной IP Google относит к RU/недоступному региону; см. YouTube "GL" перед вводом в пул ai).
   workers:
     # Для нового воркера достаточно уникальных name и ip, региона и пулов.
     # Actions регистрирует его на CP и выдаёт отдельный ключ из NODE_DEPLOY_SECRET.
@@ -51,3 +51,16 @@ pro:
       name: pwus-ai-4
       region: us
       pools: [ ai ]
+
+  # Резервный контур. publish открывает выбор DNS в кабинете после проверки пар (docs/pro-mirrors.md).
+  backup:
+    domain: ru.pro.pereval.top
+    dns_ip: 87.251.84.124
+    publish: false
+    mirrors: # имя зарубежного воркера -> IPv4 российского зеркала
+      pweu-d-1: 87.251.84.121
+      pwus-d-2: 87.251.84.131
+      pweu-ai-1: 87.251.84.133
+      pweu-ai-2: 87.251.84.134
+      pwus-ai-3: 87.251.84.137
+      pwus-ai-4: 87.251.84.140

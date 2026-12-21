@@ -46,7 +46,7 @@ inspect_dns() {
     "${prefix}800001000100000000${wire:24}c00c00010001"????????0004????????)
       if [ "${data: -8}" = "$expected" ]; then result=ok; else result=wrong-ip; fi ;;
     "${prefix}850001000000000000${wire:24}")
-      if [ "$tier" = pro ]; then result=pro-refused; else result=refused; fi ;;
+      if [ "$tier" = pro ] || [ "$tier" = pro-ru ]; then result=pro-refused; else result=refused; fi ;;
     "${prefix}820001000000000000${wire:24}") result=servfail ;;
     "${prefix}830001000000000000${wire:24}") result=nxdomain ;;
     "${prefix}800001000000000000${wire:24}") result=nodata ;;
@@ -115,6 +115,19 @@ lookup() {
   if grep -Eq '^ipv6_address:|^[0-9a-fA-F]*:' "$tmp/lookup"; then v6=yes; fi
 }
 
+# curl sees the entry address, /ping sees the exit. Accept only the configured pair.
+check_pool_exit() {
+  local remote=$1 body=$2 type mirror exit_ip expected=$1
+  while read -r type mirror exit_ip; do
+    if [ "$type" = pair ] && [ "$mirror" = "$remote" ]; then
+      expected=$exit_ip
+      if [ "$result" != pro ]; then result=mismatch; return; fi
+      break
+    fi
+  done <<< "$config"
+  if [[ "$body" != *"\"nodeIp\":\"$expected\""* ]]; then result=mismatch; fi
+}
+
 probe_http() {
   local test=$1 host=$2 ip=$3 path=/ meta code dns tcp tls first remote mime rc body
   local args=()
@@ -153,7 +166,7 @@ probe_http() {
               *'"tier":"free"'*) result=free ;;
               *'"tier":"pro"'*) result=pro ;;
             esac
-            if [[ "$test" = pool.* && "$body" != *"\"nodeIp\":\"$remote\""* ]]; then result=mismatch; fi ;;
+            if [[ "$test" = pool.* ]]; then check_pool_exit "$remote" "$body"; fi ;;
         esac
       fi ;;
   esac

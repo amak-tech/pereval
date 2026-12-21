@@ -1,3 +1,4 @@
+import { proDns } from "@/lib/pro-dns";
 import { and, asc, desc, eq, gt, isNull, sql as dsql } from "drizzle-orm";
 import { db, schema } from "@/lib/db/client";
 import { env, isMock } from "@/lib/env";
@@ -28,7 +29,8 @@ export type AccountSummary = {
   };
   token: string | null;
   previousToken: { token: string; validUntil: string } | null;
-  dns: { dohUrl: string | null; dotHost: string | null; dnsIp: string; proDomain: string };
+  dns: NonNullable<ReturnType<typeof proDns>>;
+  backupDns?: ReturnType<typeof proDns>;
   boundIps: { id: string; kind: string; ip: string | null; hostname: string | null; label: string; lastResolvedAt: string | null; lastError: string | null; blocked: boolean }[];
   maxBoundIps: number;
   extraIpSlotsPerSub: number;
@@ -82,8 +84,6 @@ export async function accountSummary(userId: string, email: string, detectedIp: 
     .from(schema.tokenActivity)
     .where(and(eq(schema.tokenActivity.userId, userId), gt(schema.tokenActivity.lastSeen, dayAgo)));
 
-  const proDomain = catalog.pro?.domain ?? e.PRO_DOMAIN;
-  const dnsIp = catalog.pro?.dns_ip ?? e.PRO_DNS_IP;
   const regions = availableProRegions();
   const validRegions = new Set(regions.map((r) => r.code));
   const preferredRegion = policy?.preferredRegion && validRegions.has(policy.preferredRegion) ? policy.preferredRegion : null;
@@ -103,12 +103,8 @@ export async function accountSummary(userId: string, email: string, detectedIp: 
     },
     token: active?.token ?? null,
     previousToken: prev ? { token: prev.token, validUntil: new Date(prev.revokedAt!.getTime() + e.TOKEN_ROTATION_GRACE_HOURS * 3_600_000).toISOString() } : null,
-    dns: {
-      dohUrl: active ? `https://${proDomain}/dns/${active.token}` : null,
-      dotHost: active ? `${active.token}.${proDomain}` : null,
-      dnsIp,
-      proDomain,
-    },
+    dns: proDns(active?.token ?? null, false)!,
+    backupDns: proDns(active?.token ?? null, true),
     boundIps: ips.map((b, idx) => ({
       id: b.id,
       kind: b.kind,

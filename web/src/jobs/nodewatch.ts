@@ -1,3 +1,4 @@
+import { fetchMirrorHealth, type MirrorHealth } from "./mirror-health";
 import { nodeInventory, probeTcpDirect, type Tier } from "./node-targets";
 import { eq } from "drizzle-orm";
 import { catalog, type PoolInfo, type WorkerInfo } from "@/lib/catalog";
@@ -39,6 +40,7 @@ export type NodeWatchReport = {
   checkedAt: string;
   defaultMaxClients: number;
   nodes: NodeLoadEntry[];
+  backup?: MirrorHealth | null;
   // Absent in snapshots written before the common TCP check was introduced.
   health?: { tier: Tier; ip: string; reachable: boolean; latencyMs: number | null }[];
 };
@@ -270,13 +272,14 @@ export async function checkNodesLoad(
   const active = inventory.filter((row) => row.monitor);
   const enabled = new Map(active.map((row) => [row.target.tier + ":" + row.target.ip, row]));
   const targets = collectMonitoredTargets(defaultMaxClients).filter((t) => enabled.has(t.tier + ":" + t.ip));
-  const [health, statsList] = await Promise.all([
+  const [health, statsList, backup] = await Promise.all([
     Promise.all(active.map(async ({ target: { tier, ip } }) => {
       const start = performance.now();
       const reachable = await probeTcpDirect(ip);
       return { tier, ip, reachable, latencyMs: reachable ? Math.round(performance.now() - start) : null };
     })),
     Promise.all(targets.map((t) => fetchNodeStats(t.ip, fetcher))),
+    active.some(row => row.target.backupDns) ? fetchMirrorHealth(fetcher) : null,
   ]);
 
   const entries: NodeLoadEntry[] = [];
@@ -364,7 +367,7 @@ export async function checkNodesLoad(
     checkedAt,
     defaultMaxClients,
     nodes: entries,
-    health,
+    health, backup,
   };
   await setSetting(NODEWATCH_STATUS_KEY, report);
 

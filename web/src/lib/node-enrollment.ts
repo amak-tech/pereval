@@ -9,8 +9,8 @@ const registration = z.object({
   secretHash: z.string().regex(/^[0-9a-f]{64}$/),
 }).strict().refine(({ name, kind }) => {
   if (kind === "free_primary") return name === "primary";
-  if (kind === "pro_dns") return name === "pro-dns";
-  return name !== "primary" && name !== "pro-dns";
+  if (kind === "pro_dns") return name === "pro-dns" || name === "pro-dns-ru";
+  return name !== "primary" && name !== "pro-dns" && name !== "pro-dns-ru";
 });
 
 /** Только admin CLI по SSH. Повторный деплой не меняет чужой ключ и не включает отключённую ноду. */

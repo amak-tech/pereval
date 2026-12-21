@@ -19,6 +19,12 @@ def targets(build, pro):
         for worker in cluster["workers"]:
             yield "pro-worker", "pro_worker", worker["name"], worker["ip"], "WORKER_" + worker["secret_env"]
 
+        backup = cluster.get("backup")
+        if backup:
+            yield "pro-dns", "pro_dns", "pro-dns-ru", backup["dns_ip"], "PRO_DNS_RU_SECRET"
+            for name, ip in backup["mirrors"].items():
+                yield "pro-worker", "pro_worker", "mir-" + name, ip, "WORKER_MIR_" + name.upper().replace("-", "_") + "_SECRET"
+
 
 def prepare(build, directory, pro, env):
     directory.mkdir(mode=0o700)

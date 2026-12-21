@@ -6,9 +6,14 @@ export function RouteNode({ route, pending }: { route: ProxyRoute; pending: bool
   const { tier, observed, expected } = route;
   return (
     <div className="grid gap-1 text-[13px]">
+      {route.mirror && (
+        <span className="text-mute">
+          Вход по прогнозу DNS · <strong className="font-mono break-all text-ink">{route.mirror.name} · {route.mirror.ip}</strong>
+        </span>
+      )}
       {observed && (
         <span className="text-ok">
-          Подтверждён · <strong className="font-mono break-all">{nodeLabel(tier, observed)}</strong>
+          Подтверждён выход · <strong className="font-mono break-all">{nodeLabel(tier, observed)}</strong>
         </span>
       )}
       {(!observed || (expected !== undefined && expected !== observed)) && (
@@ -17,7 +22,7 @@ export function RouteNode({ route, pending }: { route: ProxyRoute; pending: bool
           {expected ? (
             <>Ожидается · <strong className="font-mono break-all text-ink">{nodeLabel(tier, expected)}</strong></>
           ) : expected === null ? (
-            "Нет свободного узла, DNS вернёт прямой адрес"
+            route.backup ? "Нет доступного зеркала, DNS вернёт SERVFAIL" : "Нет свободного узла, DNS вернёт прямой адрес"
           ) : pending ? "Проверяем маршрут…" : "Не удалось определить узел"}
         </span>
       )}
@@ -38,7 +43,8 @@ export function ProxyRoutes({ routes, ip, pending, signedIn }: {
         Прокси-узлы {ip && <>для <span className="font-mono break-all">{ip}</span></>}
       </h3>
       <p className="m-0 mt-1 text-xs text-mute">
-        Подтверждённый узел передал проверочный HTTPS-запрос.
+        Проверочный HTTPS-запрос подтверждает выходной узел.
+        {routes.some(r => r.backup) && " Для резервного DNS вход через зеркало указан по расчёту. Проверить IP входа можно скриптом ниже."}
         {" "}Если ответа нет или привязка изменилась, показываем, какой узел сейчас выбрал бы DNS.
         {!dedicated && " Free выбирает его по IP, Pro — по аккаунту с учётом региона."}
       </p>

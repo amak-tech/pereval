@@ -5,7 +5,7 @@ import { useState } from "react";
 import { ArrowRight, CircleCheck, CircleX, LoaderCircle, RefreshCw } from "lucide-react";
 import { MouseTrailCanvas } from "@/components/MouseTrailCanvas";
 import { catalog } from "@/lib/catalog";
-import { BEACON_TIER_NAMES, CONTROL_PROBES, decodeBeacon, type BeaconResult } from "@/lib/diagnostics";
+import { dnsLabel, CONTROL_PROBES, decodeBeacon, type BeaconResult } from "@/lib/diagnostics";
 
 type ProbeState = "idle" | "running" | "ok" | "fail";
 type Probe = { name: string; host: string; url: string; state: ProbeState; ms: number | null };
@@ -95,13 +95,13 @@ export function ConnectivityCheck() {
         "DNS Перевала сейчас не используется в этом браузере (возможен сторонний «Безопасный DNS» или кэш). Откройте подробную диагностику для пошагового решения.";
     } else if (okCount === 0 && beacon.tier !== "dedicated") {
       summaryTone = "err";
-      summaryText = `DNS Перевала (${BEACON_TIER_NAMES[beacon.tier]}) активен, но контрольные сервисы не ответили — похоже на блокировку ТСПУ или закрытый порт 443.`;
+      summaryText = `DNS Перевала (${dnsLabel(beacon)}) активен, но контрольные сервисы не ответили — похоже на блокировку ТСПУ или закрытый порт 443.`;
     } else if (okCount < probes.length) {
       summaryTone = "warn";
-      summaryText = `DNS Перевала (${BEACON_TIER_NAMES[beacon.tier]}) активен, ответили ${okCount} из ${probes.length} сервисов. Проверьте детали на странице диагностики.`;
+      summaryText = `DNS Перевала (${dnsLabel(beacon)}) активен, ответили ${okCount} из ${probes.length} сервисов. Проверьте детали на странице диагностики.`;
     } else {
       summaryTone = "ok";
-      summaryText = `DNS Перевала (${BEACON_TIER_NAMES[beacon.tier]}) активен и все контрольные сервисы отвечают.`;
+      summaryText = `DNS Перевала (${dnsLabel(beacon)}) активен и все контрольные сервисы отвечают.`;
     }
   }
 

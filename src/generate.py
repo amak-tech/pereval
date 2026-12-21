@@ -218,6 +218,7 @@ class ProConfig(Cluster):
         self.domain = None
         self.dns_ip = None
         self.cp_ip = None
+        self.backup = None
         self.categories = []
         self.admin_services = []
 
@@ -685,6 +686,14 @@ def parse(path):
         _parse_pools(pro_raw.get("pools"), where, doc.pro)
         _parse_regions(pro_raw.get("regions"), where, doc.pro)
         _parse_workers(_need(pro_raw, "workers", where, list), where, doc.pro)
+        if "backup" in pro_raw:
+            backup = _need(pro_raw, "backup", where, dict)
+            doc.pro.backup = {
+                "domain": _need(backup, "domain", "pro.backup", str).strip().lower(),
+                "dns_ip": _need(backup, "dns_ip", "pro.backup", str).strip(),
+                "mirrors": _need(backup, "mirrors", "pro.backup", dict),
+                "publish": backup.get("publish", False),
+            }
         doc.pro.categories = _parse_categories(pro_raw.get("categories"), where, "pro")
         admin_svcs_raw = pro_raw.get("admin_services")
         if admin_svcs_raw is not None:
@@ -929,6 +938,31 @@ def public_dedicated(cfg):
                           for loc in cfg.get("locations", []) if cfg["enabled"] and loc["enabled"]]}
 
 
+def validate_backup(doc, forbidden, errors):
+    backup = doc.pro.backup
+    if not backup:
+        return
+    domain = backup["domain"]
+    if not DOMAIN_RE.fullmatch(domain) or domain in {doc.pro.domain, *free_domains(doc), site_domain(doc), check_domain(doc)}:
+        errors.append("pro.backup.domain: нужен отдельный домен резервного DNS")
+    if not isinstance(backup["publish"], bool):
+        errors.append("pro.backup.publish: ожидается true или false")
+    names = {w.name for w in doc.pro.workers}
+    if set(backup["mirrors"]) != names or len(names) != len(doc.pro.workers):
+        errors.append("pro.backup.mirrors: нужно ровно одно зеркало для каждого Pro-воркера")
+    if (any(not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,35}", n) for n in names)
+            or names & ({"pro-dns-ru", "primary", "pro-dns"} | {"mir-" + n for n in names})):
+        errors.append("pro.backup: конфликт или недопустимое имя узла")
+    used = forbidden | {doc.pro.cp_ip} | {w.ip for w in doc.pro.workers}
+    for ip in [backup["dns_ip"], *backup["mirrors"].values()]:
+        try:
+            if not isinstance(ip, str) or str(ipaddress.IPv4Address(ip)) != ip or ip in used:
+                raise ValueError
+            used.add(ip)
+        except ValueError:
+            errors.append("pro.backup: нужен уникальный IPv4 для каждой ноды: %r" % ip)
+
+
 def validate(doc, primary_ip=None):
     errors, warnings = [], []
 
@@ -980,6 +1014,7 @@ def validate(doc, primary_ip=None):
         if doc.pro.dns_ip:
             forbidden.add(doc.pro.dns_ip)
         _validate_cluster(doc.pro, "pro", forbidden, errors, warnings)
+        validate_backup(doc, forbidden, errors)
         pro_ids = _validate_categories(doc.pro.categories, doc.pro.pools, "pro.categories", errors, warnings,
                                        seen, seen_slugs, allow_admin_only=True)
         if doc.pro.admin_services:
@@ -1103,6 +1138,7 @@ def pro_nodes_json(doc):
         ("domain", doc.pro.domain),
         ("dns_ip", doc.pro.dns_ip),
         ("cp_ip", doc.pro.cp_ip),
+        ("backup", doc.pro.backup),
         ("check_domain", check_domain(doc)),
         ("site_origin", doc.meta.get("origin", "").rstrip("/")),
         ("cert_domains", cert_domains(doc)),
@@ -1157,7 +1193,7 @@ def free_policy_map_json(doc, primary_ip):
     return json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
 
 
-def pro_policy_map_json(doc):
+def pro_policy_map_json(doc, backup=None):
     """Карта доменов и пулов для pro_dns.py (каталог Free + Pro + admin_services)."""
     cats = doc.all_categories()
     pub_cats = doc.public_categories(cats)
@@ -1206,6 +1242,9 @@ def pro_policy_map_json(doc):
         )),
         ("domains", domains),
     ])
+    if backup:
+        payload.update(domain=backup["domain"], dns_ip=backup["dns_ip"], check_ip=backup["dns_ip"],
+                       mirrors={w.ip: backup["mirrors"][w.name] for w in doc.pro.workers})
     return json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
 
 
@@ -1251,6 +1290,8 @@ def services_json(doc, primary_ip):
             ("regions", OrderedDict((c, r.as_dict()) for c, r in doc.pro.regions.items())),
             ("workers", [w.as_dict(idx, with_ssh=False) for idx, w in enumerate(doc.pro.workers, 1)]),
         ])
+        if doc.pro.backup and doc.pro.backup["publish"]:
+            pro["backup"] = {k: doc.pro.backup[k] for k in ("domain", "dns_ip", "mirrors")}
     payload = OrderedDict([
         ("meta", OrderedDict([
             ("name", doc.meta.get("name", "")),
@@ -1457,11 +1498,32 @@ def pro_values(doc, base):
         "sni_entries": map_entries(cats, "$ssl_preread_server_name:443", exclude_value="127.0.0.1:9"),
         "host_entries": map_entries(cats, "$host", exclude_value='""'),
         "proxy_check_targets": proxy_check_targets(doc, doc.pro),
+        "mirror_transport": "", "mirror_tls": "", "mirror_http": "",
+        "pro_dns_route": "primary",
         "pro_worker_ips": " ".join(pro_workers_ips),
         "pro_worker_ips_nft": ", ".join(pro_workers_ips),
         "trusted_probe_ips_nft": ", ".join(ipx for ipx in [doc.pro.dns_ip, doc.pro.cp_ip, doc.nodes.primary] if ipx),
     })
     return v
+
+
+def backup_files(doc, tpl_dir, values):
+    backup = doc.pro.backup
+    if not backup:
+        return
+    dns = dict(values, pro_domain=backup["domain"], pro_dns_ip=backup["dns_ip"], pro_dns_route="backup")
+    yield "backup/pro-dns-nginx.conf", render(tpl_dir, "nginx/pro-dns-nginx.conf", dns)
+    yield "backup/pro-policy-map.json", pro_policy_map_json(doc, backup)
+    for worker in doc.pro.workers:
+        mirror = backup["mirrors"][worker.name]
+        pair = dict(values, mirror_ip=mirror, exit_ip=worker.ip, exit_name=worker.name)
+        yield "backup/%s.conf" % mirror, render(tpl_dir, "nginx/pro-mirror.conf", pair)
+        pair.update(
+            mirror_transport=render(tpl_dir, "nginx/pro-mtls.conf", pair),
+            mirror_http="        listen 127.0.0.1:11080 proxy_protocol; set_real_ip_from 127.0.0.1; real_ip_header proxy_protocol;",
+            mirror_tls="        listen 127.0.0.1:11443 proxy_protocol; set_real_ip_from 127.0.0.1;",
+        )
+        yield "backup/%s.conf" % worker.ip, render(tpl_dir, "nginx/pro-worker-nginx.conf", pair)
 
 
 def render(templates_dir, tpl_name, values):
@@ -1588,6 +1650,7 @@ def main(argv=None):
             rendered.extend((out_name, render(tpl_dir, tpl_name, pv)) for tpl_name, out_name, _ in PRO_TEMPLATES)
             rendered.append(("pro-policy-map.json", pro_policy_map_json(doc)))
             rendered.append(("pro-nodes.json", pro_nodes_json(doc)))
+            rendered.extend(backup_files(doc, tpl_dir, pv))
             rendered.append(("pro-service-map.json", service_map_json(doc, pro_routing_cats)))
             rendered.extend(strict_pool_maps(doc, doc.pro, pro_routing_cats, "pro-"))
         catalog = services_json(doc, ip)
@@ -1629,6 +1692,9 @@ def main(argv=None):
         services_path.parent.mkdir(parents=True, exist_ok=True)
         if not a.services_json:
             services_path.with_name("disable-ssh-password.sh").write_bytes(Path(__file__).with_name("disable-ssh-password.sh").read_bytes())
+            # Server-side inventory includes staged mirrors, unlike the public catalog.
+            services_path.with_name("pro-backup.json").write_text(
+                json.dumps({"backup": doc.pro.backup if doc.pro else None}), encoding="utf-8")
             internal = {loc["id"]: loc["dc_id"] for loc in (doc.dedicated or {}).get("locations", []) if loc["enabled"]}
             services_path.with_name("dedicated-locations.json").write_text(json.dumps(internal), encoding="utf-8")
         if not services_path.is_file() or services_path.read_text(encoding="utf-8") != catalog:

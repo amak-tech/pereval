@@ -4,8 +4,8 @@ import Link from "next/link";
 import { useState, useSyncExternalStore } from "react";
 import { ChevronDown, Terminal } from "lucide-react";
 import { CopyButton } from "@/components/CopyButton";
-import { catalog } from "@/lib/catalog";
-import type { BeaconResult, CheckContextResponse } from "@/lib/diagnostics";
+import { catalog, proMirrors } from "@/lib/catalog";
+import { backupActive, type BeaconResult, type CheckContextResponse } from "@/lib/diagnostics";
 
 type OsKey = "windows" | "macos" | "linux";
 
@@ -148,6 +148,8 @@ export function AdvancedCommands({
   let dnsIp = context?.free.dnsIp || catalog.free.dns_ip;
   if (tier === "dedicated" || (tier === "none" && context?.dedicated)) {
     dnsIp = context?.dedicated?.dnsIp ?? "";
+  } else if (backupActive(beacon)) {
+    dnsIp = catalog.pro?.backup?.dns_ip ?? "";
   } else if (tier === "pro" || (tier === "none" && context?.account)) {
     dnsIp = context?.pro?.dnsIp || catalog.pro?.dns_ip || dnsIp;
   }
@@ -216,6 +218,9 @@ export function AdvancedCommands({
               {" · "}Pro-узлы: <code className="text-ink">{Array.from(new Set(proIps)).join(", ")}</code>
             </>
           ) : null}
+          {catalog.pro?.backup && (
+            <>{" · "}Зеркала Pro в России: <code className="text-ink">{proMirrors().map(m => m.ip).join(", ")}</code></>
+          )}
           {context?.dedicated && (
             <>{" · "}Dedicated: <code className="text-ink">{context.dedicated.dnsIp}</code></>
           )}

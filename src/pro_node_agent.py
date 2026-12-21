@@ -103,7 +103,7 @@ def nft_set_literal(ips) -> str:
 PROTECTED_TCP_PORTS = (80, 443, 9339)
 
 
-def render_chain_rules(trusted_ips) -> list:
+def render_chain_rules(trusted_ips, mirror_ip=None) -> list:
     """Правила цепочки input в нужном порядке."""
     ports = "{ " + ", ".join(str(p) for p in PROTECTED_TCP_PORTS) + " }"
     rules = [
@@ -118,6 +118,11 @@ def render_chain_rules(trusted_ips) -> list:
     if trusted:
         rules.append("tcp dport %s ip saddr %s accept" % (ports, nft_set_literal(trusted)))
     rules.append("tcp dport %s drop" % ports)
+    if mirror_ip:
+        # Не добавляем зеркало в trusted_ips: доступ только к mTLS входам своей пары.
+        peer = ipaddress.IPv4Address(mirror_ip)
+        rules.append(f"tcp dport {{ 13080, 13443, 19339 }} ip saddr {peer} accept")
+        rules.append("tcp dport { 13080, 13443, 19339 } drop")
     rules.append("udp dport 443 reject")
     return rules
 
@@ -140,7 +145,7 @@ def render_probe_window(seconds: int = 0) -> str:
     return script
 
 
-def render_table_script(trusted_ips) -> str:
+def render_table_script(trusted_ips, mirror_ip=None) -> str:
     """Полная таблица для `nft -f -` (когда её ещё нет)."""
     lines = [
         "table %s %s {" % (TABLE_FAMILY, TABLE),
@@ -155,14 +160,14 @@ def render_table_script(trusted_ips) -> str:
         "\tchain %s {" % CHAIN,
         "\t\ttype filter hook input priority -10; policy accept;",
     ]
-    for rule in render_chain_rules(trusted_ips):
+    for rule in render_chain_rules(trusted_ips, mirror_ip):
         lines.append("\t\t%s" % rule)
     lines.append("\t}")
     lines.append("}")
     return "\n".join(lines) + "\n"
 
 
-def render_chain_rewrite_script(trusted_ips) -> str:
+def render_chain_rewrite_script(trusted_ips, mirror_ip=None) -> str:
     """Атомарно переписывает правила цепочки (набор не трогает)."""
     # Idempotently upgrade older installations without touching pro_clients.
     lines = [
@@ -173,7 +178,7 @@ def render_chain_rewrite_script(trusted_ips) -> str:
         *["add rule inet pereval_pro probe_nat " + rule for rule in probe_nat_rules(trusted_ips)],
         "flush chain %s %s %s" % (TABLE_FAMILY, TABLE, CHAIN),
     ]
-    for rule in render_chain_rules(trusted_ips):
+    for rule in render_chain_rules(trusted_ips, mirror_ip):
         lines.append("add rule %s %s %s %s" % (TABLE_FAMILY, TABLE, CHAIN, rule))
     return "\n".join(lines) + "\n"
 
@@ -431,12 +436,12 @@ class Agent:
         Возвращает True, если таблица была создана."""
         created = False
         if not self.nft.table_exists():
-            self.nft.apply_script(render_table_script(self.trusted_ips))
+            self.nft.apply_script(render_table_script(self.trusted_ips, self.args.mirror_ip))
             self.nft.sim_table = True
             created = True
             log("nftables table %s %s created (trusted ips: %d)" % (TABLE_FAMILY, TABLE, len(self.trusted_ips)))
         elif rewrite_chain:
-            self.nft.apply_script(render_chain_rewrite_script(self.trusted_ips))
+            self.nft.apply_script(render_chain_rewrite_script(self.trusted_ips, self.args.mirror_ip))
             log("nftables chain %s rules rewritten (trusted ips: %d)" % (CHAIN, len(self.trusted_ips)))
         return created
 
@@ -702,6 +707,7 @@ def parse_args(argv=None):
     )
     p.add_argument("--cp-origin", default=_env("CP_ORIGIN"), help="origin control plane (env CP_ORIGIN)")
     p.add_argument("--node-secret", default=_env("NODE_SECRET"), help="Bearer-секрет узла (env NODE_SECRET)")
+    p.add_argument("--mirror-ip", type=ipaddress.IPv4Address, help="IPv4 зеркала для mTLS")
     p.add_argument("--trusted-ips", default=_env("TRUSTED_IPS", ""),
                    help="IP, которым 80/443 открыты всегда: pro-dns, CP, Free primary (env TRUSTED_IPS, через запятую)")
     p.add_argument("--cp-wait", type=int, default=25, help="wait для long-poll ACL в секундах (по умолчанию 25)")
@@ -724,7 +730,7 @@ def parse_args(argv=None):
 def main(argv=None) -> int:
     args = parse_args(argv)
     if args.print_firewall:
-        print(render_table_script(args.trusted_ips), end="")
+        print(render_table_script(args.trusted_ips, args.mirror_ip), end="")
         return 0
     agent = Agent(args)
     try:

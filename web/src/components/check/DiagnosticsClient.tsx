@@ -28,6 +28,8 @@ import { catalog } from "@/lib/catalog";
 import { SITE } from "@/content/site";
 import {
   BEACON_TIER_NAMES,
+  backupActive,
+  dnsLabel,
   buildSupportReport,
   computeVerdict,
   CONTROL_PROBES,
@@ -58,7 +60,7 @@ type LiveServiceProbe = {
 
 type LiveNodeProbe = {
   error?: string | null;
-  id: "free" | "pro";
+  id: NodeHealthResult["id"];
   label: string;
   host: string;
   state: ProbeState;
@@ -137,6 +139,9 @@ export function DiagnosticsClient() {
     if (catalog.pro?.domain) {
       list.push({ id: "pro", label: "Pro HTTPS", host: catalog.pro.domain, state: "idle", ms: null });
     }
+    if (catalog.pro?.backup) {
+      list.push({ id: "backup", label: "Pro HTTPS · Россия", host: catalog.pro.backup.domain, state: "idle", ms: null });
+    }
     return list;
   });
 
@@ -203,17 +208,19 @@ export function DiagnosticsClient() {
       if (runIdRef.current === myRun) setPoolProbes(Object.fromEntries(entries));
     });
 
-    const nodeTargets: { id: "free" | "pro"; host: string }[] = [{ id: "free", host: freeHost }];
+    const nodeTargets: { id: NodeHealthResult["id"]; host: string }[] = [{ id: "free", host: freeHost }];
     if (proHost) nodeTargets.push({ id: "pro", host: proHost });
+
+    if (catalog.pro?.backup) nodeTargets.push({ id: "backup", host: catalog.pro.backup.domain });
 
     const nodePromises = nodeTargets.map(async (target) => {
       // Do not activate a subscriber's ACL by probing with their personal token.
       const res = target.id === "free"
         ? await checkDoh(catalog.free.doh_url, defaultCheckDomain, catalog.free.dns_ip, BEACON_TIMEOUT_MS)
-        : await runBeaconProbe(`https://${target.host}/ping`).then(p => ({
-            ok: p.state === "ok" && p.tier === "pro", ms: p.ms,
-            error: p.state === "error" ? p.error : p.tier !== "pro" ? "Другой ответ" : null,
-          }));
+        : await runBeaconProbe(`https://${target.host}/ping`).then(p => {
+            const ok = p.state === "ok" && p.tier === "pro" && backupActive(p) === (target.id === "backup");
+            return { ok, ms: p.ms, error: p.state === "error" ? p.error : ok ? null : "Другой ответ" };
+          });
       if (runIdRef.current !== myRun) return;
       setNodeProbes((ns) =>
         ns.map((n) => (n.id === target.id ? { ...n, host: target.host, error: res.error, state: res.ok ? "ok" : "fail", ms: res.ms } : n)),
@@ -458,7 +465,7 @@ export function DiagnosticsClient() {
                   ? "Нет ответа от маячка"
                   : beacon.tier === "none"
                     ? "DNS Перевала не обнаружен"
-                    : `Перевал ${BEACON_TIER_NAMES[beacon.tier]} DNS`}
+                    : `DNS Перевала · ${dnsLabel(beacon)}`}
             </p>
             <p className="m-0 mt-1 font-mono text-xs text-mute">
               {beaconRunning || !beacon

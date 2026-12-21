@@ -17,6 +17,7 @@ const cases = [
   [good.replace("8180", "8380"), "free", "invalid"],
   [refused, "free", "refused"],
   [refused, "pro", "pro-refused"],
+  [refused, "pro-ru", "pro-refused"],
 ];
 
 // Exercise both distributed wire parsers offline. No external DNS or uploads in CI.

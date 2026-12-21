@@ -1,7 +1,11 @@
+import raw from "@/generated/pro-backup.json";
 import net from "node:net";
 import { catalog, type WorkerInfo } from "@/lib/catalog";
 import type { nodes } from "@/lib/db/schema";
 import { isPublicIPv4 } from "@/lib/ip";
+
+// Private configuration is available to jobs and admin even before publication.
+export const proBackup: { domain: string; dns_ip: string; publish: boolean; mirrors: Record<string, string> } | null = raw.backup;
 
 export const tiers = { free: "Free", pro: "Pro", dedicated: "Dedicated" };
 export type Tier = keyof typeof tiers;
@@ -10,7 +14,9 @@ export type NodeTarget = {
   ip: string;
   name: string;
   tier: Tier;
-  kind: "dns" | "worker" | "dedicated";
+  kind: "dns" | "worker" | "mirror" | "dedicated";
+  backupDns?: boolean;
+  peer?: { name: string; ip: string; region?: string };
   pools: string[];
   weight: number;
   probeTcp443: boolean;
@@ -33,7 +39,7 @@ export function nodeInventory<T extends Registration>(nodes: T[]): InventoryRow<
     if (!row) {
       const target: NodeTarget = {
         tier, kind, name, ip, pools: [], weight: 1,
-        probeTcp443: tier !== "pro" || kind !== "worker",
+        probeTcp443: tier !== "pro" || kind === "dns",
         probeHost: tier === "dedicated" ? "" : catalog[tier]?.domain ?? "",
       };
       row = { target, registrations: [], enabled: true, monitor: false };
@@ -53,13 +59,29 @@ export function nodeInventory<T extends Registration>(nodes: T[]): InventoryRow<
     for (const worker of cluster.workers) add(tier, "worker", worker.name || worker.ip, worker.ip.trim(), worker);
   }
 
+  if (proBackup && catalog.pro) {
+    const dns = add("pro", "dns", "pro-dns-ru", proBackup.dns_ip).target;
+    dns.probeHost = proBackup.domain;
+    dns.backupDns = true;
+    for (const worker of catalog.pro.workers) {
+      const ip = proBackup.mirrors[worker.name];
+      if (!ip) continue;
+      const mirror = add("pro", "mirror", "mir-" + worker.name, ip, worker).target;
+      const exit = add("pro", "worker", worker.name, worker.ip).target;
+      mirror.peer = { name: exit.name, ip: exit.ip, region: worker.region };
+      exit.peer = { name: mirror.name, ip };
+    }
+  }
+
   for (const n of nodes) {
     const tier = n.kind === "dedicated" ? "dedicated" : n.kind === "free_primary" ? "free" : "pro";
     const kind = n.kind === "dedicated" ? "dedicated" : n.kind === "pro_worker" ? "worker" : "dns";
-    // The CLI permits registration without an IP. DNS roles have a unique catalog address.
-    const ip = n.ip?.trim() || (tier !== "dedicated" && kind === "dns" ? catalog[tier]?.dns_ip : "") || "";
+    // The CLI permits registration without an IP. Never merge the two Pro DNS roles.
+    const dnsIp = n.kind === "pro_dns" && n.name === "pro-dns-ru" ? proBackup?.dns_ip
+      : tier !== "dedicated" && kind === "dns" ? catalog[tier]?.dns_ip : "";
+    const ip = n.ip?.trim() || dnsIp || "";
     const match = !ip && kind === "worker"
-      ? [...rows.values()].find((r) => r.target.tier === tier && r.target.kind === kind && r.target.name === n.name)
+      ? [...rows.values()].find((r) => r.target.tier === tier && (r.target.kind === kind || r.target.kind === "mirror") && r.target.name === n.name)
       : undefined;
     (match ?? add(tier, kind, n.name, ip)).registrations.push(n);
   }
@@ -70,6 +92,9 @@ export function nodeInventory<T extends Registration>(nodes: T[]): InventoryRow<
     if (active) row.target.name = active.name;
     const ip = row.target.ip;
     row.monitor = row.enabled && isPublicIPv4(ip) && !ip.startsWith("203.0.113.");
+  }
+  for (const { target } of rows.values()) {
+    if (target.peer) target.peer.name = rows.get("pro:" + target.peer.ip)!.target.name;
   }
   return [...rows.values()];
 }

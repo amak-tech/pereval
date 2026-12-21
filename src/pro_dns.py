@@ -32,8 +32,9 @@ SVCB — пустой NOERROR (NODATA), всё остальное форвард
 логи не попадают — только счётчики.
 
 Здоровье воркеров проверяется каждые 5 секунд (TLS ClientHello с SNI на :443 и
-GET /healthz на :80, гистерезис 2/2); все воркеры мертвы — fail-open, считаем
-живыми всех. Состояние пишется в --health-out (pro-health.json).
+GET /healthz на :80, гистерезис 2/2 по умолчанию). Резервный Pro DNS проверяет
+обе пробы через зеркало и при отсутствии рабочих пар отвечает SERVFAIL.
+Состояние пишется в --health-out (pro-health.json).
 """
 
 import argparse
@@ -79,6 +80,7 @@ NGINX_WORKERS_HEADER = "# Обновлено автоматически pereval-
 NGINX_RELOAD_TIMEOUT = 10.0
 
 # Решения по запросу (ключи счётчиков)
+D_SERVFAIL = "servfail"
 D_REFUSED = "refused"            # неизвестная личность / deny / битый запрос
 D_RATELIMIT = "ratelimited"
 D_SYNTH_A = "synth_a"            # подменённая A-запись воркера
@@ -158,6 +160,14 @@ class PolicyMap:
             dict(w) for w in (data.get("workers") or [])
             if isinstance(w, dict) and w.get("ip")
         ]
+        # Ключи HRW и квот остаются адресами выходов. Подмена только на границе DNS.
+        self.mirrors = data.get("mirrors")
+        if self.mirrors is not None:
+            exits = {w["ip"] for w in self.workers}
+            if (not self.mirrors or set(self.mirrors) != exits
+                    or len(set(self.mirrors.values())) != len(exits)
+                    or any(dnscommon.normalize_ip(ip) != ip or ip in exits for ip in self.mirrors.values())):
+                raise ValueError("invalid mirror pairs")
         self.categories = OrderedDict()
         for cat in data.get("categories") or []:
             if isinstance(cat, dict) and cat.get("id"):
@@ -735,7 +745,7 @@ class ProDnsServer:
         self.qps = QpsMeter()
         self.counters = OrderedDict((k, 0) for k in (
             "queries", "udp", "tcp", "dot", "doh",
-            D_SYNTH_A, D_NODATA, D_FORWARD, D_REFUSED, D_RATELIMIT, D_FORMERR, D_DROP,
+            D_SYNTH_A, D_NODATA, D_FORWARD, D_SERVFAIL, D_REFUSED, D_RATELIMIT, D_FORMERR, D_DROP,
             "unknown_identity", "deny_mode", "plain_mode", "proxy_mode",
             "upstream_errors", "dot_no_token", "doh_forbidden", "truncated_udp",
             "over_quota", "policy_updates", "policy_errors", "activity_posts", "activity_post_errors",
@@ -776,6 +786,8 @@ class ProDnsServer:
     def workers(self) -> list:
         """Список воркеров: override из политики (если не null) или из каталога."""
         if self.policy.workers is not None:
+            if self.policy_map.mirrors:
+                return [w for w in self.policy.workers if w.get("ip") in self.policy_map.mirrors]
             return self.policy.workers
         return self.policy_map.workers
 
@@ -817,8 +829,8 @@ class ProDnsServer:
                 ))
 
         self.health.forget_missing(set(self.all_worker_ips))
-        healthy = [w for w in workers if self.health.is_healthy(str(w.get("ip")))]
-        self.fail_open = bool(workers) and not healthy
+        healthy = [w for w in workers if self.route_healthy(w["ip"])]
+        self.fail_open = bool(workers) and not healthy and not self.policy_map.mirrors
         if self.fail_open and not (self.tier == "free" and self.policy_map.primary):
             healthy = list(workers)
         extra_ips = (
@@ -832,6 +844,8 @@ class ProDnsServer:
             self.healthy_by_pool = poolrouting.workers_by_pool(healthy, self.policy_map.pools, extra_ips=extra_ips)
         if self.tier == "free":
             self.last_resort_ips = [self.policy_map.primary] if self.policy_map.primary else list(self.all_worker_ips)
+        elif self.policy_map.mirrors:
+            self.last_resort_ips = [w["ip"] for w in healthy]
         else:
             self.last_resort_ips = list(self.all_worker_ips)
 
@@ -851,7 +865,12 @@ class ProDnsServer:
 
     def reload_policy_map(self):
         try:
-            self.policy_map = PolicyMap.load(self.args.policy_map)
+            updated = PolicyMap.load(self.args.policy_map)
+            if bool(updated.mirrors) != bool(self.policy_map.mirrors):
+                raise ValueError("changing DNS role requires restart")
+            if updated.mirrors != self.policy_map.mirrors:
+                self.health.states.clear()
+            self.policy_map = updated
             if not self.pro_domain:
                 self.pro_domain = self.policy_map.domain
             self.probe_sni = self.policy_map.probe_sni or self.pro_domain
@@ -937,18 +956,28 @@ class ProDnsServer:
 
     # ------------------------------------------------------------- решения
 
+    def route_healthy(self, ip):
+        if self.policy_map.mirrors:
+            state = self.health.states.get(ip)
+            if not state or not state.get("verified"):
+                return False
+        return self.health.is_healthy(ip)
+
+    def entry_ip(self, ip):
+        return self.policy_map.mirrors[ip] if self.policy_map.mirrors else ip
+
     def pick_worker(self, key, pool, region=None, now=None, preview=False):
-        return poolrouting.pick_for_client(
+        ip = poolrouting.pick_for_client(
             key, pool, self.policy_map.pools, self.healthy_by_pool,
             last_resort=self.last_resort_ips, weights=self.weights,
             node_limits=self.node_limits, quota_tracker=self.quota_tracker, now=now,
             preferred_region=region, worker_regions=self.worker_regions, preview=preview,
         )
+        return self.entry_ip(ip) if ip else None
 
     def decide(self, q: dnscommon.Question, ident: Identity, now: float = None):
         """Чистая функция решения: (действие, детали). Действия: refused | ratelimited |
-        forward | synth_a | nodata. Для synth_a детали = IP воркера (или None, если
-        воркеров нет либо квота max_clients исчерпана — тогда форвард в plain DNS)."""
+        forward | synth_a | nodata | servfail. Для synth_a детали = IP входного узла."""
         action, detail, _info = self._decide(q, ident, now)
         return action, detail
 
@@ -966,7 +995,10 @@ class ProDnsServer:
             return D_RATELIMIT, None, None
         if mode == "plain":
             return D_FORWARD, "plain", None
-        # proxy
+        return self._route_proxy(q, ident, now)
+
+    def _route_proxy(self, q: dnscommon.Question, ident: Identity, now: float):
+        """Выбор маршрута без повторного списания QPS и учёта активности."""
         if q.qclass != dnscommon.QCLASS_IN:
             return D_FORWARD, "class", None
         qname_norm = (q.qname or "").strip().rstrip(".").lower()
@@ -1005,6 +1037,8 @@ class ProDnsServer:
             preferred_region = ident.user.get("preferred_region") if self.tier == "pro" else None
             ip = self.pick_worker(sticky_key, info["pool"], preferred_region, now)
             if ip is None:
+                if self.policy_map.mirrors:
+                    return D_SERVFAIL, "no_mirror", info
                 if self.all_worker_ips or self.last_resort_ips:
                     self.counters["over_quota"] += 1
                     return D_FORWARD, "over_quota", info
@@ -1051,8 +1085,8 @@ class ProDnsServer:
                 return resp
 
         action, detail, matched_info = self._decide(q, ident, mono)
-        self.counters[action] += 1
         if action in (D_REFUSED, D_RATELIMIT):
+            self.counters[action] += 1
             return dnscommon.build_refused(wire, q=q)
         if self.tier == "dedicated" and ident.kind == "token" and self.args.applied_file:
             user = self.policy.tokens.get(ident.key)
@@ -1074,10 +1108,11 @@ class ProDnsServer:
                         pass
                     await asyncio.sleep(.05)
                 else:
+                    self.counters[D_SERVFAIL] += 1
                     return dnscommon.build_servfail(wire, q=q)
         # дальше запрос легитимен — учитываем активность (в Pro; admin_only-сервисы не пишем в статистику запросов)
         acl_wait_ev = None
-        if self.tier == "pro":
+        if self.tier == "pro" and action != D_SERVFAIL:
             is_admin_svc = bool(matched_info and matched_info.get("admin_only"))
             acl_wait_ev = self.tracker.record(ident, now, count_activity=not is_admin_svc)
         if action == D_SYNTH_A:
@@ -1090,6 +1125,7 @@ class ProDnsServer:
                 and self.cp is not None
                 and self.args.acl_sync_timeout > 0
             ):
+                routing = self.healthy_by_pool
                 self.counters["acl_sync_waits"] += 1
                 try:
                     await asyncio.wait_for(acl_wait_ev.wait(), timeout=self.args.acl_sync_timeout)
@@ -1097,6 +1133,14 @@ class ProDnsServer:
                         await asyncio.sleep(self.args.acl_sync_grace)
                 except asyncio.TimeoutError:
                     self.counters["acl_sync_timeouts"] += 1
+                # Пока ждали ACL, health_cycle или SIGHUP могли заменить таблицу
+                # маршрутов. Не выдаём старое зеркало ещё на один TTL.
+                if self.policy_map.mirrors and routing is not self.healthy_by_pool:
+                    action, detail, _ = self._route_proxy(q, ident, time.monotonic())
+        self.counters[action] += 1
+        if action == D_SERVFAIL:
+            return dnscommon.build_servfail(wire, q=q)
+        if action == D_SYNTH_A:
             return dnscommon.build_response(
                 wire, [dnscommon.a_record(q.qname, detail, self.args.answer_ttl)], q=q
             )
@@ -1286,17 +1330,20 @@ class ProDnsServer:
             ip = str(w.get("ip"))
             st = self.health.states.get(ip) or {}
             entry = OrderedDict([
-                ("ip", ip),
+                ("ip", self.entry_ip(ip)),
                 ("name", str(w.get("name") or ip)),
                 ("pools", [str(p) for p in (w.get("pools") or [poolrouting.DEFAULT_POOL])]),
-                ("healthy", bool(st.get("healthy", True))),
-                ("status", "up" if st.get("healthy", True) else "down"),
+                ("healthy", self.route_healthy(ip)),
+                ("status", "up" if self.route_healthy(ip) else "down"),
                 ("latency_ms", st.get("latency_ms", 0.0)),
                 ("consecutive_failures", st.get("fails", 0)),
                 ("consecutive_successes", st.get("rises", 0)),
                 ("last_transition_ts", st.get("last_transition_ts", int(self.started_at))),
                 ("last_error", st.get("last_error")),
             ])
+            if self.policy_map.mirrors:
+                entry["name"] = "mir-" + entry["name"]
+                entry["exit_ip"] = ip
             if w.get("region"):
                 entry["region"] = str(w["region"]).strip().lower()
             workers.append(entry)
@@ -1307,7 +1354,7 @@ class ProDnsServer:
             ("policy_source", self.policy.source),
             ("qps", self.qps.qps()),
             ("fail_open", self.fail_open),
-            ("pools", OrderedDict((p, list(ips)) for p, ips in self.healthy_by_pool.items())),
+            ("pools", OrderedDict((p, [self.entry_ip(i) for i in ips]) for p, ips in self.healthy_by_pool.items())),
             ("workers", workers),
         ])
 
@@ -1316,7 +1363,7 @@ class ProDnsServer:
         return {
             "policy_version": self.policy.version,
             "qps": self.qps.qps(),
-            "workers": [{"ip": ip, "healthy": self.health.is_healthy(ip)} for ip in self.all_worker_ips],
+            "workers": [{"ip": self.entry_ip(ip), "healthy": self.route_healthy(ip)} for ip in self.all_worker_ips],
         }
 
     def metrics(self) -> dict:
@@ -1330,7 +1377,7 @@ class ProDnsServer:
             ("by_transport", OrderedDict((k, self.counters[k]) for k in ("udp", "tcp", "dot", "doh"))),
             ("by_mode", OrderedDict((k, self.counters[k + "_mode"]) for k in MODES)),
             ("by_decision", OrderedDict((k, self.counters[k]) for k in (
-                D_SYNTH_A, D_NODATA, D_FORWARD, D_REFUSED, D_RATELIMIT, D_FORMERR, D_DROP))),
+                D_SYNTH_A, D_NODATA, D_FORWARD, D_SERVFAIL, D_REFUSED, D_RATELIMIT, D_FORMERR, D_DROP))),
             ("unknown_identity", self.counters["unknown_identity"]),
             ("dot_no_token", self.counters["dot_no_token"]),
             ("doh_forbidden", self.counters["doh_forbidden"]),
@@ -1358,10 +1405,10 @@ class ProDnsServer:
             ])),
             ("workers", OrderedDict([
                 ("total", len(self.all_worker_ips)),
-                ("healthy", [ip for ip in self.all_worker_ips if self.health.is_healthy(ip)]),
-                ("down", [ip for ip in self.all_worker_ips if not self.health.is_healthy(ip)]),
+                ("healthy", [self.entry_ip(ip) for ip in self.all_worker_ips if self.route_healthy(ip)]),
+                ("down", [self.entry_ip(ip) for ip in self.all_worker_ips if not self.route_healthy(ip)]),
                 ("fail_open", self.fail_open),
-                ("pools", OrderedDict((p, list(ips)) for p, ips in self.healthy_by_pool.items())),
+                ("pools", OrderedDict((p, [self.entry_ip(i) for i in ips]) for p, ips in self.healthy_by_pool.items())),
             ])),
             ("catalog_domains", len(self.policy_map.domains)),
         ])
@@ -1419,11 +1466,13 @@ class ProDnsServer:
         args = self.args
         workers = self.workers()
         now = now_ts()
+        policy_map = self.policy_map
         params_by_ip = {str(w["ip"]): self._worker_probe_params(w) for w in workers}
 
         async def probe(w):
             ip = str(w["ip"])
             timeout, _f, _r = params_by_ip[ip]
+            ip = self.entry_ip(ip)
             (tls_ok, tls_ms, tls_err), (http_ok, http_ms, http_err) = await asyncio.gather(
                 healthcheck.probe_tls_sni(ip, args.worker_tls_port, self.probe_sni, timeout, fallback_sni=None),
                 healthcheck.probe_http_healthz(ip, args.worker_http_port, self.pro_domain, timeout),
@@ -1432,6 +1481,8 @@ class ProDnsServer:
 
         if workers:
             results = await asyncio.gather(*(probe(w) for w in workers), return_exceptions=True)
+            if policy_map is not self.policy_map:
+                return
             for w, res in zip(workers, results):
                 ip = str(w["ip"])
                 name = str(w.get("name") or ip)
@@ -1443,6 +1494,8 @@ class ProDnsServer:
                     _ip, ok, ms, err = res
                     self.health.update(ip, name, ok, ms, err, now,
                                        fail_threshold=fail_thr, rise_threshold=rise_thr)
+                    if ok and policy_map.mirrors:
+                        self.health.states[ip]["verified"] = True
         self.recompute_routing()
         self.limiter.prune()
         keep_nodes = set(self.all_worker_ips)

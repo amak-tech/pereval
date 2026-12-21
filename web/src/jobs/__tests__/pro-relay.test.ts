@@ -70,6 +70,7 @@ it("проходит через TCP-реле до HTTPS-маячка и пров
     expect(await dedicated()).toMatchObject({ ok: true, stage: "beacon" });
     body = JSON.stringify({ ...beacon, nodeIp: "192.0.2.1" });
     expect(await check()).toMatchObject({ ok: false, stage: "beacon" });
+    expect(await probeRelay(ip, "test", host, { port, ca, expectedIp: "192.0.2.1" })).toMatchObject({ ok: true });
     body = "x".repeat(4097);
     expect(await check()).toMatchObject({ ok: false, stage: "http" });
     status = 302;

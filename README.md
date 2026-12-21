@@ -93,6 +93,7 @@ sudo python3 src/update_hosts.py --ip 153.80.200.170 --services /path/to/service
 Параметры локального кеша задаёт [шаблон dnsmasq](templates/dnsmasq/cache-dnsmasq.conf).
 
 - **Free-кластер:** основной узел `153.80.200.170` (DNS, DoH, DoT, сайт-редирект) + прокси-воркеры. Демон `pro_dns.py --tier free` проверяет здоровье воркеров, отдаёт их IP в DNS и переключает DNS/nginx при отказах (fail-open на основной узел).
+- [Резервный DNS Pro и российские зеркала](docs/pro-mirrors.md) — настройка пар nginx stream с mTLS, выпуск сертификатов и проверка перед публикацией.
 - **Пулы воркеров:** в [config/free-cluster.yaml](config/free-cluster.yaml) и [config/pro-cluster.yaml](config/pro-cluster.yaml) воркеры объединяются в пулы. Пул для категории или сервиса задаётся в `services.yaml`. Все домены одного сервиса резолвятся в одну ноду пула (rendezvous-хэш), «тяжёлые» сервисы можно вынести на отдельные машины.
 - **Pro:** DNS-нода `pro.pereval.top` (`src/pro_dns.py`: персональные токены, DoH/DoT, политика из control plane) и прокси-воркеры с nftables-ACL, открытым только для IP подписчиков (`src/pro_node_agent.py`).
 - **Control plane:** сайт, кабинет, биллинг и API — Next.js + PostgreSQL в `web/` (Docker Compose на `pereval.top`).

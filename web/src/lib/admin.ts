@@ -93,7 +93,7 @@ export type AdminOverview = {
   leads7d: number;
   mail: { pending: number; failed: number };
   webhooks: { errors7d: number; total7d: number };
-  nodes: { id: string; name: string; kind: string; ip: string | null; enabled: boolean; lastSeenAt: Date | null; stale: boolean }[];
+  nodes: { id: string; name: string; kind: NodeKind; ip: string | null; enabled: boolean; lastSeenAt: Date | null; stale: boolean }[];
   nodewatch: NodeWatchReport | null;
   blockwatch: BlockWatchReport | null;
   supercellwatch: SupercellWatchReport | null;

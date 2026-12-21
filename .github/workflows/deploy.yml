@@ -1,7 +1,7 @@
 name: Deploy (DNS/proxy nodes)
 
 # Раскатывает конфиги и демоны на Python/nginx-ноды:
-#   * Free-кластер (primary 153.80.200.170 + воркеры из cluster-nodes.json) — всегда;
+#   * Free-кластер (primary 153.80.200.170 + воркеры из cluster-nodes.json) — кроме ручного запуска только для Pro;
 #   * Pro-ноды (pro.dns_ip + pro.workers из config/pro-cluster.yaml) — при deploy_pro=true
 #     Новые ноды регистрируются через SSH на CP. NODE_DEPLOY_SECRET остаётся на runner.
 #   Единый TLS-сертификат раздаёт control plane: Free primary забирает его по FREE_PRIMARY_SECRET.
@@ -18,6 +18,10 @@ on:
         default: true
   workflow_dispatch:
     inputs:
+      pro_only:
+        description: "Развернуть только Pro, пропустить Free (при включённом deploy_pro)"
+        type: boolean
+        default: false
       deploy_pro:
         description: "Также развернуть Pro-ноды (pro-dns + pro-worker)"
         type: boolean
@@ -81,6 +85,7 @@ jobs:
           echo "NODE_SECRETS_DIR=$RUNNER_TEMP/node-credentials" >> "$GITHUB_ENV"
 
       - name: Deploy Free cluster (workers, then primary)
+        if: ${{ !(inputs.deploy_pro && inputs.pro_only) }}
         env:
           SUTTON_IP_ADDRESS: ${{ secrets.SUTTON_IP_ADDRESS }}
           SUTTON_SSH_KEY: ${{ secrets.SUTTON_SSH_KEY }}

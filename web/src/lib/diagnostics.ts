@@ -1,6 +1,7 @@
 import {
   catalog,
   normalizeSearchHost,
+  proMirrors,
   poolLabel,
   serviceSlug,
   type Catalog,
@@ -19,6 +20,7 @@ export type PoolRoutes = Record<string, string | null>;
 
 export type CheckAccountContext = {
   routes?: PoolRoutes;
+  backupRoutes?: PoolRoutes;
   authenticated: true;
   mode: "proxy" | "plain" | "deny";
   subscriptionStatus: string | null;
@@ -68,6 +70,7 @@ export type BeaconResult =
       state: "ok";
       pereval: boolean;
       nodeIp?: string;
+      route?: "primary" | "backup";
       tier: keyof typeof BEACON_TIER_NAMES | "none";
       mode: "proxy" | "none";
       ms: number;
@@ -78,17 +81,39 @@ export type BeaconResult =
       ms: number;
     };
 
-export function decodeBeacon(data: { pereval?: unknown; tier?: unknown; mode?: unknown; nodeIp?: unknown }, ms: number): BeaconResult {
+export function decodeBeacon(data: { pereval?: unknown; tier?: unknown; mode?: unknown; nodeIp?: unknown; route?: unknown }, ms: number): BeaconResult {
   const { tier, mode } = data;
   if (data.pereval === true && mode === "proxy" && (tier === "free" || tier === "pro" || tier === "dedicated")) {
     const nodeIp = typeof data.nodeIp === "string" ? data.nodeIp : undefined;
-    return { state: "ok", pereval: true, tier, mode, ms, nodeIp };
+    const route = tier === "pro" && (data.route === "backup" || data.route === "primary") ? data.route : undefined;
+    return { state: "ok", pereval: true, tier, mode, ms, nodeIp, route };
   }
   return { state: "ok", pereval: false, tier: "none", mode: "none", ms };
 }
 
+export function backupActive(beacon?: BeaconResult | null) {
+  return beacon?.state === "ok" && beacon.tier === "pro" && beacon.route === "backup";
+}
+
+export function dnsLabel(beacon: Extract<BeaconResult, { state: "ok" }>) {
+  if (backupActive(beacon)) return "Pro · резервный в России";
+  if (beacon.tier === "pro" && beacon.route === "primary" && catalog.pro?.backup) return "Pro · основной";
+  return beacon.tier === "none" ? "—" : BEACON_TIER_NAMES[beacon.tier];
+}
+
+// DNS predicts the ingress IP. The pool beacon observes only the outgoing connection.
+export function proPrediction(account: CheckAccountContext | null | undefined, beacon: BeaconResult, pool: string) {
+  if (!backupActive(beacon)) {
+    if (catalog.pro?.backup && (beacon.state !== "ok" || beacon.tier !== "pro" || !beacon.route)) return {};
+    return { expected: account?.routes?.[pool] };
+  }
+  const ip = account?.backupRoutes?.[pool];
+  const mirror = ip ? proMirrors().find(m => m.ip === ip) : undefined;
+  return { backup: true, mirror, expected: ip === null ? null : mirror?.exit.ip };
+}
+
 export type NodeHealthResult = {
-  id: "free" | "pro";
+  id: "free" | "pro" | "backup";
   label: string;
   error?: string | null;
   host: string;
@@ -401,7 +426,7 @@ export function computeVerdict(input: VerdictInput): VerdictResult {
     };
   }
 
-  const tierName = `Перевал ${BEACON_TIER_NAMES[beacon.tier]} DNS`;
+  const tierName = backupActive(beacon) ? "Резервный DNS Pro в России" : `Перевал ${BEACON_TIER_NAMES[beacon.tier]} DNS`;
 
   if (beacon.tier === "dedicated" && okCount < total) {
     return {
@@ -489,7 +514,8 @@ export function computeVerdict(input: VerdictInput): VerdictResult {
     };
   }
 
-  if (input.nodeHealth?.some(n => n.id === beacon.tier && !n.ok)) {
+  const activeNode = backupActive(beacon) ? "backup" : beacon.tier;
+  if (input.nodeHealth?.some(n => n.id === activeNode && !n.ok)) {
     return {
       kind: "partial", tone: "warn", causeLabel: "Не прошла прямая проверка узла",
       title: tierName + " обнаружен, но прямая проверка " + (beacon.tier === "free" ? "DoH" : "HTTPS") + " не прошла",
@@ -569,7 +595,7 @@ export function buildSupportReport(input: SupportReportInput): string {
 
   if (input.beacon.state === "ok") {
     lines.push(
-      `Маячок DNS: tier=${input.beacon.tier}, pereval=${input.beacon.pereval ? "yes" : "no"}, mode=${input.beacon.mode} (${input.beacon.ms} ms)`,
+      `Маячок DNS: tier=${input.beacon.tier}${input.beacon.route ? ", route=" + input.beacon.route : ""}, pereval=${input.beacon.pereval ? "yes" : "no"}, mode=${input.beacon.mode} (${input.beacon.ms} ms)`,
     );
   } else {
     lines.push(`Маячок DNS: error (${input.beacon.error}, ${input.beacon.ms} ms)`);
@@ -582,10 +608,13 @@ export function buildSupportReport(input: SupportReportInput): string {
   };
   const tier = input.beacon.state === "ok" ? input.beacon.tier : "none";
   if (tier !== "dedicated") {
-    const expected = tier === "free" ? input.freeRoutes : tier === "pro" ? input.account?.routes : undefined;
     for (const [pool, p] of Object.entries(input.poolProbes ?? {})) {
       const observed = p.state === "error" ? p.error : p.tier + "/" + nodeName(p.nodeIp);
-      lines.push("Пул " + pool + " · прогноз " + nodeName(expected?.[pool]) + " · результат " + observed + " (" + p.ms + " ms)");
+      const prediction = proPrediction(input.account, input.beacon, pool);
+      const expected = tier === "free" ? input.freeRoutes?.[pool] : tier === "pro" ? prediction.expected : undefined;
+      const ingress = prediction.mirror ? prediction.mirror.name + " → " : "";
+      const forecast = expected === null ? "нет узла" : ingress + nodeName(expected);
+      lines.push("Пул " + pool + " · прогноз " + forecast + " · результат " + observed + " (" + p.ms + " ms)");
     }
   }
 

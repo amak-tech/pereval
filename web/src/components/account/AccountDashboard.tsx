@@ -286,7 +286,7 @@ export function AccountDashboard() {
       </section>
 
       {/* Настройка устройств */}
-      {data.token ? <DeviceSetup dns={data.dns} appleUrl="/api/account/dns.mobileconfig" /> : (
+      {data.token ? <DeviceSetup dns={data.dns} backup={data.backupDns} appleUrl="/api/account/dns.mobileconfig" /> : (
         <section className="card">
           <h2 className="m-0 text-lg font-semibold">Настройка устройств</h2>
           <p className="mt-2 text-mute">Персональные адреса появятся после первой оплаты.</p>

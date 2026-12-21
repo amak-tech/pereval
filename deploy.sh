@@ -130,6 +130,7 @@ CP_ORIGIN по умолчанию = site_origin из services.yaml.
 TLS: один wildcard-сертификат (cert_domains в cluster-nodes.json) выпускается на control plane
 (web/deploy/issue-cert.sh) и раздаётся нодам скриптом cert_sync.py по systemd-таймеру; certbot на нодах не нужен.
 Сайт, кабинет и API (pereval.top) разворачиваются отдельно: web/compose.yaml + .github/workflows/web.yml.
+Резервный контур Pro: отдельные сертификаты и ключи, порядок включения в docs/pro-mirrors.md.
 USAGE
 }
 
@@ -330,6 +331,16 @@ print(f"PRO_DOMAIN={pro.get('domain') or ''}")
 print(f"PRO_DNS_IP={pro.get('dns_ip') or ''}")
 print(f"PRO_CP_IP={pro.get('cp_ip') or ''}")
 worker_lines("PRO_WORKER=", pro.get("workers"))
+backup = pro.get("backup")
+if backup:
+    print("BACKUP_IP=" + backup["dns_ip"])
+    print("BACKUP_DOMAIN=" + backup["domain"])
+    worker_lines("PRO_WORKER=", [
+        {"ip": ip, "name": "mir-" + name, "secret_env": "MIR_" + name.upper().replace("-", "_") + "_SECRET"}
+        for name, ip in backup["mirrors"].items()
+    ])
+    for w in pro["workers"]:
+        print("PAIR=" + w["ip"] + "|" + backup["mirrors"][w["name"]])
 PYMETA
 )
 
@@ -341,6 +352,8 @@ CERT_DOMAINS=$(printf '%s\n' "$CLUSTER_META" | sed -n 's/^CERT_DOMAINS=//p' | he
 PRO_DOMAIN=$(printf '%s\n' "$CLUSTER_META" | sed -n 's/^PRO_DOMAIN=//p' | head -1)
 PRO_DNS_IP=$(printf '%s\n' "$CLUSTER_META" | sed -n 's/^PRO_DNS_IP=//p' | head -1)
 PRO_CP_IP=$(printf '%s\n' "$CLUSTER_META" | sed -n 's/^PRO_CP_IP=//p' | head -1)
+BACKUP_IP=$(printf '%s\n' "$CLUSTER_META" | sed -n 's/^BACKUP_IP=//p')
+BACKUP_DOMAIN=$(printf '%s\n' "$CLUSTER_META" | sed -n 's/^BACKUP_DOMAIN=//p')
 CP_ORIGIN="${CP_ORIGIN:-$SITE_ORIGIN}"
 [[ -n $DOMAIN ]] || die "не удалось определить домен из $CLUSTER_NODES"
 info "DNS-домены Free: $FREE_DOMAINS; сайт: $SITE_ORIGIN"
@@ -452,7 +465,7 @@ resolve_pro_worker_secret_var() {
 
 # LOCAL_STAGE переиспользуется: в архиве допустим только ключ текущей ноды.
 stage_node_env() {
-	local role="$1" ip="$2" secret_env="$3" var="" token=""
+	local role="$1" ip="$2" secret_env="$3" transport="${4:-}" var="" token=""
 	local dst="$LOCAL_STAGE/node.env"
 	rm -f "$dst"
 	[[ $role != worker ]] || return 0
@@ -463,10 +476,13 @@ stage_node_env() {
 	else
 		case "$role" in
 			primary) var=FREE_PRIMARY_SECRET ;;
-			pro-dns) var=PRO_DNS_SECRET ;;
-			pro-worker) var=$(resolve_pro_worker_secret_var "$secret_env") ;;
+			pro-dns) var=${secret_env:-PRO_DNS_SECRET} ;;
+			pro-worker)
+				if [[ $transport == mirror ]]; then var=$secret_env
+				else var=$(resolve_pro_worker_secret_var "$secret_env"); fi ;;
 		esac
 		if [[ -z $var || -z ${!var:-} ]]; then
+			[[ $transport != mirror && $transport != backup ]] || die "$role ($ip): нужен отдельный ключ $var"
 			warn "$role ($ip): секрет не задан, node.env на ноде не обновляется"
 			return 0
 		fi
@@ -477,7 +493,9 @@ stage_node_env() {
 		umask 077
 		printf 'CP_ORIGIN=%s\nNODE_SECRET=%s\n' "$CP_ORIGIN" "$token"
 		case "$role" in
-			pro-dns) printf 'PRO_DNS_IP=%s\nPRO_DOMAIN=%s\n' "$PRO_DNS_IP" "$PRO_DOMAIN" ;;
+			pro-dns)
+				printf 'PRO_DNS_IP=%s\nPRO_DOMAIN=%s\n' "$PRO_DNS_IP" "$PRO_DOMAIN"
+				if [[ $transport == backup ]]; then printf 'NODE_NAME=pro-dns-ru\n'; fi ;;
 			pro-worker) printf 'TRUSTED_IPS=%s,%s,%s\n' "$PRO_DNS_IP" "$PRO_CP_IP" "$CLUSTER_PRIMARY" ;;
 		esac
 	) > "$dst"
@@ -1058,7 +1076,7 @@ REMOTE
 # Установка Pro-ноды: pro-dns (DNS-нода Перевал Pro) или pro-worker (прокси-воркер с nftables-ACL).
 set -euo pipefail
 
-STAGE="$1"; STAMP="$2"; SERVER_IP="$3"; PRO_DOMAIN="$4"; NODE_ROLE="$5"; PRO_DNS_IP="$6"; TRUSTED_IPS="${7:-}"; CP_ORIGIN="${8:-}"
+STAGE="$1"; STAMP="$2"; SERVER_IP="$3"; PRO_DOMAIN="$4"; NODE_ROLE="$5"; PRO_DNS_IP="$6"; TRUSTED_IPS="${7:-}"; CP_ORIGIN="${8:-}"; TRANSPORT="${9:-}"; PEER="${10:-}"
 BACKUP="/var/backups/pereval-pro/$STAMP"
 LIB_DIR="/usr/local/lib/pereval"
 ETC_DIR="/etc/pereval"
@@ -1174,6 +1192,18 @@ if [[ $NODE_ROLE == "pro-dns" ]]; then
 	install -m 0644 "$STAGE/pro-nodes.json"      "$ETC_DIR/pro-nodes.json"
 	install -m 0755 "$STAGE/pro_dns.py"          "$PRO_DNS_DST"
 
+	if [[ $TRANSPORT == backup ]]; then
+		# На резервной ноде собственный публичный сертификат, без ключа сайта.
+		systemctl disable --now pereval-cert-sync.timer >/dev/null 2>&1 || true
+		openssl x509 -in "$SSL_DIR/fullchain.pem" -checkend 86400 -noout || fail "нужен сертификат резервного DNS"
+		openssl verify -purpose sslserver -untrusted "$SSL_DIR/fullchain.pem" "$SSL_DIR/fullchain.pem" || fail "недоверенная цепочка резервного DNS"
+		for host in "$PRO_DOMAIN" "token.$PRO_DOMAIN" "$PEER"; do
+			openssl x509 -in "$SSL_DIR/fullchain.pem" -noout -checkhost "$host" | grep -q 'does match' || fail "сертификат не покрывает $host"
+		done
+		chgrp pereval-dns "$SSL_DIR/privkey.pem" "$SSL_DIR/fullchain.pem"
+		chmod 0640 "$SSL_DIR/privkey.pem"
+		chgrp pereval-dns "$SSL_DIR"; chmod 0750 "$SSL_DIR"
+	else
 	# сертификат: единый wildcard с control plane (cert_sync по таймеру); пока его нет — самоподписанный
 	rm -f /etc/letsencrypt/renewal-hooks/deploy/pereval-pro-dns.sh
 	systemctl disable --now certbot.timer >/dev/null 2>&1 || true
@@ -1222,6 +1252,8 @@ UNIT
 		fi
 	else
 		say "ВНИМАНИЕ: NODE_SECRET пуст — боевой сертификат не получен (web/deploy/issue-cert.sh на CP, затем PRO_DNS_SECRET)"
+	fi
+
 	fi
 
 	# отключение локального dnsmasq (кеширование выполняется внутри pro_dns.py)
@@ -1298,6 +1330,21 @@ elif [[ $NODE_ROLE == "pro-worker" ]]; then
 	for f in pro-worker-nginx.conf cache-dnsmasq.conf pro-nginx-sni-allow.map pro-nginx-host-allow.map pro-service-map.json pro-nodes.json pro_node_agent.py supercell_proxy.py stats_collector.py; do
 		[[ -s "$STAGE/$f" ]] || fail "файл $f не доехал"
 	done
+	PROBE_ARGS=--probe-windows
+	MIRROR_ARGS=()
+	if [[ $TRANSPORT == exit ]]; then MIRROR_ARGS=(--mirror-ip "$PEER"); fi
+	if [[ $TRANSPORT == mirror ]]; then
+		PROBE_ARGS=""
+		for unit in pereval-supercell pereval-stats; do
+			if systemctl is-active --quiet "$unit"; then systemctl disable --now "$unit"; fi
+		done
+	fi
+	if [[ $TRANSPORT == mirror || $TRANSPORT == exit ]]; then
+		purpose=sslserver
+		[[ $TRANSPORT != mirror ]] || purpose=sslclient
+		openssl verify -purpose "$purpose" -CAfile "$ETC_DIR/mtls/ca.pem" "$ETC_DIR/mtls/node.pem" || fail "ошибка mTLS пары $PEER"
+		openssl x509 -noout -checkend 86400 -in "$ETC_DIR/mtls/node.pem" || fail "обновите mTLS пары $PEER"
+	fi
 	# локальный кеширующий dnsmasq на 127.0.0.1:53 (поднимаем ДО nginx reload)
 	rm -f /etc/dnsmasq.d/dnsmasq-geoblock.conf
 	DNSMASQ_NEED_RESTART=0
@@ -1346,9 +1393,9 @@ PYC
 	# Apply the guard on 9443 before nginx can bind it. Upgrade in one nft
 	# transaction, preserving pro_clients and closing any old probe window.
 	mkdir -p /etc/nftables.d
-	python3 "$STAGE/pro_node_agent.py" --trusted-ips "$TRUSTED_IPS" --print-firewall >"$STAGE/pereval-pro.nft"
+	python3 "$STAGE/pro_node_agent.py" --trusted-ips "$TRUSTED_IPS" "${MIRROR_ARGS[@]}" --print-firewall >"$STAGE/pereval-pro.nft"
 	nft -c -f "$STAGE/pereval-pro.nft" || fail "не удалось проверить nftables"
-	python3 "$STAGE/pro_node_agent.py" --trusted-ips "$TRUSTED_IPS" --no-cp || fail "не удалось обновить nftables"
+	python3 "$STAGE/pro_node_agent.py" --trusted-ips "$TRUSTED_IPS" "${MIRROR_ARGS[@]}" --no-cp || fail "не удалось обновить nftables"
 	install -m 0644 "$STAGE/pereval-pro.nft" /etc/nftables.d/pereval-pro.nft
 	if ! grep -q 'nftables.d/pereval-pro.nft' /etc/nftables.conf 2>/dev/null; then
 		printf '\ninclude "/etc/nftables.d/pereval-pro.nft"\n' >>/etc/nftables.conf
@@ -1358,6 +1405,9 @@ PYC
 		ufw allow 80/tcp >/dev/null 2>&1 || true
 		ufw allow 443/tcp >/dev/null 2>&1 || true
 		ufw allow 9339/tcp >/dev/null 2>&1 || true
+		if [[ $TRANSPORT == exit ]]; then
+			for port in 13080 13443 19339; do ufw allow from "$PEER" to any port "$port" proto tcp; done
+		fi
 		# Permit only DNAT from external 443 in UFW, never direct 9443.
 		PROBE_RULE="-A ufw-before-input -p tcp --dport 9443 -m conntrack --ctstate DNAT --ctorigdstport 443 -j ACCEPT"
 		if ! grep -Fxq -- "$PROBE_RULE" /etc/ufw/before.rules; then
@@ -1424,7 +1474,7 @@ Wants=network-online.target
 [Service]
 Type=simple
 EnvironmentFile=$NODE_ENV_DST
-ExecStart=/usr/bin/python3 $AGENT_DST --probe-windows
+ExecStart=/usr/bin/python3 $AGENT_DST $PROBE_ARGS ${MIRROR_ARGS[*]}
 TimeoutStopSec=5
 Restart=always
 RestartSec=3
@@ -1456,24 +1506,27 @@ IOSchedulingClass=idle
 WantedBy=multi-user.target
 UNIT
 	systemctl daemon-reload
-	systemctl enable pereval-pro-agent.service pereval-stats.service pereval-supercell.service >/dev/null 2>&1 || true
-	if [[ $SUPERCELL_NEED_RESTART -eq 0 ]] && systemctl is-active --quiet pereval-supercell.service; then
-		say "pereval-supercell без изменений — оставлен работать без разрыва сессий"
-	else
-		systemctl restart pereval-supercell.service || { journalctl -u pereval-supercell -n 20 --no-pager >&2 || true; fail "pereval-supercell не поднялся"; }
-		say "pereval-supercell перезапущен"
+	systemctl enable pereval-pro-agent.service
+	if [[ $TRANSPORT != mirror ]]; then
+		systemctl enable pereval-stats.service pereval-supercell.service >/dev/null 2>&1 || true
+		if [[ $SUPERCELL_NEED_RESTART -eq 0 ]] && systemctl is-active --quiet pereval-supercell.service; then
+			say "pereval-supercell без изменений — оставлен работать без разрыва сессий"
+		else
+			systemctl restart pereval-supercell.service || { journalctl -u pereval-supercell -n 20 --no-pager >&2 || true; fail "pereval-supercell не поднялся"; }
+			say "pereval-supercell перезапущен"
+		fi
+		systemctl restart pereval-stats.service || { journalctl -u pereval-stats -n 20 --no-pager >&2 || true; fail "pereval-stats не поднялся"; }
 	fi
-	systemctl restart pereval-stats.service || { journalctl -u pereval-stats -n 20 --no-pager >&2 || true; fail "pereval-stats не поднялся"; }
 	if [[ $AGENT_NEED_RESTART -eq 0 ]] && systemctl is-active --quiet pereval-pro-agent.service; then
 		say "pereval-pro-agent без изменений — оставлен работать"
 	else
 		systemctl restart pereval-pro-agent.service || { journalctl -u pereval-pro-agent -n 30 --no-pager >&2 || true; fail "pereval-pro-agent не поднялся"; }
 		say "pereval-pro-agent перезапущен"
 	fi
-	say "pereval-stats перезапущен"
-
 	sleep 1
-	for unit in dnsmasq nginx pereval-pro-agent pereval-stats pereval-supercell; do
+	units=(dnsmasq nginx pereval-pro-agent)
+	if [[ $TRANSPORT != mirror ]]; then units+=(pereval-stats pereval-supercell); fi
+	for unit in "${units[@]}"; do
 		systemctl is-active --quiet "$unit" || fail "$unit не активен"
 	done
 	if command -v dig >/dev/null 2>&1; then
@@ -1508,6 +1561,23 @@ deploy_node() {
 	local node_name="$6"
 	local node_secret_env="${7:-}"   # pro-worker: имя env-переменной с секретом ноды
 
+	# Локальные значения используются также при записи node.env.
+	local PRO_DOMAIN="$PRO_DOMAIN" PRO_DNS_IP="$PRO_DNS_IP" transport="" peer=""
+	if [[ -n $BACKUP_IP && $node_role == pro-dns && $node_ip == "$BACKUP_IP" ]]; then
+		PRO_DOMAIN=$BACKUP_DOMAIN
+		PRO_DNS_IP=$BACKUP_IP
+		node_secret_env=PRO_DNS_RU_SECRET
+		transport=backup
+		peer=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["check_domain"])' "$PRO_NODES")
+	elif [[ -n $BACKUP_IP && $node_role == pro-worker ]]; then
+		local origin mirror
+		while IFS='|' read -r origin mirror; do
+			if [[ $node_ip == "$origin" ]]; then transport=exit; peer=$mirror; break; fi
+			if [[ $node_ip == "$mirror" ]]; then transport=mirror; peer=$origin; PRO_DNS_IP=$BACKUP_IP; break; fi
+		done < <(printf '%s\n' "$CLUSTER_META" | sed -n 's/^PAIR=//p')
+		[[ -n $transport ]] || die "нет пары для $node_ip"
+		[[ -s $BUILD_DIR/backup/$node_ip.conf ]] || die "пересоберите конфигурацию mTLS"
+	fi
 	local target="$node_user@$node_ip"
 	local ctl="/tmp/.geoblock-cm-$$-${#ACTIVE_CTLS[@]}"
 	local ssh_opts=(
@@ -1527,6 +1597,7 @@ deploy_node() {
 	[[ $node_role == "pro-dns" || $node_role == "pro-worker" ]] && is_pro=1
 
 	if ((DRY_RUN)); then
+		[[ -z $transport ]] || info "Pro backup: $transport, peer=$peer"
 		step "Пробный запуск [$node_role: $node_name ($target:$node_port)], изменений не будет"
 		info "SSH-пользователь: $node_user | SSH-ключ: $node_key | порт: $node_port | роль: $node_role"
 		if [[ -n ${NODE_SECRETS_DIR:-} && $node_role != worker ]]; then
@@ -1582,7 +1653,11 @@ DRYPRE
 		fi
 		info "SSH: отключение аутентификации по паролю, если включена ($SSH_HARDEN_SCRIPT)"
 		if ((is_pro)); then
-			if [[ $node_role == "pro-dns" ]]; then
+			if [[ $transport == backup ]]; then
+				info "Резервный DNS: $BUILD_DIR/backup/pro-{dns-nginx.conf,policy-map.json}, отдельный сертификат из /etc/pereval/ssl"
+			elif [[ $transport == mirror ]]; then
+				info "Зеркало: $BUILD_DIR/backup/$node_ip.conf, mTLS из /etc/pereval/mtls, nftables и pereval-pro-agent"
+			elif [[ $node_role == "pro-dns" ]]; then
 				for f in "${PRO_DNS_FILES[@]}" "${LIB_FILES[@]}"; do printf '    %-34s -> %s\n' "$f" "pro-dns ($PRO_DOMAIN)"; done
 				printf '    затем: dnsmasq(cache) :53, resolv.conf, nginx (DoH), pereval-pro-dns (:53/:853/:8057), pereval-cert-sync.timer (единый сертификат с CP: %s)\n' "$CERT_DOMAINS"
 			else
@@ -1709,7 +1784,15 @@ PRE
 		|| die "на сервере $node_ip отсутствует tar после автоустановки"
 
 	prepare_local_stage
-	stage_node_env "$node_role" "$node_ip" "$node_secret_env"
+	# Stage общий для цикла. Всегда возвращаем основные конфиги перед подменой.
+	if ((is_pro)); then
+		cp "$BUILD_DIR"/pro-{dns-nginx.conf,policy-map.json,worker-nginx.conf} "$LOCAL_STAGE/"
+		case "$transport" in
+			backup) cp "$BUILD_DIR"/backup/pro-{dns-nginx.conf,policy-map.json} "$LOCAL_STAGE/" ;;
+			exit|mirror) cp "$BUILD_DIR/backup/$node_ip.conf" "$LOCAL_STAGE/pro-worker-nginx.conf" ;;
+		esac
+	fi
+	stage_node_env "$node_role" "$node_ip" "$node_secret_env" "$transport"
 
 	local stamp
 	stamp=$(date +%Y%m%d-%H%M%S)
@@ -1726,7 +1809,7 @@ PRE
 	if ((is_pro)); then
 		local trusted="$PRO_DNS_IP,$PRO_CP_IP,$CLUSTER_PRIMARY"
 		ssh "${ssh_opts[@]}" "$target" \
-			"$sudo_cmd bash -c 'bash \"$stage/apply-pro.sh\" \"$stage\" \"$stamp\" \"$node_ip\" \"$PRO_DOMAIN\" \"$node_role\" \"$PRO_DNS_IP\" \"$trusted\" \"$CP_ORIGIN\"'" || apply_rc=$?
+			"$sudo_cmd bash -c 'bash \"$stage/apply-pro.sh\" \"$stage\" \"$stamp\" \"$node_ip\" \"$PRO_DOMAIN\" \"$node_role\" \"$PRO_DNS_IP\" \"$trusted\" \"$CP_ORIGIN\" \"$transport\" \"$peer\"'" || apply_rc=$?
 	else
 		ssh "${ssh_opts[@]}" "$target" \
 			"$sudo_cmd bash -c 'bash \"$stage/apply.sh\" \"$stage\" \"$stamp\" \"$node_ip\" \"$DOMAIN\" \"$node_role\" \"$FREE_DOMAINS\" \"$CP_ORIGIN\" \"$CERT_DOMAINS\"'" || apply_rc=$?
@@ -1766,6 +1849,9 @@ if ((DEPLOY_PRO)); then
 		eff_port=$(resolve_worker_port "$w_port")
 		deploy_node "$w_ip" "$eff_user" "$eff_key" "$eff_port" "pro-worker" "$w_name" "$w_secret_env"
 	done
+	if [[ -n $BACKUP_IP ]]; then
+		deploy_node "$BACKUP_IP" "$SSH_USER" "$SSH_KEY" "$SSH_PORT" "pro-dns" "pro-dns-ru"
+	fi
 elif [[ $ROLE == "pro-worker" ]]; then
 	# одиночный воркер: имя и secret_env берём из config/pro-cluster.yaml по IP, если он там описан
 	pw_name="$ROLE-$SERVER_IP"; pw_secret_env=""

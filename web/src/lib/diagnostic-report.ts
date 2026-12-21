@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { catalog } from "@/lib/catalog";
+import { catalog, proMirrors } from "@/lib/catalog";
 import { CONTROL_PROBES } from "@/lib/diagnostics";
 
 const { meta, free, pro } = catalog;
@@ -7,6 +7,7 @@ export const beacon = meta.check_domain ?? "check.pereval.top";
 export const resolvers = [
   ["free", free.domain, free.dns_ip],
   ...(pro ? [["pro", pro.domain, pro.dns_ip]] : []),
+  ...(pro?.backup ? [["pro-ru", pro.backup.domain, pro.backup.dns_ip]] : []),
 ];
 export const targets = [
   ["beacon", beacon],
@@ -17,6 +18,8 @@ export const targets = [
 export const nodes = [
   [free.dns_ip, "free-primary"],
   ...(pro ? [[pro.dns_ip, "pro-dns"]] : []),
+  ...(pro?.backup ? [[pro.backup.dns_ip, "pro-dns-ru"]] : []),
+  ...proMirrors().map(m => [m.ip, m.name]),
   ...[...free.workers, ...pro?.workers ?? []].map(w => [w.ip, w.name]),
 ];
 

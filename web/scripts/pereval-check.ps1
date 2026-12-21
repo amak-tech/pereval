@@ -10,8 +10,10 @@ $config = @'
 @CONFIG@
 '@ -split '\r?\n'
 $nodes = @{}
+$exits = @{}
 foreach ($line in $config) {
     $kind, $address, $label = $line -split ' '
+    if ($kind -eq 'pair') { $exits[$address] = $label }
     if ($kind -eq 'node') { $nodes[$address] = $label }
 }
 $curl = (Get-Command curl.exe -CommandType Application | Select-Object -First 1).Source
@@ -46,7 +48,7 @@ function Test-DnsAnswer([byte[]]$Bytes, $IP, $Tier) {
         return 'wrong-ip'
     }
     if ($data -eq "$($prefix)850001000000000000$question") {
-        if ($Tier -eq 'pro') { return 'pro-refused' }
+        if ($Tier -in @('pro','pro-ru')) { return 'pro-refused' }
         return 'refused'
     }
     if ($data -eq "$($prefix)820001000000000000$question") { return 'servfail' }
@@ -144,6 +146,9 @@ function Invoke-HttpCheck($Test, $Name, $IP) {
                     $data = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($bodyFile))
                     if ($false -eq $data.pereval) { 'direct' }
                     elseif ($true -ne $data.pereval -or $data.mode -ne 'proxy' -or $data.tier -cnotin @('free','pro','dedicated')) { 'invalid' }
+                    elseif ($Test -like 'pool.*' -and $exits.ContainsKey($remote)) {
+                        if ($data.tier -eq 'pro' -and $data.nodeIp -eq $exits[$remote]) { 'pro' } else { 'mismatch' }
+                    }
                     elseif ($Test -like 'pool.*' -and $data.nodeIp -ne $remote) { 'mismatch' }
                     else { $data.tier }
                 } catch { 'invalid' }

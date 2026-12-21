@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { catalog } from "@/lib/catalog";
+import { catalog, proMirrors } from "@/lib/catalog";
 import { beaconQuery } from "@/lib/check-doh";
 import { beacon, nodes, resolvers, targets } from "@/lib/diagnostic-report";
 
@@ -17,6 +17,7 @@ export async function GET(req: Request) {
   const config = [
     ...resolvers.map(r => ["dns", ...r]),
     ...nodes.map(n => ["node", ...n]),
+    ...proMirrors().map(m => ["pair", m.ip, m.exit.ip]),
     ...targets.map(t => ["https", ...t]),
   ];
   // Values become literal script data. Never interpolate request headers, tokens or arbitrary URLs.

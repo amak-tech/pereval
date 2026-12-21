@@ -4,9 +4,11 @@ import { ActionButton } from "@/components/admin/actions";
 import { Card, JsonDetails, ago, fmtD, fmtDt, fmtN } from "@/components/admin/ui";
 import { agentStale, type listNodes } from "@/lib/admin";
 import { formatProRelay } from "@/jobs/pro-relay";
-import { nodeInventory, tiers } from "@/jobs/node-targets";
+import { nodeInventory, proBackup, tiers } from "@/jobs/node-targets";
 import { probeMethod, type BlockWatchReport } from "@/jobs/blockwatch";
 import type { NodeLoadEntry, NodeWatchReport } from "@/jobs/nodewatch";
+import { catalog } from "@/lib/catalog";
+import { currentProbe, mirrorStatuses, roleLabel } from "./mirror-status";
 
 type Props = {
   nodes: Awaited<ReturnType<typeof listNodes>>;
@@ -24,11 +26,14 @@ const mobileLabel = "block text-xs text-mute md:hidden";
 
 function serverRows({ nodes, now, load, block }: Props) {
   const age = (time?: string) => time ? now.getTime() - Date.parse(time) : Infinity;
-  return nodeInventory(nodes).map(({ target: t, registrations, monitor, enabled }) => {
+  const inventory = nodeInventory(nodes);
+  const routes = mirrorStatuses(inventory, now, load, block);
+  return inventory.map(({ target: t, registrations, monitor, enabled }) => {
     const matches = (entry: { tier: string; ip: string }) => entry.tier === t.tier && entry.ip === t.ip;
     const health = monitor ? load?.health?.find(matches) : undefined;
     const stats = monitor ? load?.nodes.find(matches) : undefined;
-    const entry = monitor ? block?.nodes.find(matches) : undefined;
+    const route = t.kind === "mirror" ? routes.get(t.ip) : undefined;
+    const entry = monitor ? currentProbe(t, block?.nodes.find(matches)) : undefined;
     // Older reports inferred Pro availability from traffic alone.
     const ru = entry?.probeTcp443 || entry?.method ? entry : undefined;
     const stale = !!health && age(load?.checkedAt) > 3 * 60_000;
@@ -37,10 +42,10 @@ function serverRows({ nodes, now, load, block }: Props) {
     const config = t.tier === "dedicated"
       ? registrations.find((n) => n.enabled)?.lastHealth as { state?: string; configVersion?: number } | null
       : null;
-    const problem = enabled && (!monitor || stale || health?.reachable === false ||
+    const problem = enabled && (route?.ok === false || !monitor || stale || health?.reachable === false ||
       stats?.overloaded || stats?.reachable === false || ruStale || (ru && ru.status !== "ok") ||
       contactLost || config?.state === "failed");
-    return { t, registrations, enabled, monitor, health, stale, ru, ruStale, stats, problem, contactLost, config };
+    return { t, route, registrations, enabled, monitor, health, stale, ru, ruStale, stats, problem, contactLost, config };
   });
 }
 
@@ -62,6 +67,7 @@ function LoadCell({ stats, stale }: { stats?: NodeLoadEntry; stale: boolean }) {
 export function ServerGroups(props: Props) {
   const { now, load, block } = props;
   const rows = serverRows(props);
+  const mirrors = rows.filter(r => r.route);
   const groups = Object.entries(tiers).map(([id, title]) => {
     const servers = rows.filter(({ t }) => t.tier === id)
       .sort((a, b) => Number(b.problem) - Number(a.problem) || Number(b.enabled) - Number(a.enabled));
@@ -89,7 +95,7 @@ export function ServerGroups(props: Props) {
         </div>
         <p className="m-0 mt-1 text-xs text-mute">
           CP сверяет адрес выхода через каждый пул Pro и через каждый активный Dedicated.
-          Для точек в РФ на время проверки открывается только HTTPS-маячок.
+          На выходных узлах для точек в РФ временно открывается HTTPS-маячок.
           Без подтверждения открытия остаётся ICMP для Pro или TCP/443 для Dedicated.
           Раскройте строку для диагностики и управления.
         </p>
@@ -101,12 +107,22 @@ export function ServerGroups(props: Props) {
             {id === "dedicated" && <Link className="text-sm" href="/admin/dedicated">Управление VPS →</Link>}
           </>
         }>
-          {!servers.length ? <p className="m-0 text-sm text-mute">Нет серверов</p> : (
-            <div className={"hidden px-2 pb-2 text-xs font-medium text-mute md:grid " + columns}>
-              <span>Сервер / IP</span><span>Роль / пулы</span><span>С CP</span><span>Из РФ</span><span>{id === "dedicated" ? "Конфигурация" : "Клиенты · 5 мин"}</span>
+          {id === "pro" && proBackup && (
+            <div className="mb-3 rounded-lg bg-bg px-3 py-2 text-sm">
+              <strong>Российские зеркала · подтверждено {mirrors.filter(r => r.route?.ok).length}/{mirrors.length}</strong>
+              <div className="break-words">Резервный DNS · {proBackup.domain} · {proBackup.publish ? "доступен в кабинете" : "до публикации в кабинете"}</div>
+              <div className="text-xs text-mute">
+                Проверки HTTP и TLS с резервного DNS · {load?.backup ? fmtDt(new Date(load.backup.updated_at * 1000)) : "нет данных"}.
+                {" "}Выход проверяется по HTTPS с CP. Для зеркал из внешних сетей РФ проверяется только ICMP.
+              </div>
             </div>
           )}
-          {servers.map(({ t, registrations, enabled, monitor, health, stale, ru, ruStale, stats, contactLost, config }) => {
+          {!servers.length ? <p className="m-0 text-sm text-mute">Нет серверов</p> : (
+            <div className={"hidden px-2 pb-2 text-xs font-medium text-mute md:grid " + columns}>
+              <span>Сервер / IP</span><span>Роль / пулы</span><span>С CP</span><span>Из РФ</span><span>{id === "dedicated" ? "Конфигурация" : id === "pro" && proBackup ? "Клиенты · 5 мин / маршрут" : "Клиенты · 5 мин"}</span>
+            </div>
+          )}
+          {servers.map(({ t, route, registrations, enabled, monitor, health, stale, ru, ruStale, stats, contactLost, config }) => {
             const method = ru?.method ?? probeMethod(t);
             const probe = ru?.ruProbe;
             const skew = ru?.trafficSkew;
@@ -118,16 +134,22 @@ export function ServerGroups(props: Props) {
               ? probe.ok === 0 ? "Нет ответа" : probe.ok === probe.total ? "Доступен" : "Частично"
               : ru && statusLabels[ru.status];
             const ruOk = relays ? !ru?.publicProbe?.error && probe?.responded && probe.ok === probe.total : ru?.status === "ok";
-            const role = t.kind === "worker" ? "Прокси" : t.kind === "dedicated" ? "DNS + прокси" : t.tier === "free" ? "DNS · Primary" : "DNS";
+            const role = roleLabel(t);
+            const region = t.peer?.region && (catalog.pro?.regions?.[t.peer.region]?.name ?? t.peer.region);
             const inactive = !enabled ? "Отключён" : !monitor ? "Нет публичного IPv4" : null;
             return (
-              <details key={t.ip || t.name} className="group border-t border-line open:bg-bg">
+              <details id={t.ip ? t.tier + "-" + t.ip : undefined} key={t.ip || t.name}
+                className="group scroll-mt-20 border-t border-line open:bg-bg target:bg-panel-elevated">
                 <summary className={"grid cursor-pointer list-none grid-cols-2 items-center gap-2 px-2 py-3 text-sm hover:bg-panel-elevated [&::-webkit-details-marker]:hidden " + columns}>
                   <span className="min-w-0 break-all font-semibold">{t.name}
                     <span className="block font-mono text-xs font-normal text-mute">{t.ip || "Без IP"}</span>
                   </span>
-                  <span>{role}
+                  <span className="min-w-0 break-words">{role}
                     <span className="block text-xs text-mute">{t.pools.join(", ")}</span>
+                    {t.peer && <span className="block break-words text-xs">
+                      {t.kind === "mirror" ? "Выход → " : "Зеркало ← "}{t.peer.name}{region && " · " + region}
+                      <span className="block font-mono text-mute">{t.peer.ip}</span>
+                    </span>}
                     {contactLost && <span className="block text-xs text-warn">Давно нет контакта</span>}
                   </span>
                   <span className={inactive || !health ? "text-mute" : stale ? "text-warn" : health.reachable ? "text-ok" : "font-semibold text-err"}>
@@ -143,7 +165,12 @@ export function ServerGroups(props: Props) {
                     {inactive ? "—" : !ru ? "Ожидание" : ruStale ? "Устарело" : ruLabel}
                     {monitor && <span className="block text-xs text-mute">{method}{probe?.responded ? " · " + probe.ok + "/" + probe.total : ""}</span>}
                   </span>
-                  {t.tier === "dedicated" ? (
+                  {route ? (
+                    <span className={route.ok ? "text-ok" : enabled ? "text-warn" : "text-mute"}>
+                      <span className={mobileLabel}>Маршрут</span>
+                      {route.label}
+                    </span>
+                  ) : t.tier === "dedicated" ? (
                     <span className={config?.state === "failed" ? "text-err" : ""}>
                       <span className={mobileLabel}>Конфигурация</span>
                       {config?.state === "failed" ? "Ошибка" : config?.state === "applied" ? "Применена" : "—"}
@@ -156,9 +183,15 @@ export function ServerGroups(props: Props) {
                   <div className="min-w-0 break-words">
                     <strong>Диагностика</strong>
                     {monitor && <Link className="ml-3 text-xs" href={"/admin/infra/blockwatch?method=all&ip=" + encodeURIComponent(t.ip)}>История узла</Link>}
+                    {t.peer && <div>
+                      {t.kind === "mirror" ? "Выход → " : "Зеркало ← "}
+                      <a href={"#pro-" + t.peer.ip}>{t.peer.name} · {t.peer.ip}</a> · nginx stream + mTLS
+                    </div>}
+                    {route?.detail && <div>{route.detail}</div>}
                     {health && <div>TCP/443 · {fmtDt(load?.checkedAt)} · {health.reachable ? "есть ответ" : "нет ответа"}</div>}
                     {relays && <div className="my-2">
                       <strong>HTTPS через {tiers[t.tier]} с CP</strong>
+                      {ruStale && <span className="text-warn"> · Устарело</span>}
                       {relays.map(r => <div key={r.pool} className={r.ok ? "" : "text-warn"}>
                         {formatProRelay(r)}
                         {r.host && <div className="text-xs text-mute">{r.host}/ping</div>}

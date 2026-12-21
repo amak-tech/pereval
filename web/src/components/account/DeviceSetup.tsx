@@ -4,12 +4,27 @@ import { useId, useState } from "react";
 import { Apple, Monitor, Router, Smartphone } from "lucide-react";
 import { CopyField } from "@/components/CopyButton";
 
-export function DeviceSetup({ dns, appleUrl, profile }: {
-  dns: { dohUrl?: string | null; dotHost?: string | null; dnsIp?: string | null };
+type Dns = { dohUrl?: string | null; dotHost?: string | null; dnsIp?: string | null };
+const preference = "pereval.pro.dns";
+
+export function DeviceSetup({ dns: primary, backup, appleUrl, profile }: {
+  dns: Dns;
+  backup?: Dns | null;
   appleUrl: string;
   profile?: string;
 }) {
   const heading = useId();
+  // Кабинет загружает настройки после входа. На устройстве сохраняем только выбор маршрута.
+  const [useBackup, setBackup] = useState(() => {
+    try { return !!backup && localStorage.getItem(preference) === "backup"; }
+    catch { return false; }
+  });
+  const dns = useBackup && backup ? backup : primary;
+  function selectBackup(selected: boolean) {
+    setBackup(selected);
+    try { localStorage.setItem(preference, selected ? "backup" : "primary"); }
+    catch { /* При запрете хранения выбор действует до перезагрузки. */ }
+  }
   const [tab, setTab] = useState<"apple" | "android" | "desktop" | "router">("apple");
   const tabs = [
     { id: "apple" as const, label: "iPhone / iPad / Mac", icon: Apple },
@@ -23,6 +38,23 @@ export function DeviceSetup({ dns, appleUrl, profile }: {
         Настройка устройств{profile && <span className="break-words"> · {profile}</span>}
       </h3>
       <p className="mt-1 text-sm text-mute">Персональные адреса — ваш ключ доступа. Не публикуйте их.</p>
+      {backup && (
+        <fieldset className="mt-4 min-w-0">
+          <legend className="text-sm font-semibold">DNS для этого устройства</legend>
+          <div className="mt-2 grid gap-2 sm:grid-cols-2">
+            {[false, true].map((reserve) => (
+              <label key={String(reserve)} className={`flex cursor-pointer items-start gap-3 rounded-xl border p-3 text-sm ${useBackup === reserve ? "border-accent bg-accent-soft" : "border-line"}`}>
+                <input type="radio" name={heading} className="mt-1 accent-accent" checked={useBackup === reserve} onChange={() => selectBackup(reserve)} />
+                <span>
+                  <strong className="block">{reserve ? "Резервный · Россия" : "Основной"}</strong>
+                  <span className="text-mute">{reserve ? "Через российское зеркало в выбранный регион" : "Напрямую к зарубежному узлу"}</span>
+                </span>
+              </label>
+            ))}
+          </div>
+          <p className="mt-2 text-sm text-mute">Выбор меняет адреса и профиль ниже. Чтобы переключиться, обновите DNS на устройстве или установите новый профиль Apple.</p>
+        </fieldset>
+      )}
       {profile && <p className="mt-2 text-sm text-mute">
         {tab === "router" ? "При настройке по IP используется привязка сети. Для отдельного профиля на роутере с поддержкой DoH используйте URL ниже." :
           "Если на устройстве уже настроен Pro, замените его адрес или профиль на Dedicated."}
@@ -48,7 +80,7 @@ export function DeviceSetup({ dns, appleUrl, profile }: {
               <li>На iPhone или iPad откройте «Настройки» → «Профиль загружен» → «Установить». Если пункта нет, откройте «Основные» → «VPN и управление устройством».</li>
               <li>На Mac откройте скачанный файл. В системных настройках найдите «Управление устройством» или «Профили», выберите профиль и нажмите «Установить».</li>
             </ol>
-            <a href={appleUrl} className="btn-primary w-fit">
+            <a href={useBackup && backup ? appleUrl + "?route=backup" : appleUrl} className="btn-primary w-fit">
               Скачать профиль для Apple
             </a>
             {dns.dohUrl ? <CopyField label="DoH URL (если настраиваете вручную)" value={dns.dohUrl} /> : null}

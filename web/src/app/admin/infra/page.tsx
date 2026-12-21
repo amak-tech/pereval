@@ -1,3 +1,4 @@
+import { proBackup } from "@/jobs/node-targets";
 import type { Metadata } from "next";
 import { requireAdminPage } from "@/lib/admin-auth";
 import { getBlockWatchStatus, getDefaultNodeMaxClients, getNodeWatchStatus, getSupercellWatchStatus, listNodes } from "@/lib/admin";
@@ -145,6 +146,7 @@ export default async function AdminInfraPage() {
             ["PUBLIC_ORIGIN", e.PUBLIC_ORIGIN],
             ["Free DNS", `${catalog.free.domain} → ${e.FREE_DNS_IP}`],
             ["Pro DNS", `${catalog.pro?.domain ?? e.PRO_DOMAIN} → ${catalog.pro?.dns_ip || e.PRO_DNS_IP || "?"}`],
+            ["Резервный DNS Pro · Россия", proBackup ? proBackup.domain + " → " + proBackup.dns_ip : "не настроен"],
             ["Каталог", `${totalServices()} сервисов, ${catalog.categories.length} категорий, ${totalDomains()} доменов (services.yaml)`],
             ["Grace / ACL TTL / IP на аккаунт", `${e.GRACE_DAYS} дн. / ${e.ACL_DYNAMIC_TTL_MINUTES} мин / ${e.MAX_BOUND_IPS}`],
             ["Google OAuth", e.AUTH_GOOGLE_ID ? "включён" : "выключен"],

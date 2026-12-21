@@ -639,7 +639,9 @@ class SupercellProxyServer:
 
     async def handle_client(self, client_reader: asyncio.StreamReader, client_writer: asyncio.StreamWriter) -> None:
         peer_ip = self._peer_ip(client_writer)
-        if self._active_conns >= self._max_conns or self.per_ip_conns.get(peer_ip, 0) >= self.args.max_conns_per_ip:
+        # Локальный mTLS-вход объединяет клиентов. Их лимит проверяет nginx на зеркале.
+        over_limit = peer_ip != "127.0.0.1" and self.per_ip_conns.get(peer_ip, 0) >= self.args.max_conns_per_ip
+        if self._active_conns >= self._max_conns or over_limit:
             self.counters["rejected_limit"] += 1
             await self._safe_close(client_writer)
             return

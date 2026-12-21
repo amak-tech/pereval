@@ -87,12 +87,15 @@ async function loadAccountContext(userId: string, detectedIp: string | null): Pr
 
   const proDomain = catalog.pro?.domain ?? e.PRO_DOMAIN;
 
+  const headers = { "X-Check-User": userId, "X-Check-Region": policy?.preferredRegion ?? "" };
+  const [routes, backupRoutes] = await Promise.all([
+    mode === "proxy" && catalog.pro ? previewRoutes(proDomain, headers) : {},
+    mode === "proxy" && catalog.pro?.backup ? previewRoutes(catalog.pro.backup.domain, headers) : undefined,
+  ]);
   return {
     authenticated: true,
-    routes: mode === "proxy" && catalog.pro ? await previewRoutes(proDomain, {
-      "X-Check-User": userId,
-      "X-Check-Region": policy?.preferredRegion ?? "",
-    }) : {},
+    routes,
+    backupRoutes,
     mode,
     subscriptionStatus: sub?.status ?? null,
     ipBound,

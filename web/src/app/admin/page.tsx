@@ -1,3 +1,5 @@
+import { nodeInventory } from "@/jobs/node-targets";
+import { mirrorStatuses, roleLabel } from "./infra/mirror-status";
 import {familyOverview} from "@/lib/family-admin";
 import type { Metadata } from "next";
 import Link from "next/link";
@@ -13,12 +15,21 @@ export default async function AdminOverviewPage() {
   await requireAdminPage();
   const now = new Date();
   const o = await adminOverview(now);
+  const inventory = nodeInventory(o.nodes);
+  const routes = mirrorStatuses(inventory, now, o.nodewatch, o.blockwatch);
+  const nodeTargets = new Map(inventory.flatMap(row => row.registrations.map(n => [n.id, row.target] as const)));
   const staleNodes = o.nodes.filter((n) => n.stale);
   const overloadedNodes = (o.nodewatch?.nodes ?? []).filter((n) => n.overloaded);
   const blockedNodes = (o.blockwatch?.nodes ?? []).filter((n) => n.status === "blocked" || n.status === "degraded" || n.status === "skewed" || n.status === "down");
   const failedSupercell = (o.supercellwatch?.upstreams ?? []).filter((u) => !u.ok);
   const supercellCollisions = o.supercellwatch?.collisions ?? [];
   const problems: { text: string; href: string }[] = [];
+  for (const { target: t } of inventory) {
+    const route = t.kind === "mirror" && routes.get(t.ip);
+    if (route && !route.ok) problems.push({
+      text: t.name + " → " + t.peer?.name + " · " + route.label, href: "/admin/infra#pro-" + t.ip,
+    });
+  }
   const {provider,servers}=await familyOverview();
   const issues=servers.filter(s=>s.operation==="needs_attention").length;
   if(issues||provider&&(provider.level!=="ok"||provider.orphans.length||now.getTime()-provider.at>1800000))problems.push({text:"Dedicated · задач на проверку "+issues+" · NetGrid "+(provider?.level??"нет данных"),href:"/admin/dedicated"});
@@ -115,17 +126,24 @@ export default async function AdminOverviewPage() {
       <div className="grid min-w-0 grid-cols-1 gap-5 sm:gap-6 lg:grid-cols-2">
         <Card title="Ноды" actions={<Link href="/admin/infra" className="text-sm">Инфраструктура →</Link>}>
           <Table head={["Нода", "Тип", "IP", "Контакт"]} empty="Ноды не зарегистрированы — добавьте на странице «Инфраструктура».">
-            {o.nodes.map((n) => (
-              <tr key={n.id}>
-                <td className="font-semibold">
-                  {n.name}
-                  {!n.enabled ? <Badge tone="mute">off</Badge> : null}
-                </td>
-                <td>{n.kind}</td>
-                <td className="whitespace-nowrap font-mono">{n.ip ?? "—"}</td>
-                <td className={n.stale ? "text-err" : "text-ok"}>{ago(n.lastSeenAt, now)}</td>
-              </tr>
-            ))}
+            {o.nodes.map((n) => {
+              const t = nodeTargets.get(n.id)!;
+              return (
+                <tr key={n.id}>
+                  <td className="font-semibold">
+                    {n.name}
+                    {!n.enabled ? <Badge tone="mute">off</Badge> : null}
+                  </td>
+                  <td>
+                    {t.peer || t.backupDns ? <Link href={"/admin/infra#pro-" + t.ip}>{roleLabel(t)}</Link> : n.kind}
+                    {t.peer && <div className="text-xs">{t.kind === "mirror" ? "→ " : "← "}{t.peer.name}</div>}
+                    {t.kind === "mirror" && <div className="text-xs">{routes.get(t.ip)?.label}</div>}
+                  </td>
+                  <td className="whitespace-nowrap font-mono">{t.ip || "—"}</td>
+                  <td className={!n.enabled ? "text-mute" : n.stale ? "text-err" : "text-ok"}>{ago(n.lastSeenAt, now)}</td>
+                </tr>
+              );
+            })}
           </Table>
           <p className="m-0 mt-3 text-xs text-mute">
             Сертификат: {o.cert ? `${o.cert.daysLeft} дн. (до ${fmtDt(o.cert.notAfter)})` : "нет на CP"} · Почта: в очереди {o.mail.pending}, не доставлено {o.mail.failed}.

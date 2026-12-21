@@ -45,6 +45,7 @@ export type Catalog = {
   pro: {
     domain: string;
     dns_ip: string;
+    backup?: { domain: string; dns_ip: string; mirrors: Record<string, string> };
     doh_url_template: string;
     dot_host_template: string;
     max_clients?: number | null;
@@ -66,6 +67,16 @@ export type Catalog = {
 };
 
 export const catalog = raw as unknown as Catalog;
+
+export function proMirrors() {
+  const pro = catalog.pro;
+  const mirrors = pro?.backup?.mirrors;
+  if (!pro || !mirrors) return [];
+  return pro.workers.flatMap(worker => {
+    const ip = mirrors[worker.name];
+    return ip ? [{ ip, name: "mir-" + worker.name, exit: worker }] : [];
+  });
+}
 
 export function freeCategories(): CatalogCategory[] {
   return catalog.categories.filter((c) => c.tier === "free");

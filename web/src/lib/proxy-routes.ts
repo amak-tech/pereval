@@ -1,5 +1,5 @@
 import { catalog } from "@/lib/catalog";
-import type { BeaconResult, CheckContextResponse } from "@/lib/diagnostics";
+import { proPrediction, type BeaconResult, type CheckContextResponse } from "@/lib/diagnostics";
 
 type Tier = "free" | "pro" | "dedicated";
 export type PoolProbes = Record<string, BeaconResult>;
@@ -10,6 +10,8 @@ export type ProxyRoute = {
   categories: string[];
   observed?: string;
   expected?: string | null;
+  backup?: boolean;
+  mirror?: { name: string; ip: string };
 };
 
 export function nodeLabel(tier: Tier, ip: string): string {
@@ -66,7 +68,7 @@ export function proxyRoutes(
       rows.push({
         tier, pool, categories,
         observed: probe?.state === "ok" && probe.tier === tier ? probe.nodeIp : undefined,
-        expected: tier === "free" ? ctx?.free.routes?.[pool] : ctx?.account?.routes?.[pool],
+        ...(tier === "free" ? { expected: ctx?.free.routes?.[pool] } : proPrediction(ctx?.account, beacon, pool)),
       });
     }
   }

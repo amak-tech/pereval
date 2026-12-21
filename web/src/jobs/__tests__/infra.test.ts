@@ -6,13 +6,22 @@ import { agentStale } from "@/lib/admin";
 import { catalog } from "@/lib/catalog";
 import { withProbeWindow } from "@/lib/probe-window";
 import { getSetting, setSetting } from "@/lib/settings";
-import { nodeInventory, probeTcpDirect, type Registration } from "../node-targets";
+import { nodeInventory, probeTcpDirect, proBackup, type Registration } from "../node-targets";
+import { fetchMirrorHealth } from "../mirror-health";
+import { mirrorStatuses } from "@/app/admin/infra/mirror-status";
 import { checkNodesLoad, type NodeWatchReport } from "../nodewatch";
 import {
   checkNodesBlocking, classifyNodeBlockStatus, collectBlockWatchTargets,
   probeAdhocIps, probeFromRussia, probeWindowFromRussia, formatBlockWatchLine, type BlockWatchReport,
 } from "../blockwatch";
 
+vi.mock("@/generated/pro-backup.json", async () => {
+  const { catalog } = await import("@/lib/catalog");
+  return { default: { backup: {
+    domain: "backup.example.org", dns_ip: "192.0.2.1", publish: false,
+    mirrors: Object.fromEntries(catalog.pro!.workers.map((w, i) => [w.name, "192.0.2." + (2 + i)])),
+  } } };
+});
 vi.mock("../blockwatch-history", () => ({ saveBlockwatchHistory: vi.fn(), withBlockwatchLock: (run: () => unknown) => run() }));
 vi.mock("@/lib/probe-window", () => ({
   withProbeWindow: vi.fn(async (id: string, measure: (deadline: number) => Promise<unknown>) =>
@@ -30,8 +39,13 @@ vi.mock("../pro-relay", async (original) => {
     probeRelay: async (_ip: string, pool: string, host: string, opts: {tier: string}) =>
       ({ pool, host, ok: opts.tier === "dedicated", stage: "beacon", latencyMs: 42, error: null }),
     probeProRelays: (target: Parameters<typeof relay.probeProRelays>[0]) =>
-      relay.probeProRelays(target, async (_ip, pool, host) =>
-        ({ pool, host, ok: true, stage: "beacon", latencyMs: 42, error: null })),
+      relay.probeProRelays(target, async (ip, pool, host, opts) => {
+        if (target.kind === "mirror") {
+          expect(ip).toBe(target.ip);
+          expect(opts?.expectedIp).toBe(target.peer?.ip);
+        }
+        return { pool, host, ok: true, stage: "beacon", latencyMs: 42, error: null };
+      }),
   };
 });
 vi.mock("@/lib/settings", () => ({
@@ -80,6 +94,18 @@ function probes(received: number[], relayFailures = 0) {
   };
   return { requests, opts: { fetcher, token: "", pollDelaysMs: [0], recheckDelayMs: 0 } };
 }
+
+const exits = catalog.pro!.workers;
+const snapshot = {
+  domain: proBackup!.domain, updated_at: +now / 1000,
+  workers: exits.map(w => ({
+    ip: proBackup!.mirrors[w.name]!, exit_ip: w.ip, healthy: true, latency_ms: 23, last_error: null,
+  })),
+};
+const registrations = [
+  { ...dedicated, name: "pro-dns-ru", kind: "pro_dns" as const },
+  ...exits.flatMap(w => [w.name, "mir-" + w.name].map(name => ({ ...dedicated, name, kind: "pro_worker" as const }))),
+].map(n => ({ ...n, id: n.name, ip: null, lastHealth: null, tenantUserId: null }));
 
 describe("инфраструктура", () => {
   it("совмещает каталог и регистрацию, учитывает повторное использование адреса и отключение", () => {
@@ -189,11 +215,37 @@ describe("инфраструктура", () => {
     } finally { vi.unstubAllEnvs(); }
   });
 
+  it("отдельно регистрирует резервный DNS и связывает зеркала с выходами до публикации", () => {
+    const rows = nodeInventory(registrations);
+    const dns = rows.find(r => r.target.backupDns)!;
+    expect(dns.target).toMatchObject({ ip: proBackup!.dns_ip, probeHost: proBackup!.domain });
+    expect(dns.registrations).toHaveLength(1);
+    expect(rows.find(r => r.target.ip === catalog.pro!.dns_ip)?.registrations).toHaveLength(0);
+    expect(rows.filter(r => r.target.kind === "mirror")).toHaveLength(exits.length);
+    for (const w of exits) {
+      const ip = proBackup!.mirrors[w.name];
+      const mirror = rows.find(r => r.target.ip === ip)!;
+      expect(mirror.registrations).toHaveLength(1);
+      expect(mirror.target).toMatchObject({ kind: "mirror", pools: w.pools, peer: { name: w.name, ip: w.ip } });
+      expect(rows.find(r => r.target.ip === w.ip)?.target.peer?.ip).toBe(ip);
+    }
+  });
+
+  it("отбрасывает отчёт чужого DNS, ошибку и повторяющиеся IP", async () => {
+    for (const body of [{ ...snapshot, domain: "wrong.example.org" }, { ...snapshot, workers: snapshot.workers.concat(snapshot.workers) }, {}]) {
+      expect(await fetchMirrorHealth(async () => Response.json(body))).toBeNull();
+    }
+    expect(await fetchMirrorHealth(async () => { throw new Error("timeout"); })).toBeNull();
+  });
+
   it("проверяет одинаковый набор адресов с CP и из РФ и отображает оба отчёта", async () => {
     const { opts, requests } = probes([]);
     vi.mocked(probeTcpDirect).mockClear();
-    await checkNodesLoad(now, async () => Response.json({ online_users_5m: 1, stream_5m: { sessions: 12, preread_timeout: 7 } }));
+    await checkNodesLoad(now, async url => String(url) === "https://backup.example.org/pro-health.json"
+      ? Response.json(snapshot) : Response.json({ online_users_5m: 1, stream_5m: { sessions: 12, preread_timeout: 7 } }));
     const load = vi.mocked(setSetting).mock.calls.find(([key]) => key === "nodewatch:status")![1] as NodeWatchReport;
+    expect(load.backup?.workers).toEqual(snapshot.workers);
+    expect(load.nodes.some(n => snapshot.workers.some(w => w.ip === n.ip))).toBe(false);
     expect(load.health?.some((h) => h.ip === catalog.free.dns_ip)).toBe(true);
     expect(load.health?.some((h) => h.ip === dedicated.ip)).toBe(true);
     expect(vi.mocked(probeTcpDirect).mock.calls.map(([ip]) => ip)).toEqual(load.health?.map((h) => h.ip));
@@ -205,7 +257,7 @@ describe("инфраструктура", () => {
     expect(requests.filter(r => r.type !== "dns").every(r => r.locations.length === 2)).toBe(true);
     expect(requests.filter(r => r.type !== "dns").map(r => r.target)).toEqual(load.health?.map(h => h.ip));
     for (const n of block.nodes) {
-      if (n.tier === "pro" && n.kind === "worker") {
+      if (n.tier === "pro" && (n.kind === "worker" || n.kind === "mirror")) {
         expect(n.proHttps?.map(r => r.pool)).toEqual(n.pools);
       } else expect(n.proHttps).toBeUndefined();
     }
@@ -217,8 +269,38 @@ describe("инфраструктура", () => {
     expect(requests.find((r) => r.target === dedicated.ip)?.measurementOptions).toEqual({
       protocol: "HTTPS", port: 443, request: { host: expect.stringMatching(/^check-dedicated-watch-proxy\./), method: "GET", path: "/ping" },
     });
-    const render = (time: Date) => renderToStaticMarkup(createElement(ServerGroups, { nodes: [dedicated], now: time, load, block }));
+    const nodes = [dedicated, ...registrations];
+    const render = (time: Date) => renderToStaticMarkup(createElement(ServerGroups, { nodes, now: time, load, block }));
     const html = render(now);
+    expect(html).toContain("Резервный DNS · Россия");
+    expect(html).toContain("до публикации в кабинете");
+    expect(html).toContain("подтверждено " + exits.length + "/" + exits.length);
+    expect(html).toContain("Зеркало · Россия");
+    expect(html).toContain("Проверка с DNS · 23 мс");
+    const first = snapshot.workers[0]!;
+    expect(html).toContain('href="#pro-' + first.exit_ip + '"');
+    expect(html).toContain('href="#pro-' + first.ip + '"');
+    const row = block.nodes.find(n => n.ip === first.ip)!;
+    expect(row.method).toBe("ICMP");
+    expect(row.publicProbe).toBeUndefined();
+    expect(row.proHttps?.[0]?.exitIp).toBe(first.exit_ip);
+    const inventory = nodeInventory(nodes);
+    const changed = { ...block, nodes: [{ ...row, proHttps: row.proHttps!.map(r => ({ ...r, exitIp: first.ip })) }] };
+    expect(mirrorStatuses(inventory, now, load, changed).get(first.ip)?.label).toBe("Ожидание HTTPS");
+    const failed = { ...block, nodes: [{ ...row, proHttps: row.proHttps!.map(r => ({ ...r, ok: false })) }] };
+    expect(mirrorStatuses(inventory, now, load, failed).get(first.ip)?.label).toBe("Выход не подтверждён");
+    const old = { ...block, nodes: [{ ...row, checkedAt: new Date(+now - 41 * 60_000).toISOString() }] };
+    expect(mirrorStatuses(inventory, now, load, old).get(first.ip)?.label).toBe("HTTPS устарел");
+    expect(mirrorStatuses(inventory, now, null, block).get(first.ip)?.label).toBe("Нет данных DNS");
+    const check = (update: Partial<typeof load.backup>) =>
+      mirrorStatuses(inventory, now, { ...load, backup: { ...load.backup!, ...update } }, block).get(first.ip);
+    expect(check({ updated_at: snapshot.updated_at - 181 })?.label).toBe("Данные устарели");
+    expect(check({ workers: [{ ...first, exit_ip: first.ip }] })?.label).toBe("Другой выход в DNS");
+    expect(check({ workers: [{ ...first, healthy: false, last_error: "timeout" }] })).toMatchObject({
+      label: "Исключено из DNS", detail: expect.stringContaining("timeout"),
+    });
+    const disabled = nodeInventory(nodes.map(n => n.name === exits[0]!.name ? { ...n, enabled: false } : n));
+    expect(mirrorStatuses(disabled, now, load, block).get(first.ip)?.label).toBe("Выход отключён");
     expect(html).toContain("/admin/infra/blockwatch");
     expect(html).toContain("HTTPS через Dedicated с CP");
     expect(html).toContain("Сервер подтвердил закрытие");

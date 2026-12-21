@@ -3,6 +3,7 @@ import { catalog } from "@/lib/catalog";
 import type { NodeTarget } from "./node-targets";
 
 export type ProRelayResult = {
+  exitIp?: string;
   pool: string;
   host: string | null;
   ok: boolean | null;
@@ -24,7 +25,7 @@ export function matchesRelay(body: string, tier: "free" | "pro" | "dedicated", i
 // sent in SNI and Host. Never follow redirects.
 export function probeRelay(
   ip: string, pool: string, host: string,
-  { port = 443, ca, timeoutMs = 8_000, tier = "pro" }: { tier?: "pro" | "dedicated"; port?: number; ca?: string; timeoutMs?: number } = {},
+  { port = 443, ca, timeoutMs = 8_000, tier = "pro", expectedIp = ip }: { expectedIp?: string; tier?: "pro" | "dedicated"; port?: number; ca?: string; timeoutMs?: number } = {},
 ): Promise<ProRelayResult> {
   const started = performance.now();
   const signal = AbortSignal.timeout(timeoutMs);
@@ -55,7 +56,7 @@ export function probeRelay(
       });
       res.on("end", () => {
         stage = "beacon";
-        finish(matchesRelay(Buffer.concat(chunks).toString("utf8"), tier, ip)
+        finish(matchesRelay(Buffer.concat(chunks).toString("utf8"), tier, expectedIp)
           ? null : "Маячок не подтвердил выход через этот узел");
       });
     });
@@ -70,22 +71,25 @@ export function probeRelay(
 }
 
 export async function probeProRelays(target: NodeTarget, probe = probeRelay): Promise<ProRelayResult[] | undefined> {
-  if (target.tier !== "pro" || target.kind !== "worker") return;
+  if (target.tier !== "pro" || (target.kind !== "worker" && target.kind !== "mirror")) return;
   // A registration alone cannot be identified as Pro by /api/check/ping.
-  const known = catalog.pro?.workers.some(w => w.ip === target.ip);
+  const exitIp = target.kind === "mirror" ? target.peer?.ip : target.ip;
+  const known = catalog.pro?.workers.some(w => w.ip === exitIp);
   const pools = target.pools.length ? target.pools : ["default"];
   return Promise.all(pools.map(async (pool): Promise<ProRelayResult> => {
     const host = catalog.meta.proxy_checks?.[pool];
     if (!host || !known) {
       return { pool, host: host ?? null, ok: null, stage: "config", latencyMs: null,
+        ...(target.kind === "mirror" ? { exitIp } : {}),
         error: "В каталоге нет Pro-воркера или маячка пула" };
     }
-    return probe(target.ip, pool, host);
+    const result = await probe(target.ip, pool, host, { expectedIp: exitIp });
+    return target.kind === "mirror" ? { ...result, exitIp } : result;
   }));
 }
 
 export function formatProRelay(result: ProRelayResult): string {
   const timing = result.latencyMs === null ? "" : " · " + result.latencyMs + " мс";
   const detail = result.ok ? "выход подтверждён" : result.stage.toUpperCase() + " · " + result.error;
-  return result.pool + " · " + detail + timing;
+  return result.pool + (result.exitIp ? " → " + result.exitIp : "") + " · " + detail + timing;
 }

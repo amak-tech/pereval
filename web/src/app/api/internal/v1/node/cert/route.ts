@@ -16,6 +16,9 @@ const CERT_KINDS = new Set(["free_primary", "pro_dns"]);
 export async function GET(req: Request) {
   return handle(async () => {
     const node = await authenticateNode(req);
+    if (node.kind === "pro_dns" && node.name === "pro-dns-ru") {
+      throw new HttpError(403, "У резервного DNS отдельный сертификат.", "forbidden");
+    }
     if (node.kind !== "dedicated" && !CERT_KINDS.has(node.kind)) throw new HttpError(403, "Нода этого типа сертификат не получает.", "forbidden");
     const cert = node.kind === "dedicated" ? await loadDedicatedCert(node) : await loadPublishedCert();
     if (!cert) throw new HttpError(404, "Сертификат на control plane ещё не выпущен.", "no_certificate");
