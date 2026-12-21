@@ -1,12 +1,13 @@
 import type { Metadata } from "next";
 import { DedicatedLink } from "@/components/dedicated/DedicatedLink";
-import { ArrowDown, Gauge, KeyRound, Mail, Sparkles, UserRound, Zap } from "lucide-react";
+import { ArrowDown, Gauge, KeyRound, Mail, Route, Sparkles, UserRound, Zap } from "lucide-react";
 import { Faq } from "@/components/Faq";
 import { JsonLd } from "@/components/JsonLd";
 import { MountainPassBackdrop } from "@/components/MountainPassBackdrop";
 import { MouseTrailCanvas } from "@/components/MouseTrailCanvas";
 import { Badge, Section } from "@/components/Section";
 import { ProPrice } from "@/components/billing/ProPrice";
+import { BackupRoutes } from "@/components/pro/BackupRoutes";
 import { Checkout } from "@/components/pro/Checkout";
 import { CompareTable } from "@/components/pro/CompareTable";
 import { ProCatalog } from "@/components/pro/ProCatalog";
@@ -93,6 +94,13 @@ export default async function ProPage() {
           <p className="mt-5 max-w-[66ch] text-[17px] text-mute">
             Бесплатный сервер хорош для текстовых нейросетей, но им пользуются тысячи людей одновременно. В {name} Pro вы подключаетесь к свободным серверам и получаете все {counts.free_services} сервисов Free плюс {counts.pro_services} сервисов, которые закрывают доступ из России и Беларуси по IP: <strong>Notion, Miro, Canva, Coda, Adobe, Autodesk, SketchUp, Spotify, ElevenLabs, Home Connect, Dyson, автодиагностику и базы СТО (Tesla, Porsche, Ford Motorcraft, JLR TOPIx, ALLDATA, TecDoc, Carfax, Copart), Supercell, Xbox и PlayStation</strong>.
           </p>
+          {SITE.pro?.backup && (
+            <a href="#backup-dns" className="mt-4 inline-flex items-center gap-2 text-[15px] font-medium text-accent hover:underline">
+              <Route className="h-4 w-4 shrink-0" aria-hidden />
+              Как работают резервные узлы в России
+              <ArrowDown className="h-4 w-4 shrink-0" aria-hidden />
+            </a>
+          )}
           <p className="mt-4 text-[17px]">
             <ProPrice size="lg" /> <span className="text-mute">· отмена в любой момент, доступ до конца оплаченного месяца</span>
           </p>
@@ -122,6 +130,8 @@ export default async function ProPage() {
           ))}
         </div>
       </Section>
+
+      {SITE.pro?.backup && <BackupRoutes />}
 
       <Section id="catalog" eyebrow="Каталог Pro" title={`Какие сервисы входят в ${name} Pro`} lead={`Помимо всех ${counts.free_services} сервисов бесплатного тарифа (ChatGPT, Claude, Gemini, Cursor, JetBrains и др.), в подписку входят ${counts.pro_services} сервисов в ${counts.pro_categories} категориях — ${counts.pro_domains} доменов со всеми поддоменами. Каждый сервис закреплён за пулом узлов: ИИ-платформы идут с постоянного IP, тяжёлый медиа-трафик — через отдельные узлы.`}>
         <ProCatalog categories={cats} />

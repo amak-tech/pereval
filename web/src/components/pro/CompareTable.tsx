@@ -37,6 +37,7 @@ export function CompareTable() {
       pro: (
         <>
           <strong>Личный кабинет:</strong> профили для iOS/macOS, персональные DoH/DoT, привязка IP, выбор категорий
+          {SITE.pro?.backup && <> и <a href="#backup-dns" className="text-accent hover:underline">резервный DNS в России</a></>}
         </>
       ),
       dedicated: "Кабинет управления сервером, своими доменами и устройствами семьи/команды",
