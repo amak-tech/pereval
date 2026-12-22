@@ -1,4 +1,5 @@
 """Загрузка каталога и конфигурации нод из разных YAML-файлов."""
+import json
 import sys
 import tempfile
 import unittest
@@ -36,6 +37,23 @@ class ConfigIncludeTests(unittest.TestCase):
         self.assertEqual(doc.pro.domain, "pro.example")
         self.assertEqual(doc.pro.categories[0].id, "work")
         self.assertEqual(doc.pro.admin_services[0].domains, ["test.example"])
+
+    def test_enforce_max_clients_is_per_cluster_and_defaults_to_true(self):
+        for section in ("nodes", "pro"):
+            with self.subTest(section=section):
+                data = {"free": {"domain": "free.example"}, "nodes": {"primary": "192.0.2.1"},
+                        "pro": {"domain": "pro.example", "dns_ip": "192.0.2.2", "workers": []}}
+                data[section]["enforce_max_clients"] = False
+                self.part.write_text(json.dumps(data), encoding="utf-8")
+                doc = generate.parse(self.catalog)
+                free = json.loads(generate.free_policy_map_json(doc, doc.nodes.primary))
+                pro = json.loads(generate.pro_policy_map_json(doc))
+                self.assertIs(free["enforce_max_clients"], section != "nodes")
+                self.assertIs(pro["enforce_max_clients"], section != "pro")
+                data[section]["enforce_max_clients"] = "false"
+                self.part.write_text(json.dumps(data), encoding="utf-8")
+                with self.assertRaisesRegex(generate.ParseError, "enforce_max_clients"):
+                    generate.parse(self.catalog)
 
     def test_missing_include_names_file(self):
         with self.assertRaisesRegex(generate.ParseError, "cluster.yaml"):

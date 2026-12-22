@@ -2,6 +2,7 @@ pro:
   domain: pro.pereval.top                  # DoH https://pro.pereval.top/dns/<token>, DoT <token>.pro.pereval.top
   dns_ip: 85.209.148.147                   # VPS pro-dns
   cp_ip: 91.149.179.184                    # VPS pereval.top (control plane) — для nftables на воркерах
+  enforce_max_clients: false  # Временно. true вернёт лимиты DNS, учёт нагрузки работает всегда.
   max_clients: 200                         # порог активных клиентов за 5 минут по умолчанию для нод Pro
   regions:
     eu:

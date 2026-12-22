@@ -11,7 +11,7 @@ healthcheck.py и pro_dns.py. Только стандартная библиот
 только сервисы, которые были на ней.
 
 Пул без живых нод уходит по цепочке fallback (pools[name].fallback), а если
-и там пусто — в «последний резерв» (Primary для Free, все ноды для Pro).
+и там пусто — в «последний резерв» (Primary для Free, все здоровые ноды для Pro).
 
 Совместимо с Python 3.9+.
 """
@@ -453,9 +453,11 @@ def pick_for_client(
     preferred_region: str = None,
     worker_regions: dict = None,
     preview: bool = False,
+    enforce_max_clients: bool = True,
 ):
     """Выбирает IP ноды пула для пользователя с учётом региона, sticky-сессии, весов и квоты max_clients.
 
+    enforce_max_clients=False сохраняет привязки и учёт клиентов без отказа по квоте.
     preview=True проверяет те же условия без регистрации клиента и продления TTL.
 
     1. Строит упорядоченные тиры через iter_pool_candidate_tiers() («пул важнее региона»).
@@ -464,7 +466,7 @@ def pick_for_client(
        - если клиент уже активен на одной из нод тира — продлевает сессию и возвращает её;
        - иначе выбирает первую ноду тира со свободным слотом (< max_clients);
        - если все ноды тира заполнены, переходит к следующему тиру (другой регион пула -> fallback-пул);
-       - если все ноды во всех тирах заполнены, возвращает None (откат в plain DNS).
+       - если все ноды во всех тирах заполнены, возвращает None (DNS отвечает SERVFAIL).
     """
     ck = str(client_key or "").strip() or DEFAULT_POOL
     tiers = iter_pool_candidate_tiers(
@@ -490,7 +492,7 @@ def pick_for_client(
 
         # Для нового клиента ищем первую ноду со свободным слотом
         for ip in ordered:
-            limit = _node_limit(ip, pname, pools, node_limits)
+            limit = _node_limit(ip, pname, pools, node_limits) if enforce_max_clients else None
             if admit(ip, ck, limit, now=now):
                 return ip
 

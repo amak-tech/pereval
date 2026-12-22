@@ -22,8 +22,9 @@ CAP_NET_BIND_SERVICE, в одном процессе и одном цикле as
 long-poll GET /api/internal/v1/policy и кешируется в --policy-cache; каталог
 доменов/пулов/воркеров — из pro-policy-map.json (генерируется generate.py).
 Для домена из каталога подписчику в режиме proxy отдаётся синтезированная
-A-запись с IP воркера его пула (rendezvous-хэш, poolrouting.pick), AAAA/HTTPS/
-SVCB — пустой NOERROR (NODATA), всё остальное форвардится в локальный dnsmasq
+A-запись с IP воркера его пула, для AAAA/HTTPS/SVCB/ANY — пустой NOERROR
+(NODATA). Если маршрут не найден или исчерпана квота, на эти запросы отвечаем
+SERVFAIL. Прочие типы запросов форвардятся в локальный dnsmasq
 (--upstream) через UdpDnsPool с TCP-fallback при TC.
 
 Побочные эффекты: новые IP подписчиков немедленно уходят в control plane
@@ -65,7 +66,7 @@ import poolrouting  # noqa: E402
 LOG_PREFIX = "[pro-dns]"
 TOKEN_RE = re.compile(r"^[a-z2-7]{20}$")
 MODES = ("proxy", "plain", "deny")
-NODATA_QTYPES = frozenset((dnscommon.QTYPE_AAAA, dnscommon.QTYPE_HTTPS, dnscommon.QTYPE_SVCB))
+NODATA_QTYPES = frozenset((dnscommon.QTYPE_AAAA, dnscommon.QTYPE_HTTPS, dnscommon.QTYPE_SVCB, dnscommon.QTYPE_ANY))
 DEFAULT_QPS_LIMIT = 50
 RATE_BURST_FACTOR = 2.0          # ёмкость token bucket = qps_limit * фактор
 ACL_REPORT_INTERVAL = 600        # повторно сообщать IP подписчика не чаще раза в 10 минут
@@ -150,6 +151,7 @@ class PolicyMap:
         self.primary = str(data.get("primary") or self.dns_ip or "").strip()
         self.include_primary_in_dns = bool(data.get("include_primary_in_dns", False))
         self.probe_sni = str(data.get("probe_sni") or self.domain or "").strip()
+        self.enforce_max_clients = data.get("enforce_max_clients") is not False
         self.max_clients = _client_limit(data.get("max_clients"))
         self.primary_max_clients = _client_limit(data.get("primary_max_clients"))
         self.pools = poolrouting.normalize_pools(data.get("pools") or {})
@@ -194,7 +196,11 @@ class PolicyMap:
 
     @classmethod
     def load(cls, path) -> "PolicyMap":
-        return cls(json.loads(Path(path).read_text(encoding="utf-8")))
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+        catalog = cls(data)
+        if not catalog.domains or len(catalog.domains) != len(data["domains"]):
+            raise ValueError("empty or invalid domain catalog")
+        return catalog
 
     def is_passthrough(self, qname: str) -> bool:
         """Суффиксная проверка по списку passthrough (домены, которые нельзя проксировать)."""
@@ -830,9 +836,7 @@ class ProDnsServer:
 
         self.health.forget_missing(set(self.all_worker_ips))
         healthy = [w for w in workers if self.route_healthy(w["ip"])]
-        self.fail_open = bool(workers) and not healthy and not self.policy_map.mirrors
-        if self.fail_open and not (self.tier == "free" and self.policy_map.primary):
-            healthy = list(workers)
+        self.fail_open = bool(workers and not healthy and self.tier == "free" and self.policy_map.primary)
         extra_ips = (
             [self.policy_map.primary]
             if (self.tier == "free" and self.policy_map.include_primary_in_dns and self.policy_map.primary)
@@ -842,12 +846,10 @@ class ProDnsServer:
             self.healthy_by_pool = OrderedDict((p, [self.policy_map.primary]) for p in self.policy_map.pools)
         else:
             self.healthy_by_pool = poolrouting.workers_by_pool(healthy, self.policy_map.pools, extra_ips=extra_ips)
-        if self.tier == "free":
-            self.last_resort_ips = [self.policy_map.primary] if self.policy_map.primary else list(self.all_worker_ips)
-        elif self.policy_map.mirrors:
-            self.last_resort_ips = [w["ip"] for w in healthy]
+        if self.tier == "free" and self.policy_map.primary:
+            self.last_resort_ips = [self.policy_map.primary]
         else:
-            self.last_resort_ips = list(self.all_worker_ips)
+            self.last_resort_ips = [w["ip"] for w in healthy]
 
     def apply_policy(self, policy: Policy, persist: bool = True):
         prev_version = self.policy.version
@@ -970,6 +972,7 @@ class ProDnsServer:
         ip = poolrouting.pick_for_client(
             key, pool, self.policy_map.pools, self.healthy_by_pool,
             last_resort=self.last_resort_ips, weights=self.weights,
+            enforce_max_clients=self.policy_map.enforce_max_clients,
             node_limits=self.node_limits, quota_tracker=self.quota_tracker, now=now,
             preferred_region=region, worker_regions=self.worker_regions, preview=preview,
         )
@@ -999,7 +1002,10 @@ class ProDnsServer:
 
     def _route_proxy(self, q: dnscommon.Question, ident: Identity, now: float):
         """Выбор маршрута без повторного списания QPS и учёта активности."""
-        if q.qclass != dnscommon.QCLASS_IN:
+        # Без каталога нельзя отличить обычный домен от проксируемого.
+        if self.tier != "dedicated" and not self.policy_map.domains:
+            return D_SERVFAIL, "no_catalog", None
+        if q.qclass not in (dnscommon.QCLASS_IN, dnscommon.QCLASS_ANY):
             return D_FORWARD, "class", None
         qname_norm = (q.qname or "").strip().rstrip(".").lower()
         if self.check_domain and qname_norm == self.check_domain and self.check_ip:
@@ -1039,10 +1045,10 @@ class ProDnsServer:
             if ip is None:
                 if self.policy_map.mirrors:
                     return D_SERVFAIL, "no_mirror", info
-                if self.all_worker_ips or self.last_resort_ips:
+                if self.policy_map.enforce_max_clients and self.last_resort_ips:
                     self.counters["over_quota"] += 1
-                    return D_FORWARD, "over_quota", info
-                return D_FORWARD, "noworker", info
+                    return D_SERVFAIL, "over_quota", info
+                return D_SERVFAIL, "noworker", info
             if q.qtype == dnscommon.QTYPE_A:
                 return D_SYNTH_A, ip, info
             return D_NODATA, dom, info
@@ -1382,6 +1388,7 @@ class ProDnsServer:
             ("dot_no_token", self.counters["dot_no_token"]),
             ("doh_forbidden", self.counters["doh_forbidden"]),
             ("truncated_udp", self.counters["truncated_udp"]),
+            ("enforce_max_clients", self.policy_map.enforce_max_clients),
             ("over_quota", self.counters["over_quota"]),
             ("upstream_errors", self.counters["upstream_errors"]),
             ("active_tokens_5m", active),
@@ -2173,7 +2180,7 @@ def build_server(args) -> ProDnsServer:
         log("policy map %s: %d domains, %d pools, %d workers" % (
             args.policy_map, len(policy_map.domains), len(policy_map.pools), len(policy_map.workers)))
     except Exception as exc:
-        log("warning: cannot load policy map %s: %s — serving without catalog" % (args.policy_map, exc))
+        log("warning: cannot load policy map %s: %s — proxy queries will return SERVFAIL" % (args.policy_map, exc))
         policy_map = PolicyMap({})
     policy = load_initial_policy(args)
     return ProDnsServer(args, policy_map, policy)

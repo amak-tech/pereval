@@ -113,7 +113,7 @@ class RendezvousTests(unittest.TestCase):
             "10.0.0.9",
         )
 
-        # 7-й клиент: все слоты в ai и default исчерпаны -> None (откат в plain DNS)
+        # 7-й клиент: все слоты в ai и default исчерпаны -> None (DNS отвечает SERVFAIL)
         self.assertIsNone(
             poolrouting.pick_for_client("client-7", "ai", pools, healthy, quota_tracker=tracker, now=110.0)
         )

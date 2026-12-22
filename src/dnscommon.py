@@ -51,6 +51,7 @@ QTYPE_SVCB = 64
 QTYPE_HTTPS = 65
 QTYPE_ANY = 255
 QCLASS_IN = 1
+QCLASS_ANY = 255
 
 QTYPE_NAMES = {
     QTYPE_A: "A", QTYPE_NS: "NS", QTYPE_CNAME: "CNAME", QTYPE_SOA: "SOA", QTYPE_PTR: "PTR",
@@ -184,8 +185,9 @@ def parse_question(wire: bytes) -> Question:
     _qid, flags, qdcount, ancount, nscount, arcount = struct.unpack("!HHHHHH", wire[:12])
     if flags & FLAG_QR:
         raise ValueError("packet is a response, not a query")
-    if qdcount < 1:
-        raise ValueError("query without question")
+    # Политика применяется к одному имени, а upstream получает пакет целиком.
+    if qdcount != 1:
+        raise ValueError("expected exactly one question")
     labels, pos = read_name(wire, 12, min_ptr=MIN_DNS_PACKET_LEN)
     if pos + 4 > len(wire):
         raise ValueError("truncated question")
@@ -199,10 +201,6 @@ def parse_question(wire: bytes) -> Question:
     do_bit = False
     if arcount > 0:
         try:
-            # пропускаем остальные вопросы и an/ns секции (в запросах их почти не бывает)
-            for _ in range(qdcount - 1):
-                _l, pos = read_name(wire, pos)
-                pos += 4
             for _ in range(ancount + nscount):
                 pos, _t, _c, _ttl, _ro, _rl = skip_rr(wire, pos)
             for _ in range(arcount):

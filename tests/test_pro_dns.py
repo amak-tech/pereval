@@ -9,6 +9,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
@@ -130,6 +131,19 @@ class DecisionTests(unittest.TestCase):
     def q(self, name, qtype=1):
         return dnscommon.parse_question(tu.make_query(name, qtype))
 
+    def test_invalid_catalog_fails_closed_and_reload_keeps_last_good_map(self):
+        srv = make_server(self.tmp, policy_map={})
+        ident = srv.identify_ip("198.51.100.7")
+        q = self.q("claude.ai")
+        self.assertEqual(srv.decide(q, ident), (pro_dns.D_SERVFAIL, "no_catalog"))
+        _write_json(srv.args.policy_map, POLICY_MAP)
+        srv.reload_policy_map()
+        self.assertEqual(srv.decide(q, ident)[0], pro_dns.D_SYNTH_A)
+        for bad in ({}, dict(POLICY_MAP, domains={"broken": None, "other.org": {}})):
+            _write_json(srv.args.policy_map, bad)
+            srv.reload_policy_map()
+            self.assertEqual(srv.decide(q, ident)[0], pro_dns.D_SYNTH_A)
+
     def test_modes_and_unknown(self):
         srv = self.srv
         unknown = srv.identify_token(TOK_UNKNOWN, "1.1.1.1")
@@ -159,7 +173,7 @@ class DecisionTests(unittest.TestCase):
         for ip in (W1, W2, W3):
             srv.quota_tracker.touch(ip, "other", now=312)
         self.assertEqual(srv.decide(self.q(host), ident, now=313)[0], pro_dns.D_NODATA)
-        self.assertEqual(srv.decide(self.q("claude.ai"), ident, now=313)[:2], (pro_dns.D_FORWARD, "over_quota"))
+        self.assertEqual(srv.decide(self.q("claude.ai"), ident, now=313)[:2], (pro_dns.D_SERVFAIL, "over_quota"))
         for qt in pro_dns.NODATA_QTYPES:
             self.assertEqual(srv.decide(self.q(host, qt), ident, now=314)[0], pro_dns.D_NODATA)
         self.assertEqual(srv.decide(self.q(host), srv.identify_token(TOK_PLAIN, "1.1.1.1"))[0], pro_dns.D_FORWARD)
@@ -175,6 +189,9 @@ class DecisionTests(unittest.TestCase):
         self.assertEqual(srv.decide(self.q("console.anthropic.com"), ident)[1], ip)
         for qt in (dnscommon.QTYPE_AAAA, dnscommon.QTYPE_HTTPS, dnscommon.QTYPE_SVCB):
             self.assertEqual(srv.decide(self.q("claude.ai", qt), ident)[0], pro_dns.D_NODATA)
+        self.assertEqual(srv.decide(self.q("claude.ai", dnscommon.QTYPE_ANY), ident)[0], pro_dns.D_NODATA)
+        any_class = dnscommon.parse_question(tu.make_query("claude.ai", qclass=dnscommon.QCLASS_ANY))
+        self.assertEqual(srv.decide(any_class, ident), (pro_dns.D_SYNTH_A, ip))
         self.assertEqual(srv.decide(self.q("claude.ai", dnscommon.QTYPE_TXT), ident), (pro_dns.D_FORWARD, "qtype"))
         self.assertEqual(srv.decide(self.q("example.com"), ident), (pro_dns.D_FORWARD, "nomatch"))
         # media отключена у этого пользователя -> обычный форвард
@@ -238,7 +255,7 @@ class DecisionTests(unittest.TestCase):
         self.assertEqual(srv.decide(self.q("x.com"), other, now=t)[0], pro_dns.D_FORWARD)
         self.assertEqual(srv.limiter.prune(now=t + 10000), 2)
 
-    def test_pool_pick_with_dead_worker_and_fail_open(self):
+    def test_pool_pick_excludes_dead_workers_even_when_all_down(self):
         srv = self.srv
         ident = srv.identify_token(TOK_PROXY, "1.1.1.1")
         services = ["Anthropic / Claude", "OpenAI"] + ["svc%d" % i for i in range(40)]
@@ -266,16 +283,17 @@ class DecisionTests(unittest.TestCase):
         self.assertFalse(srv.health.is_healthy(dead))
         srv.health.update(dead, "w", True, 1.0, None, now)
         self.assertTrue(srv.health.is_healthy(dead))
-        # все мертвы -> fail-open: все снова кандидаты
+        # Даже последний резерв не должен вернуть недоступный адрес.
         for ip in (W1, W2, W3):
             for _ in range(2):
                 srv.health.update(ip, "w", False, 1.0, "down", now)
         srv.recompute_routing()
-        self.assertTrue(srv.fail_open)
-        self.assertEqual(set(srv.healthy_by_pool["ai"]), {W1, W2, W3})
-        self.assertEqual(srv.decide(self.q("claude.ai"), ident)[0], pro_dns.D_SYNTH_A)
+        self.assertFalse(srv.fail_open)
+        self.assertEqual(srv.healthy_by_pool["ai"], [])
+        self.assertEqual(srv.decide(self.q("claude.ai"), ident), (pro_dns.D_SERVFAIL, "noworker"))
+        self.assertEqual(srv.counters["over_quota"], 0)
         snap = srv.health_snapshot()
-        self.assertTrue(snap["fail_open"])
+        self.assertFalse(snap["fail_open"])
         self.assertEqual([w["status"] for w in snap["workers"]], ["down"] * 3)
 
     def test_policy_workers_override(self):
@@ -833,11 +851,75 @@ class LiveServerTests(unittest.TestCase):
 
 class FreeTierAndQuotaTests(unittest.TestCase):
     """Тесты режима --tier free (Do53/DoT/DoH без токенов, привязка по /24, passthrough, DnsCache)
-    и квотирования max_clients с переливом и откатом в plain DNS."""
+    и квотирования max_clients с переходом на резервный пул и отказом при перегрузке."""
 
     def setUp(self):
         _quiet()
         self.tmp = tu.tmpdir()
+
+    def test_no_route_never_forwards_proxy_addresses(self):
+        async def run(tier, reason):
+            pm = dict(POLICY_MAP, tier=tier, max_clients=1)
+            if reason == "noworker":
+                pm.update(workers=[], dns_ip="")
+            srv = make_server(self.tmp, ["--tier", tier], policy_map=pm)
+            srv.upstream.query = AsyncMock()
+            ident = srv.identify_ip("198.51.100.7")
+            if reason == "over_quota":
+                for ip in (W1, W2, W3):
+                    srv.quota_tracker.touch(ip, "other", now=time.monotonic())
+
+            types = (dnscommon.QTYPE_A, dnscommon.QTYPE_AAAA, dnscommon.QTYPE_HTTPS,
+                     dnscommon.QTYPE_SVCB, dnscommon.QTYPE_ANY)
+            for qt in types:
+                wire = tu.make_query("api.claude.ai", qt)
+                reply = await srv.resolve(wire, ident, "udp")
+                header = tu.parse_header(reply)
+                self.assertEqual(header["rcode"], dnscommon.RCODE_SERVFAIL)
+                self.assertEqual(header["an"], 0)
+            srv.upstream.query.assert_not_called()
+            self.assertEqual(srv.counters["over_quota"], len(types) if reason == "over_quota" else 0)
+            self.assertEqual(srv.counters[pro_dns.D_SERVFAIL], len(types))
+
+        for tier in ("free", "pro"):
+            for reason in ("over_quota", "noworker"):
+                with self.subTest(tier=tier, reason=reason):
+                    asyncio.run(run(tier, reason))
+
+    def test_quota_toggle_keeps_sticky_clients_metrics_and_health_checks(self):
+        q = dnscommon.parse_question(tu.make_query("claude.ai"))
+        for tier in ("free", "pro"):
+            with self.subTest(tier=tier):
+                pm = dict(POLICY_MAP, tier=tier, primary=W3, primary_max_clients=1,
+                          pools={"ai": {"max_clients": 1, "fallback": "default"}, "default": {}},
+                          workers=[{"ip": W1, "pools": ["ai"]},
+                                   {"ip": W2, "pools": ["default"], "max_clients": 1}],
+                          enforce_max_clients=False)
+                srv = make_server(self.tmp, ["--tier", tier], policy_map=pm)
+                ident = srv.identify_ip("198.51.100.7")
+                for ip in (W1, W2, W3):
+                    srv.quota_tracker.touch(ip, "other")
+                self.assertEqual(srv.pick_worker("preview", "ai", preview=True), W1)
+                self.assertEqual(srv.decide(q, ident), (pro_dns.D_SYNTH_A, W1))
+                self.assertEqual(srv.metrics()["quota_active_by_node"][W1], 2)
+                self.assertFalse(srv.metrics()["enforce_max_clients"])
+                srv.health.update(W1, "w1", False, 0, "down", time.time(), fail_threshold=1)
+                srv.recompute_routing()
+                self.assertEqual(srv.decide(q, ident), (pro_dns.D_SYNTH_A, W2))
+                self.assertEqual(srv.counters["over_quota"], 0)
+
+                _write_json(srv.args.policy_map, dict(pm, enforce_max_clients=True))
+                srv.reload_policy_map()
+                self.assertTrue(srv.metrics()["enforce_max_clients"])
+                self.assertEqual(srv.decide(q, ident), (pro_dns.D_SYNTH_A, W2))
+                self.assertIsNone(srv.pick_worker("new", "ai"))
+                _write_json(srv.args.policy_map, pm)
+                srv.reload_policy_map()
+                srv.health.update(W2, "w2", False, 0, "down", time.time(), fail_threshold=1)
+                srv.recompute_routing()
+                expected = (pro_dns.D_SYNTH_A, W3) if tier == "free" else (pro_dns.D_SERVFAIL, "noworker")
+                self.assertEqual(srv.decide(q, ident), expected)
+                self.assertEqual(srv.counters["over_quota"], 0)
 
     def test_free_primary_quota_shared_across_pools_on_failover(self):
         pm = dict(POLICY_MAP, tier="free", primary=W1, primary_max_clients=2, max_clients=10,
@@ -904,8 +986,8 @@ class FreeTierAndQuotaTests(unittest.TestCase):
         # u3 переливается в fallback-пул default (W3, лимит 1)
         self.assertEqual(srv.decide(q_claude, u3, now=102.0), (pro_dns.D_SYNTH_A, W3))
 
-        # u4: все слоты в ai и default заняты -> откат в plain DNS (D_FORWARD, over_quota)
-        self.assertEqual(srv.decide(q_claude, u4, now=103.0), (pro_dns.D_FORWARD, "over_quota"))
+        # u4: все слоты в ai и default заняты -> SERVFAIL без обращения к upstream
+        self.assertEqual(srv.decide(q_claude, u4, now=103.0), (pro_dns.D_SERVFAIL, "over_quota"))
         # При этом u1 и u2 продолжают обслуживаться своими нодами
         self.assertEqual(srv.decide(q_claude, u1, now=104.0), (pro_dns.D_SYNTH_A, ip1))
         self.assertEqual(srv.decide(q_claude, u2, now=104.0), (pro_dns.D_SYNTH_A, ip2))

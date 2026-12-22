@@ -190,6 +190,7 @@ class Cluster:
         self.regions = OrderedDict()
         self.workers = []
         self.max_clients = None
+        self.enforce_max_clients = True
 
     def pools_dict(self):
         return poolrouting.normalize_pools(OrderedDict((n, p.as_dict()) for n, p in self.pools.items()))
@@ -649,6 +650,7 @@ def parse(path):
         if probe_sni:
             doc.nodes.probe_sni = probe_sni.lower()
         doc.nodes.max_clients = _opt_int(nodes_raw, "max_clients", where, default=None)
+        doc.nodes.enforce_max_clients = _opt_bool(nodes_raw, "enforce_max_clients", where, default=True)
         _parse_pools(nodes_raw.get("pools"), where, doc.nodes)
         _parse_regions(nodes_raw.get("regions"), where, doc.nodes)
         _parse_workers(nodes_raw.get("workers"), where, doc.nodes)
@@ -683,6 +685,7 @@ def parse(path):
         doc.pro.dns_ip = _need(pro_raw, "dns_ip", where, str).strip()
         doc.pro.cp_ip = _opt_str(pro_raw, "cp_ip", where)
         doc.pro.max_clients = _opt_int(pro_raw, "max_clients", where, default=None)
+        doc.pro.enforce_max_clients = _opt_bool(pro_raw, "enforce_max_clients", where, default=True)
         _parse_pools(pro_raw.get("pools"), where, doc.pro)
         _parse_regions(pro_raw.get("regions"), where, doc.pro)
         _parse_workers(_need(pro_raw, "workers", where, list), where, doc.pro)
@@ -1174,6 +1177,7 @@ def free_policy_map_json(doc, primary_ip):
         ("primary", primary_ip),
         ("include_primary_in_dns", bool(doc.nodes.include_primary_in_dns)),
         ("probe_sni", doc.nodes.probe_sni or "claude.ai"),
+        ("enforce_max_clients", doc.nodes.enforce_max_clients),
         ("max_clients", doc.nodes.max_clients),
         ("primary_max_clients", doc.nodes.primary_max_clients),
         ("pools", OrderedDict((n, p.as_dict()) for n, p in doc.nodes.pools.items())),
@@ -1226,6 +1230,7 @@ def pro_policy_map_json(doc, backup=None):
         ("proxy_checks", proxy_checks(doc, doc.pro)),
         ("dns_ip", doc.pro.dns_ip),
         ("probe_sni", doc.nodes.probe_sni or "claude.ai"),
+        ("enforce_max_clients", doc.pro.enforce_max_clients),
         ("max_clients", doc.pro.max_clients),
         ("pools", OrderedDict((n, p.as_dict()) for n, p in doc.pro.pools.items())),
         ("regions", OrderedDict((c, r.as_dict()) for c, r in doc.pro.regions.items())),

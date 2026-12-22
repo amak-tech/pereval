@@ -28,6 +28,13 @@ class WireParseBuildTests(unittest.TestCase):
         self.assertEqual((q.qname, q.qtype, q.has_edns, q.edns_payload, q.do_bit),
                          ("claude.ai", 1, False, 512, False))
 
+    def test_rejects_multiple_questions_before_forwarding(self):
+        first = tu.make_query("example.org", edns=False)
+        second = tu.make_query("claude.ai", edns=False)
+        wire = first[:4] + struct.pack("!H", 2) + first[6:] + second[12:]
+        with self.assertRaises(ValueError):
+            dnscommon.parse_question(wire)
+
     def test_parse_question_rejects_garbage(self):
         with self.assertRaises(ValueError):
             dnscommon.parse_question(b"\x00" * 11)

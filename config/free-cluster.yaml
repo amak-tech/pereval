@@ -8,6 +8,7 @@ nodes:
   primary_max_clients: 3000        # общий лимит Primary за 5 минут, имеет приоритет над лимитами пулов
   include_primary_in_dns: false   # false = отдавать в DNS только здоровые воркеры; true = включать primary наравне с воркерами
   probe_sni: claude.ai
+  enforce_max_clients: false  # Временно. true вернёт лимиты DNS, учёт нагрузки работает всегда.
   max_clients: 300                # порог активных клиентов за 5 минут по умолчанию для нод Free
   pools:
     default:
