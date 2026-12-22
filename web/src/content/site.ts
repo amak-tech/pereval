@@ -19,8 +19,9 @@ export const SITE = {
   abuseEmail: "abuse@portbuddy.dev",
   /** Профиль Apple (DNS-over-HTTPS) для бесплатной версии — маршрут src/app/dns.mobileconfig. */
   appleProfilePath: "/dns.mobileconfig",
-  /** Дата редакции правовых документов (ISO). */
-  legalUpdated: "2026-11-26",
+  /** Даты редакций правовых документов (ISO). */
+  termsUpdated: "2026-11-26",
+  privacyUpdated: "2026-12-22",
 } as const;
 
 export const NAV = [

@@ -55,6 +55,26 @@ class StatsCollectorRoleOutputTest(unittest.TestCase):
         })
         self.assertEqual(collector.build_node_snapshot(self.ts + 301)["stream_5m"], {})
 
+    def test_bootstrap_across_hourly_rotations(self):
+        for index in (1, 2, 3, 24, 25):
+            Path(f"{self.sni_log}.{index}").write_text(f"{index}\n")
+        self.sni_log.write_text("current\n")
+        saved = Path(f"{self.sni_log}.3")
+        saved.write_text("old\n3\n")
+        for cursors, expected in [
+            ({}, ["24", "old", "3", "2", "1", "current"]),
+            ({"sni": {"ino": saved.stat().st_ino, "offset": 4}}, ["3", "2", "1", "current"]),
+            ({"sni": {"ino": saved.stat().st_ino, "offset": 6}}, ["2", "1", "current"]),
+            ({"sni": {"ino": self.sni_log.stat().st_ino, "offset": 8}}, []),
+        ]:
+            with self.subTest(cursors=cursors):
+                collector = stats_collector.StatsCollector(self.service_map, self.sni_log, None)
+                self.addCleanup(collector.sni_tailer.close)
+                lines = []
+                collector.ingest_sni_line = lambda line, now: lines.append(line.strip())
+                collector.bootstrap_logs(cursors, now=self.ts)
+                self.assertEqual(lines, expected)
+
     def test_worker_role_writes_only_node_stats_not_stats_json(self):
         out_path = self.tmp / "stats.json"
         node_out = self.tmp / "node-stats.json"

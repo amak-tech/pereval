@@ -7,7 +7,6 @@ import { SITE } from "@/content/site";
 
 export default function sitemap(): MetadataRoute.Sitemap {
   const now = new Date();
-  const legal = new Date(SITE.legalUpdated);
   const page = (path: string, lastModified: Date, changeFrequency: MetadataRoute.Sitemap[number]["changeFrequency"], priority: number) => ({
     url: `${SITE.origin}${path}`,
     lastModified,
@@ -33,7 +32,7 @@ export default function sitemap(): MetadataRoute.Sitemap {
     ...deviceEntries,
     ...serviceEntries,
     page("/stats", now, "hourly", 0.4),
-    page("/terms", legal, "yearly", 0.3),
-    page("/privacy", legal, "yearly", 0.3),
+    page("/terms", new Date(SITE.termsUpdated), "yearly", 0.3),
+    page("/privacy", new Date(SITE.privacyUpdated), "yearly", 0.3),
   ];
 }

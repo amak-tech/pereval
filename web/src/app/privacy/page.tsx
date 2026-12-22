@@ -19,7 +19,8 @@ export default function PrivacyPage() {
       title="Политика конфиденциальности"
       lead={
         <>
-          Редакция от {formatRuDate(SITE.legalUpdated)}. Настоящая Политика объясняет, какие технические данные затрагиваются при работе сервиса «{SITE.name}», веб-сайта <code>{SITE.origin}</code> и личного кабинета, и почему архитектура Сервиса исключает чтение пользовательского трафика.
+          Редакция от {formatRuDate(SITE.privacyUpdated)}. В Политике описано, какие данные мы обрабатываем при работе сервиса «{SITE.name}»,
+          сайта <code>{SITE.origin}</code> и личного кабинета и как долго их храним.
         </>
       }
       intro={privacyIntro()}

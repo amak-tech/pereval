@@ -13,7 +13,7 @@
 #   2. определяет список целевых узлов (воркеры из cluster-nodes.json -> основной узел)
 #      и разрешает SSH-реквизиты каждого воркера (по умолчанию наследует от основного узла,
 #      либо берёт из ssh_user_env / ssh_key_env / ssh_user / ssh_key / ssh_port)
-#   3. автоматически устанавливает недостающие пакеты (tar, nginx, libnginx-mod-stream,
+#   3. автоматически устанавливает недостающие пакеты (tar, nginx, logrotate, libnginx-mod-stream,
 #      dnsmasq, python3, openssl, dnsutils, iproute2, ca-certificates, bmon) и освобождает
 #      порт 53 от systemd-resolved stub listener при необходимости
 #   4. заливает файлы в staging-каталог на сервере, проверяет синтаксис ДО замены
@@ -74,6 +74,7 @@ FREE_POLICY_MAP="$BUILD_DIR/free-policy-map.json"
 CLUSTER_NODES="$BUILD_DIR/cluster-nodes.json"
 PRO_NODES="$BUILD_DIR/pro-nodes.json"
 SSH_HARDEN_SCRIPT="$SRC_DIR/disable-ssh-password.sh"
+LOGROTATE_SCRIPT="$SRC_DIR/setup-nginx-logrotate.sh"
 SOURCE_YAML="services.yaml"
 
 SSH_PORT=22
@@ -262,6 +263,7 @@ missing=()
 for f in "${LOCAL_FILES[@]}"; do
 	[[ -f $f ]] || missing+=("$f")
 done
+[[ -f $LOGROTATE_SCRIPT ]] || missing+=("$LOGROTATE_SCRIPT")
 [[ -f $SSH_HARDEN_SCRIPT ]] || missing+=("$SSH_HARDEN_SCRIPT")
 if ((${#missing[@]})); then
 	die "не хватает файлов: ${missing[*]}
@@ -1628,6 +1630,7 @@ printf 'os=%s (%s)\n' "$os_name" "$(hostname 2>/dev/null || echo unknown)"
 need_pkgs=()
 command -v tar >/dev/null 2>&1 || need_pkgs+=(tar)
 command -v nginx >/dev/null 2>&1 || need_pkgs+=(nginx)
+command -v logrotate >/dev/null 2>&1 || need_pkgs+=(logrotate)
 if ! nginx -V 2>&1 | grep -qE -- '--with-stream($| )' && [[ ! -f /usr/lib/nginx/modules/ngx_stream_module.so && ! -f /etc/nginx/modules-enabled/50-mod-stream.conf ]]; then
 	need_pkgs+=(libnginx-mod-stream)
 fi
@@ -1650,8 +1653,9 @@ DRYPRE
 			info "пакеты для доустановки: $(printf '%s\n' "$dry_probe" | sed -n 's/^missing_pkgs=//p' | head -1)"
 			info "статус порта 53: $(printf '%s\n' "$dry_probe" | sed -n 's/^port53=//p' | head -1)"
 		else
-			info "автоустановка при отсутствии: tar nginx libnginx-mod-stream dnsmasq python3 openssl dnsutils iproute2 ca-certificates bmon"
+			info "автоустановка при отсутствии: tar nginx logrotate libnginx-mod-stream dnsmasq python3 openssl dnsutils iproute2 ca-certificates bmon"
 		fi
+		info "nginx: почасовая ротация логов, хранение до 72 часов ($LOGROTATE_SCRIPT)"
 		info "SSH: отключение аутентификации по паролю, если включена ($SSH_HARDEN_SCRIPT)"
 		if ((is_pro)); then
 			if [[ $transport == backup ]]; then
@@ -1736,6 +1740,7 @@ fi
 need_pkgs=()
 command -v tar >/dev/null 2>&1 || need_pkgs+=(tar)
 command -v nginx >/dev/null 2>&1 || need_pkgs+=(nginx)
+command -v logrotate >/dev/null 2>&1 || need_pkgs+=(logrotate)
 if ! nginx -V 2>&1 | grep -qE -- '--with-stream($| )' && [[ ! -f /usr/lib/nginx/modules/ngx_stream_module.so && ! -f /etc/nginx/modules-enabled/50-mod-stream.conf ]]; then
 	need_pkgs+=(libnginx-mod-stream)
 fi
@@ -1819,6 +1824,9 @@ PRE
 	ssh "${ssh_opts[@]}" "$target" "rm -rf '$stage'" 2>/dev/null || true
 
 	if ((apply_rc == 0)); then
+		step "Настраиваю хранение логов nginx на $node_ip (72 часа)"
+		ssh "${ssh_opts[@]}" "$target" "$sudo_cmd bash -s" < "$LOGROTATE_SCRIPT" \
+			|| die "не удалось настроить ротацию логов nginx на $node_ip"
 		step "Проверяю SSH на сервере $node_ip (отключение входа по паролю)"
 		ssh "${ssh_opts[@]}" "$target" "$sudo_cmd bash -s" < "$SSH_HARDEN_SCRIPT" \
 			|| die "не удалось отключить аутентификацию по паролю SSH на $node_ip"

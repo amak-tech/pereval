@@ -552,7 +552,7 @@ class StatsCollector:
             print(f"[pereval-stats] warning: could not save state {self.state_path}: {exc}", file=sys.stderr)
 
     def bootstrap_logs(self, cursors: dict, now: int = None):
-        """Backfill last 24h from rotated (.1) and current log files without double counting."""
+        """Resume a saved inode across hourly rotations, or backfill the last 24h."""
         if now is None:
             now = int(time.time())
         self._rotate_salt_if_needed(now)
@@ -564,39 +564,30 @@ class StatsCollector:
                 continue
             cur = cursors.get(key)
             path = tailer.path
-            rotated = Path(f"{path}.1")
-
-            if cur and path.is_file():
+            saved_ino = cur.get("ino") if cur else None
+            saved_off = int(cur.get("offset", 0)) if cur else 0
+            # Ротация сохраняет inode. Ищем от новых к старым,
+            # чтобы при обычном рестарте хватало одного stat().
+            pending = []
+            current_offset = 0
+            for index in range(25):
+                candidate = path if index == 0 else Path(f"{path}.{index}")
                 try:
-                    st = path.stat()
-                    saved_ino = cur.get("ino")
-                    saved_off = int(cur.get("offset", 0))
-                    if st.st_ino == saved_ino and st.st_size >= saved_off:
-                        tailer.open_at(saved_off)
-                        for line in tailer.read_new_lines():
-                            parser(line, now)
-                        continue
-                    # Check if rotated .1 matches saved_ino
-                    if rotated.is_file():
-                        rst = rotated.stat()
-                        if rst.st_ino == saved_ino and rst.st_size > saved_off:
-                            self._read_file_from(rotated, saved_off, parser, now)
-                            tailer.open_at(0)
-                            for line in tailer.read_new_lines():
-                                parser(line, now)
-                            continue
-                except Exception:
-                    pass
-
-            # Fresh backfill: read .1 if recent, then current file from 0
-            if rotated.is_file():
-                try:
-                    if now - rotated.stat().st_mtime <= 86400:
-                        self._read_file_from(rotated, 0, parser, now)
-                except Exception:
-                    pass
+                    st = candidate.stat()
+                except FileNotFoundError:
+                    continue
+                if st.st_ino == saved_ino and st.st_size >= saved_off:
+                    if index == 0:
+                        current_offset = saved_off
+                    elif st.st_size > saved_off:
+                        self._read_file_from(candidate, saved_off, parser, now)
+                    break
+                if index and now - st.st_mtime <= 86400:
+                    pending.append(candidate)
+            for candidate in reversed(pending):
+                self._read_file_from(candidate, 0, parser, now)
             if path.is_file():
-                tailer.open_at(0)
+                tailer.open_at(current_offset)
                 for line in tailer.read_new_lines():
                     parser(line, now)
 
