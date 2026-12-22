@@ -2,7 +2,7 @@ import { familyPayment } from "./family-billing";
 import { and, desc, eq, gt, inArray, lt, or } from "drizzle-orm";
 import { db, schema } from "@/lib/db/client";
 import { env, isMock } from "@/lib/env";
-import { HttpError } from "@/lib/http";
+import { emailSchema, HttpError } from "@/lib/http";
 import { ensureUserByEmail, createLoginLink } from "@/lib/auth-core";
 import * as lava from "@/lib/lava";
 import { enqueueAdminMail, enqueueMail } from "@/lib/mail";
@@ -291,7 +291,7 @@ async function dispatchEvent(ev: ParsedEvent): Promise<void> {
   const d = ev.data;
   switch (ev.type) {
     case "payment.success":
-      return d.parentContractId ? handleRenewalSuccess(d) : handleFirstPayment(d);
+      return d.parentContractId && d.parentContractId !== d.contractId ? handleRenewalSuccess(d) : handleFirstPayment(d);
     case "subscription.recurring.payment.success":
       return handleRenewalSuccess(d);
     case "subscription.recurring.payment.failed":
@@ -416,69 +416,92 @@ async function isDirectProPayment(d: lava.WebhookFlat): Promise<boolean> {
   return true;
 }
 
-/** Прямые продажи могут отсутствовать в списке счетов API. ID берём из my-sales?record= в письме продавцу. */
-export async function reconcileDirectPro(id: string, email: string, admin: string, apply = false) {
-  const [known] = await db().select().from(schema.invoices).where(eq(schema.invoices.id, id)).limit(1);
-  if (known) throw new Error("Счёт уже зарегистрирован. Проверьте его в админке");
-  const sale = await lava.getInvoice(id);
-  const buyer = sale.buyer?.email.trim().toLowerCase();
-  if (sale.id !== id || !buyer || buyer !== email.trim().toLowerCase() || sale.type !== "ONE_TIME" ||
-      sale.status.toLowerCase() !== "completed" || sale.parentInvoice || sale.subscriptionStatus ||
-      !sale.receipt || !sale.datetime || !Number.isFinite(Date.parse(sale.datetime))) {
-    throw new Error("Lava не подтвердила разовый платёж для этого email");
+// У уровней подписки Lava общий product.id. Сверяем тариф и покупателя через API продавца.
+async function verifiedProSale(id: string, expectedEmail: string) {
+  const sale = await lava.getSale(id);
+  const buyer = emailSchema.safeParse(sale.buyer?.email);
+  const monthly = sale.type === "SUBSCRIPTION_FIRST_INVOICE";
+  if (sale.id !== id || !buyer.success || buyer.data !== expectedEmail.trim().toLowerCase() ||
+      sale.status.toUpperCase() !== "COMPLETED" || !sale.receipt || !sale.datetime || !Number.isFinite(Date.parse(sale.datetime)) ||
+      (monthly ? sale.subscriptionStatus !== "ACTIVE" || (sale.parentInvoice && sale.parentInvoice.id !== id)
+        : sale.type !== "INVOICE" || sale.parentInvoice || sale.subscriptionStatus)) {
+    throw new Error("Lava не подтвердила оплату Pro для этого email");
   }
-  // В GET /invoices/{id} нет product.id. Не допускаем неоднозначные названия.
+  const e = env();
+  const offerId = monthly ? e.LAVA_OFFER_ID_PRO : e.LAVA_OFFER_ID_PRO_TOPUP;
   const { items, nextPage } = await lava.getProducts();
   const matches = items.filter((p) => p.title === sale.product?.name);
   const product = matches[0];
-  const offer = product?.offers?.[0];
+  const offers = product?.offers?.filter((o) => o.name === sale.product?.offer) ?? [];
+  const offer = offers[0];
   const { amount, currency } = sale.receipt;
-  if (nextPage || matches.length !== 1 || !product?.title || product.type !== "DIGITAL_PRODUCT" ||
-      product.offers?.length !== 1 || !offer?.name || offer.name !== sale.product?.offer ||
-      offer.id !== env().LAVA_OFFER_ID_PRO_TOPUP || amount <= 0 ||
-      !offer.prices.some((p) => p.periodicity === "ONE_TIME" && p.currency === currency && p.amount === amount)) {
-    throw new Error("Не подтверждены продукт, тариф или сумма разового Pro");
+  if (nextPage || matches.length !== 1 || !product?.title ||
+      (monthly ? product.type !== "SUBSCRIPTION" || product.id !== e.LAVA_PRODUCT_ID_PRO : product.type !== "DIGITAL_PRODUCT") ||
+      offers.length !== 1 || !offer?.name || !offerId || offer.id !== offerId || amount <= 0 ||
+      !offer.prices.some((p) => p.periodicity === (monthly ? "MONTHLY" : "ONE_TIME") && p.currency === currency && p.amount === amount)) {
+    throw new Error("Не подтверждены продукт, тариф или сумма Pro");
   }
-  const summary = { id, buyer, amount, currency, paidAt: sale.datetime, product: product.title };
+  const event: lava.WebhookFlat = {
+    eventType: "payment.success", contractId: id, status: sale.status, timestamp: sale.datetime,
+    buyer: { email: buyer.data }, product: { id: product.id, title: product.title }, amount, currency,
+  };
+  return { event, monthly, sale };
+}
+
+type DirectSale = Awaited<ReturnType<typeof verifiedProSale>>;
+
+/** Прямые продажи могут отсутствовать в списке счетов API. */
+export async function reconcileDirectPro(id: string, email: string, admin: string, apply = false) {
+  const [known] = await db().select().from(schema.invoices).where(eq(schema.invoices.id, id)).limit(1);
+  if (known) throw new Error("Счёт уже зарегистрирован. Проверьте его в админке");
+  const verified = await verifiedProSale(id, email);
+  const d = verified.event;
   if (apply) {
-    await handleFirstPayment({
-      eventType: "payment.success", contractId: id, status: sale.status, timestamp: sale.datetime,
-      buyer: { email: buyer }, product: { id: product.id, title: product.title }, amount, currency,
-    });
+    await applyFirstPayment(d, verified);
     const [saved] = await db().select().from(schema.invoices).where(eq(schema.invoices.id, id)).limit(1);
-    if (saved?.status !== "completed" || !saved.subscriptionId || saved.kind !== "topup") throw new Error("Проверьте зачисление в админке");
+    if (saved?.status !== "completed" || !saved.subscriptionId) throw new Error("Проверьте зачисление в админке");
     await db().insert(schema.auditLog).values({
       action: "admin.reconcile_direct_pro", details: { admin, targetUserId: saved.userId, invoice: id, subscriptionId: saved.subscriptionId },
     });
   }
-  return { ...summary, applied: apply };
+  return { id, buyer: d.buyer.email, amount: d.amount, currency: d.currency, paidAt: d.timestamp, product: d.product?.title, applied: apply };
 }
 
 /** Первая оплата (pro, extra_ip или разовое продление topup). */
 export async function handleFirstPayment(d: lava.WebhookFlat): Promise<void> {
+  return applyFirstPayment(d);
+}
+
+async function applyFirstPayment(d: lava.WebhookFlat, verified?: DirectSale): Promise<void> {
   const e = env();
-  const paidAt = eventTime(d);
   const [invoice] = await db().select().from(schema.invoices).where(eq(schema.invoices.id, d.contractId)).limit(1);
-  if(invoice?.kind==="dedicated_family")return familyPayment(d);
-  if(!invoice&&e.LAVA_PRODUCT_ID_DEDICATED&&d.product?.id===e.LAVA_PRODUCT_ID_DEDICATED)throw Error("Нет заказа Dedicated");
+  if (verified && invoice) return;
+  if (invoice?.kind === "dedicated_family") return familyPayment(d);
+  if (!invoice && !verified && e.LAVA_PRODUCT_ID_PRO && d.product?.id === e.LAVA_PRODUCT_ID_PRO) {
+    verified = await verifiedProSale(d.contractId, d.buyer.email);
+    if (!verified.monthly) throw new Error("Не совпадает тип платежа Lava");
+    d = verified.event;
+  }
+  if (!invoice && !verified && e.LAVA_PRODUCT_ID_DEDICATED && d.product?.id === e.LAVA_PRODUCT_ID_DEDICATED) throw Error("Нет заказа Dedicated");
+  const paidAt = eventTime(d);
   if (invoice?.status === "completed") {
     if (invoice.kind === "topup" || invoice.kind === "extra_ip_topup" || (await findSubscriptionByParent(d.contractId))) {
       // повтор уже обработанного события (lava.top ретраит, или пришло и по вебхуку, и по сверке)
       return;
     }
   }
-  const directPro = !invoice && await isDirectProPayment(d);
+  const directPro = verified ? !verified.monthly : !invoice && await isDirectProPayment(d);
   const isTopup = directPro || invoice?.kind === "topup";
   const isExtraIpTopup = invoice?.kind === "extra_ip_topup";
   const isExtraIp =
-    invoice?.kind === "extra_ip" || (!invoice && Boolean(e.LAVA_PRODUCT_ID_EXTRA_IP && d.product?.id === e.LAVA_PRODUCT_ID_EXTRA_IP));
+    invoice?.kind === "extra_ip" || (!invoice && !verified && Boolean(e.LAVA_PRODUCT_ID_EXTRA_IP && d.product?.id === e.LAVA_PRODUCT_ID_EXTRA_IP));
 
   if (!invoice && !directPro && !isExtraIp && (!e.LAVA_PRODUCT_ID_PRO || d.product?.id !== e.LAVA_PRODUCT_ID_PRO)) {
     await adminPayment(d, true, "Оплата другого продукта (пропущено)", null, null, `product.id=${d.product?.id ?? "?"}`);
     return;
   }
 
-  const email = (invoice?.email ?? d.buyer.email).toLowerCase();
+  const email = emailSchema.parse(invoice?.email ?? d.buyer.email);
   const user = invoice?.userId
     ? (await db().select().from(schema.users).where(eq(schema.users.id, invoice.userId)).limit(1))[0] ?? (await ensureUserByEmail(email))
     : await ensureUserByEmail(email);
@@ -614,7 +637,7 @@ export async function handleFirstPayment(d: lava.WebhookFlat): Promise<void> {
   let providerEnd = firstPeriodEnd(paidAt, "MONTHLY");
   let periodicity = "MONTHLY";
   try {
-    const details = await lava.getInvoice(d.contractId);
+    const details = verified?.sale ?? await lava.getInvoice(d.contractId);
     const exp = details.subscriptionDetails?.expiredAt ? new Date(details.subscriptionDetails.expiredAt) : null;
     if (exp && !Number.isNaN(exp.getTime()) && exp.getTime() > paidAt.getTime()) providerEnd = exp;
   } catch (err) {
@@ -629,6 +652,7 @@ export async function handleFirstPayment(d: lava.WebhookFlat): Promise<void> {
     if (await alreadyProcessed(tx, d.contractId)) return;
     const existing = subs.find((s) => s.status === "active" || s.status === "past_due");
     if (existing && existing.parentContractId !== d.contractId) {
+      if (verified) throw new Error("Уже есть доступ Pro. Сверьте прямую подписку в Lava");
       await upsertInvoice(d, user.id, null, "first", "duplicate", tx);
       return { duplicate: existing };
     }
@@ -840,7 +864,7 @@ async function upsertInvoice(d: lava.WebhookFlat, userId: string, subscriptionId
     .values({
       id: d.contractId,
       ref: crypto.randomUUID(),
-      email: d.buyer.email.toLowerCase(),
+      email: d.buyer.email.trim().toLowerCase(),
       userId,
       subscriptionId,
       kind,

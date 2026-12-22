@@ -239,6 +239,12 @@ export async function getInvoice(id: string): Promise<InvoiceDetails> {
   return request("GET", `/api/v1/invoices/${encodeURIComponent(id)}`, InvoiceDetails);
 }
 
+/** v2 различает первую оплату подписки, продление и разовую покупку. */
+export async function getSale(id: string): Promise<InvoiceDetails> {
+  if (isMock()) return getInvoice(id);
+  return request("GET", `/api/v2/invoices/${encodeURIComponent(id)}`, InvoiceDetails);
+}
+
 export async function cancelSubscription(contractId: string, email: string): Promise<void> {
   if (isMock()) {
     const inv = mockInvoices.get(contractId);

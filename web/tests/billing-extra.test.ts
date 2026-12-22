@@ -389,6 +389,16 @@ describe("billing extra_ip and ONE_TIME topup", () => {
     status: "completed", timestamp: "2026-12-21T22:12:03Z",
   };
 
+  it("создаёт аккаунт по email прямой покупки без предварительного checkout", async () => {
+    state.users = [];
+    const payment = { ...direct, buyer: { email: " New@Example.org " } };
+    await handleFirstPayment(payment);
+    await handleFirstPayment(payment);
+    expect(state.users).toEqual([{ id: "user-1", email: "new@example.org" }]);
+    expect(state.invoices).toMatchObject([{ userId: "user-1", email: "new@example.org" }]);
+    expect(state.userMails).toMatchObject([{ to: "new@example.org" }]);
+  });
+
   it("прямая покупка даёт месяц без автопродления, повтор события не меняет срок", async () => {
     await handleFirstPayment(direct);
     await handleFirstPayment(direct);
@@ -420,8 +430,8 @@ describe("billing extra_ip and ONE_TIME topup", () => {
 
   it("сверяет прямую продажу по ID без вебхука и применяет только один раз", async () => {
     const { contractId: id, buyer: { email } } = direct;
-    const invoice = vi.spyOn(lava, "getInvoice").mockResolvedValue({
-      id, buyer: { email }, status: "COMPLETED", type: "ONE_TIME", datetime: direct.timestamp,
+    const invoice = vi.spyOn(lava, "getSale").mockResolvedValue({
+      id, buyer: { email }, status: "COMPLETED", type: "INVOICE", datetime: direct.timestamp,
       product: { name: "Продление Перевал Pro на 1 месяц", offer: "1 месяц" },
       receipt: { amount: 299, currency: "RUB" },
     });
