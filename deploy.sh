@@ -517,11 +517,36 @@ prepare_local_stage() {
 		info "$f ($(wc -c <"$f" | tr -d ' ') байт)"
 	done
 
+	cat >"$LOCAL_STAGE/wait-for-services.sh" <<'SERVICES'
+# Во время деплоя needrestart может перезапустить даже неизменённый сервис.
+# Проверяем весь набор заново с общим сроком ожидания для узла.
+wait_for_services() {
+	local deadline=$((SECONDS + 30)) unit
+	local -a inactive
+	while :; do
+		sleep 1
+		inactive=()
+		for unit in "$@"; do
+			systemctl is-active --quiet "$unit" || inactive+=("$unit")
+		done
+		(( ${#inactive[@]} )) || return 0
+		(( SECONDS < deadline )) || break
+		say "Жду запуска сервисов: ${inactive[*]} (осталось $((deadline - SECONDS)) с)"
+	done
+	for unit in "${inactive[@]}"; do
+		printf 'Сервис %s не активен через 30 с. Последние записи журнала:\n' "$unit" >&2
+		journalctl -u "$unit" -n 30 --no-pager >&2 || true
+	done
+	return 1
+}
+SERVICES
+
 	cat >"$LOCAL_STAGE/apply.sh" <<'REMOTE'
 #!/usr/bin/env bash
 set -euo pipefail
 
 STAGE="$1"; STAMP="$2"; SERVER_IP="$3"; DOMAIN="$4"; NODE_ROLE="${5:-primary}"; FREE_DOMAINS="${6:-$4}"; CP_ORIGIN="${7:-}"; CERT_DOMAINS="${8:-}"
+source "$STAGE/wait-for-services.sh"
 BACKUP="/var/backups/geoblock/$STAMP"
 LIB_DIR="/usr/local/lib/pereval"
 ETC_DIR="/etc/pereval"
@@ -1026,14 +1051,11 @@ UNIT
 fi
 
 # --- проверка результата --------------------------------------------------
-sleep 1
 EXPECTED_UNITS=(dnsmasq nginx pereval-stats)
 if [[ $NODE_ROLE == "primary" ]]; then
 	EXPECTED_UNITS+=(pereval-free-dns)
 fi
-for unit in "${EXPECTED_UNITS[@]}"; do
-	systemctl is-active --quiet "$unit" || { restore; fail "$unit не активен после перезапуска"; }
-done
+wait_for_services "${EXPECTED_UNITS[@]}" || { restore; fail "сервисы не запустились за 30 с"; }
 if command -v dig >/dev/null 2>&1; then
 	cache_ip=$(dig +short +time=2 +tries=1 @127.0.0.1 cloudflare.com A 2>/dev/null | head -1)
 	if [[ -n $cache_ip ]]; then
@@ -1079,6 +1101,7 @@ REMOTE
 set -euo pipefail
 
 STAGE="$1"; STAMP="$2"; SERVER_IP="$3"; PRO_DOMAIN="$4"; NODE_ROLE="$5"; PRO_DNS_IP="$6"; TRUSTED_IPS="${7:-}"; CP_ORIGIN="${8:-}"; TRANSPORT="${9:-}"; PEER="${10:-}"
+source "$STAGE/wait-for-services.sh"
 BACKUP="/var/backups/pereval-pro/$STAMP"
 LIB_DIR="/usr/local/lib/pereval"
 ETC_DIR="/etc/pereval"
@@ -1316,10 +1339,7 @@ UNIT
 		say "pereval-pro-dns перезапущен"
 	fi
 
-	sleep 1
-	for unit in nginx pereval-pro-dns; do
-		systemctl is-active --quiet "$unit" || fail "$unit не активен"
-	done
+	wait_for_services nginx pereval-pro-dns || fail "сервисы не запустились за 30 с"
 	for port in 53 853 443 8057; do
 		if ss -tlnH "sport = :$port" | grep -q .; then say "порт $port слушается"; else say "ВНИМАНИЕ: порт $port не слушается"; fi
 	done
@@ -1526,12 +1546,9 @@ UNIT
 		systemctl restart pereval-pro-agent.service || { journalctl -u pereval-pro-agent -n 30 --no-pager >&2 || true; fail "pereval-pro-agent не поднялся"; }
 		say "pereval-pro-agent перезапущен"
 	fi
-	sleep 1
 	units=(dnsmasq nginx pereval-pro-agent)
 	if [[ $TRANSPORT != mirror ]]; then units+=(pereval-stats pereval-supercell); fi
-	for unit in "${units[@]}"; do
-		systemctl is-active --quiet "$unit" || fail "$unit не активен"
-	done
+	wait_for_services "${units[@]}" || fail "сервисы не запустились за 30 с"
 	if command -v dig >/dev/null 2>&1; then
 		cache_ip=$(dig +short +time=2 +tries=1 @127.0.0.1 cloudflare.com A 2>/dev/null | head -1)
 		if [[ -n $cache_ip ]]; then
@@ -1832,7 +1849,7 @@ PRE
 			|| die "не удалось отключить аутентификацию по паролю SSH на $node_ip"
 		step "Узел $node_ip ($node_role: $node_name) успешно обновлён"
 	else
-		die "развёртывание на $node_ip ($node_role) не удалось, конфиги откачены на предыдущие"
+		die "развёртывание на $node_ip ($node_role) не удалось"
 	fi
 }
 
