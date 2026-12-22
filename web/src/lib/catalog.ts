@@ -38,6 +38,7 @@ export type Catalog = {
     doh_url: string;
     dot_host: string;
     primary_max_clients?: number | null;
+    node_admin_alerts?: boolean;
     max_clients?: number | null;
     pools: Record<string, PoolInfo>;
     workers: WorkerInfo[];
@@ -48,6 +49,7 @@ export type Catalog = {
     backup?: { domain: string; dns_ip: string; mirrors: Record<string, string> };
     doh_url_template: string;
     dot_host_template: string;
+    node_admin_alerts?: boolean;
     max_clients?: number | null;
     pools: Record<string, PoolInfo>;
     regions?: Record<string, RegionInfo>;

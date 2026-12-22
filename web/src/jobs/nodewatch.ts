@@ -1,5 +1,5 @@
 import { fetchMirrorHealth, type MirrorHealth } from "./mirror-health";
-import { nodeInventory, probeTcpDirect, type Tier } from "./node-targets";
+import { nodeAdminAlertsEnabled, nodeInventory, probeTcpDirect, type Tier } from "./node-targets";
 import { eq } from "drizzle-orm";
 import { catalog, type PoolInfo, type WorkerInfo } from "@/lib/catalog";
 import { db, schema } from "@/lib/db/client";
@@ -117,6 +117,7 @@ export function evaluateNodeAlertState(
   prevAlertedAt: string | null,
   now: Date,
   cooldownMinutes: number,
+  alertsEnabled = true,
 ): {
   overloaded: boolean;
   shouldSendAlert: boolean;
@@ -139,7 +140,7 @@ export function evaluateNodeAlertState(
     const prevTs = cleanPrev ? Date.parse(cleanPrev) : NaN;
     const cooldownMs = Math.max(1, cooldownMinutes) * 60_000;
     const cooldownExpired = !Number.isFinite(prevTs) || now.getTime() - prevTs >= cooldownMs;
-    if (cooldownExpired) {
+    if (alertsEnabled && cooldownExpired) {
       return {
         overloaded: true,
         shouldSendAlert: true,
@@ -298,6 +299,7 @@ export async function checkNodesLoad(
       prevAlertedAt,
       now,
       cooldownMinutes,
+      nodeAdminAlertsEnabled(target.tier),
     );
 
     if (decision.shouldSendAlert && st.onlineUsers5m !== null) {

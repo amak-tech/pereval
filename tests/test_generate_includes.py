@@ -55,6 +55,22 @@ class ConfigIncludeTests(unittest.TestCase):
                 with self.assertRaisesRegex(generate.ParseError, "enforce_max_clients"):
                     generate.parse(self.catalog)
 
+    def test_node_admin_alerts_opt_in_per_cluster(self):
+        for section in ("nodes", "pro"):
+            with self.subTest(section=section):
+                data = {"free": {"domain": "free.example"}, "nodes": {"primary": "192.0.2.1"},
+                        "pro": {"domain": "pro.example", "dns_ip": "192.0.2.2", "workers": []}}
+                data[section]["node_admin_alerts"] = True
+                self.part.write_text(json.dumps(data), encoding="utf-8")
+                doc = generate.parse(self.catalog)
+                catalog = json.loads(generate.services_json(doc, doc.nodes.primary))
+                self.assertIs(catalog["free"]["node_admin_alerts"], section == "nodes")
+                self.assertIs(catalog["pro"]["node_admin_alerts"], section == "pro")
+                data[section]["node_admin_alerts"] = "false"
+                self.part.write_text(json.dumps(data), encoding="utf-8")
+                with self.assertRaisesRegex(generate.ParseError, "node_admin_alerts"):
+                    generate.parse(self.catalog)
+
     def test_missing_include_names_file(self):
         with self.assertRaisesRegex(generate.ParseError, "cluster.yaml"):
             generate.parse(self.catalog)

@@ -9,6 +9,10 @@ export const proBackup: { domain: string; dns_ip: string; publish: boolean; mirr
 
 export const tiers = { free: "Free", pro: "Pro", dedicated: "Dedicated" };
 export type Tier = keyof typeof tiers;
+export function nodeAdminAlertsEnabled(tier: Tier): boolean {
+  return tier === "dedicated" || catalog[tier]?.node_admin_alerts === true;
+}
+
 export type Registration = Pick<typeof nodes.$inferSelect, "kind" | "name" | "ip" | "enabled">;
 export type NodeTarget = {
   ip: string;

@@ -2,7 +2,7 @@ import { availablePoints, pointLabel, pinnedResults, planRound, readLimits, type
 import { HISTORY_MS, blockwatchDue, saveBlockwatchHistory, withBlockwatchLock } from "./blockwatch-history";
 import { withProbeWindow } from "@/lib/probe-window";
 import { formatProRelay, matchesRelay, probeRelay, probeProRelays, type ProRelayResult } from "./pro-relay";
-import { nodeInventory, probeTcpDirect, tiers, type NodeTarget, type Registration, type Tier } from "./node-targets";
+import { nodeAdminAlertsEnabled, nodeInventory, probeTcpDirect, tiers, type NodeTarget, type Registration, type Tier } from "./node-targets";
 import { catalog } from "@/lib/catalog";
 import { db, schema } from "@/lib/db/client";
 import { env } from "@/lib/env";
@@ -623,6 +623,7 @@ export function classifyNodeBlockStatus(input: {
 }
 
 export function evaluateBlockAlertState(input: {
+  alertsEnabled?: boolean;
   observations?: Record<string, RuProbeSummary>;
   status: BlockStatus;
   ruResponded: number;
@@ -634,6 +635,7 @@ export function evaluateBlockAlertState(input: {
   recovered: boolean;
   nextState: NodeBlockState;
 } {
+  const alertsEnabled = input.alertsEnabled ?? true;
   const prev = input.prev ?? { consecutiveBad: 0, lastAlertedAt: null, lastStatus: "ok" as BlockStatus };
 
   // Changing the selected cities cannot confirm recovery of a previously failed path.
@@ -661,7 +663,7 @@ export function evaluateBlockAlertState(input: {
   if (input.status === "ok") {
     if (Object.keys(pending).length)
       return { shouldAlert: false, recovered: false, nextState: { ...prev, pending } };
-    const recovered = !expired && Boolean(prev.lastAlertedAt);
+    const recovered = alertsEnabled && !expired && Boolean(prev.lastAlertedAt);
     return {
       shouldAlert: false,
       recovered,
@@ -688,7 +690,7 @@ export function evaluateBlockAlertState(input: {
   const cooldownMs = Math.max(1, input.cooldownMinutes) * 60_000;
   const cooldownExpired = !Number.isFinite(prevTs) || input.now.getTime() - prevTs >= cooldownMs;
 
-  if (thresholdReached && cooldownExpired) {
+  if (alertsEnabled && thresholdReached && cooldownExpired) {
     return {
       shouldAlert: true,
       recovered: false,
@@ -892,6 +894,7 @@ async function runBlockwatch(
       ruResponded: ruProbe?.responded ?? 0,
       observations: { [method]: ruProbe, ...dns },
       prev: prevState,
+      alertsEnabled: nodeAdminAlertsEnabled(t.tier),
       now,
       cooldownMinutes,
     });

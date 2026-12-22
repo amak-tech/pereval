@@ -280,6 +280,18 @@ describe("classifyNodeBlockStatus", () => {
 describe("evaluateBlockAlertState", () => {
   const t0 = new Date("2026-11-24T12:00:00Z");
 
+  it("при отключённых письмах учитывает сбои без нового кулдауна и молча обрабатывает восстановление", () => {
+    const opts = { now: t0, cooldownMinutes: 360, ruResponded: 2, alertsEnabled: false };
+    const muted = evaluateBlockAlertState({ ...opts, status: "blocked", prev: null });
+    expect(muted.shouldAlert).toBe(false);
+    expect(muted.nextState).toMatchObject({ lastAlertedAt: null, consecutiveBad: 1, lastStatus: "blocked" });
+    const sent = evaluateBlockAlertState({ ...opts, status: "blocked", prev: muted.nextState, alertsEnabled: true });
+    expect(sent.shouldAlert).toBe(true);
+    const ok = evaluateBlockAlertState({ ...opts, status: "ok", prev: sent.nextState });
+    expect(ok.recovered).toBe(false);
+    expect(ok.nextState.lastAlertedAt).toBeNull();
+  });
+
   it("шлёт алерт сразу при подтверждённом blocked (>= 2 RU-узлов), соблюдает кулдаун и шлёт recovery", () => {
     const first = evaluateBlockAlertState({
       status: "blocked",

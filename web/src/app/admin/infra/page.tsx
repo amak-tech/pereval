@@ -1,4 +1,4 @@
-import { proBackup } from "@/jobs/node-targets";
+import { nodeAdminAlertsEnabled, proBackup } from "@/jobs/node-targets";
 import type { Metadata } from "next";
 import { requireAdminPage } from "@/lib/admin-auth";
 import { getBlockWatchStatus, getDefaultNodeMaxClients, getNodeWatchStatus, getSupercellWatchStatus, listNodes } from "@/lib/admin";
@@ -60,6 +60,11 @@ export default async function AdminInfraPage() {
         </details>
         <details className="border-t border-line pt-3">
           <summary className="cursor-pointer text-sm font-semibold">Порог нагрузки и уведомления</summary>
+          <p className="my-3 text-sm text-mute">
+            Письма о проверках нод и нагрузке для Free {nodeAdminAlertsEnabled("free") ? "включены" : "отключены"}
+            {catalog.pro && `, для Pro ${nodeAdminAlertsEnabled("pro") ? "включены" : "отключены"}`}.
+            Настройка <code>node_admin_alerts</code> в конфигурации кластера не влияет на сами проверки.
+          </p>
           <p className="my-3 text-sm text-mute">
             При достижении лимита клиентов письмо повторяется через {e.NODE_ALERT_COOLDOWN_MINUTES} мин.
             При снижении нагрузки до 80% отсчёт сбрасывается. Интервал уведомлений о сетевых сбоях — {e.BLOCK_ALERT_COOLDOWN_MINUTES} мин.

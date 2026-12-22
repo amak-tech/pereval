@@ -5,6 +5,7 @@ import { ServerGroups } from "@/app/admin/infra/ServerGroups";
 import { agentStale } from "@/lib/admin";
 import { catalog } from "@/lib/catalog";
 import { withProbeWindow } from "@/lib/probe-window";
+import { enqueueAdminMail } from "@/lib/mail";
 import { getSetting, setSetting } from "@/lib/settings";
 import { nodeInventory, probeTcpDirect, proBackup, type Registration } from "../node-targets";
 import { fetchMirrorHealth } from "../mirror-health";
@@ -48,6 +49,7 @@ vi.mock("../pro-relay", async (original) => {
       }),
   };
 });
+vi.mock("@/lib/mail", () => ({ enqueueAdminMail: vi.fn() }));
 vi.mock("@/lib/settings", () => ({
   getSetting: vi.fn(async () => null),
   getIntSetting: async () => 100,
@@ -318,6 +320,30 @@ describe("инфраструктура", () => {
     expect(html).not.toContain("Устарело");
     expect(render(new Date(+now + 45 * 60_000))).toContain("Устарело");
   });
+  it.each(["free", "pro"] as const)("отправляет письма о нагрузке только для включённого кластера %s", async tier => {
+    const free = catalog.free.node_admin_alerts;
+    const pro = catalog.pro!.node_admin_alerts;
+    try {
+      catalog.free.node_admin_alerts = tier === "free";
+      catalog.pro!.node_admin_alerts = tier === "pro";
+      vi.mocked(enqueueAdminMail).mockClear();
+      vi.mocked(setSetting).mockClear();
+      const result = await checkNodesLoad(now, async () => Response.json({ online_users_5m: 1_000_000 }));
+      const report = vi.mocked(setSetting).mock.calls.find(([key]) => key === "nodewatch:status")![1] as NodeWatchReport;
+      const enabled = report.nodes.filter(n => n.tier === tier);
+      expect(enabled.length).toBeGreaterThan(0);
+      expect(result.overloaded).toBeGreaterThan(enabled.length);
+      expect(result.alerted).toEqual(enabled.map(n => n.name));
+      expect(enqueueAdminMail).toHaveBeenCalledTimes(enabled.length);
+      for (const node of report.nodes) {
+        expect(node.alertedAt).toBe(node.tier === tier ? now.toISOString() : null);
+      }
+    } finally {
+      catalog.free.node_admin_alerts = free;
+      catalog.pro!.node_admin_alerts = pro;
+    }
+  });
+
   it("при пустой квоте не открывает маршруты и не принимает пропуск за блокировку", async () => {
     vi.mocked(withProbeWindow).mockClear();
     const fetcher = vi.fn(async (url: Parameters<typeof fetch>[0]) => String(url).endsWith("/limits")
