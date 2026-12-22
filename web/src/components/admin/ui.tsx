@@ -151,8 +151,15 @@ export function Mono({ children, className = "", nowrap = false }: { children?: 
 }
 
 /** Строка ?page=N с сохранением остальных параметров. */
-export function Pager({ page, total, base, params, param = "page" }: { page: number; total: number; base: string; params?: Record<string, string | undefined>; param?: string }) {
-  const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+export function Pager({ page, total, base, params, param = "page", pageSize = PAGE_SIZE }: {
+  page: number;
+  total: number;
+  base: string;
+  params?: Record<string, string | undefined>;
+  param?: string;
+  pageSize?: number;
+}) {
+  const pages = Math.max(1, Math.ceil(total / pageSize));
   if (pages <= 1) return null;
   const href = (p: number) => {
     const sp = new URLSearchParams();
