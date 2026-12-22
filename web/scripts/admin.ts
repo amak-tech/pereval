@@ -12,6 +12,7 @@ import { manualDedicated } from "@/lib/dedicated-access";
  *
  *   users                         список пользователей
  *   subs                          подписки
+ *   pro-sale <id> <email> [--apply]  сверить прямую покупку за месяц по ID продажи Lava, с --apply выдать доступ и отправить письмо
  *   pro-topup <email> [--apply]  проверить или перенести остаток после повторной покупки Pro
  *   grant <email> <days>          выдать/продлить доступ вручную (без оплаты)
  *   revoke <email>                отключить доступ (expired)
@@ -28,7 +29,7 @@ import { manualDedicated } from "@/lib/dedicated-access";
  */
 import { desc, eq } from "drizzle-orm";
 import { db, schema, sql } from "@/lib/db/client";
-import { repairProTopup } from "@/lib/billing";
+import { reconcileDirectPro, repairProTopup } from "@/lib/billing";
 import { findUserByEmail } from "@/lib/auth-core";
 import { buildPolicySnapshot } from "@/lib/policy";
 import { buildAclSnapshot } from "@/lib/acl";
@@ -218,6 +219,12 @@ async function main(argv: string[]): Promise<number> {
       for (const n of st.nodes) console.log(bw.formatBlockWatchLine(n));
       return 0;
     }
+    case "pro-sale": {
+      const [id, email, flag] = rest;
+      if (!id || !email || (flag && flag !== "--apply") || rest.length > 3) throw new Error("pro-sale <id> <email> [--apply]");
+      console.log(await reconcileDirectPro(id, email, CLI.email, flag === "--apply"));
+      return 0;
+    }
     case "webhook": {
       const [sub, id] = rest;
       if (sub !== "replay" || !id) throw new Error("webhook replay <id>");
@@ -232,7 +239,7 @@ async function main(argv: string[]): Promise<number> {
       console.log(JSON.stringify(await buildAclSnapshot(), null, 2));
       return 0;
     default:
-      console.log("команды: dedicated grant <email> <days> [location] [--provision] | dedicated revoke <email> | users | subs | grant <email> <days> | revoke <email> | node add <name> <kind> [ip] | node enroll | node list | resend-link <email> | webhook replay <id> | cert names|status | supercell status|check | blockwatch status|check [ip...]|asn <number> [node] | policy | acl");
+      console.log("команды: dedicated grant <email> <days> [location] [--provision] | dedicated revoke <email> | users | subs | grant <email> <days> | revoke <email> | node add <name> <kind> [ip] | node enroll | node list | resend-link <email> | pro-sale <id> <email> [--apply] | webhook replay <id> | cert names|status | supercell status|check | blockwatch status|check [ip...]|asn <number> [node] | policy | acl");
       return cmd ? 1 : 0;
   }
 }

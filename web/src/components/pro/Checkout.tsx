@@ -163,7 +163,7 @@ export function Checkout({ name, supportEmail }: { name: string; supportEmail: s
             {status.kind === "redirect" ? "Переходим к оплате…" : status.kind === "busy" ? "Создаём счёт…" : "Перейти к оплате"}
           </button>
           <p className="m-0 flex items-center gap-1.5 text-xs text-mute">
-            <Lock className="h-3.5 w-3.5" aria-hidden /> Оплата на защищённой странице платёжного сервиса. Данные карты мы не видим и не храним.
+            <Lock className="h-3.5 w-3.5" aria-hidden /> Оплачивайте счёт, открытый с этой страницы. Отдельная покупка на витрине lava.top может потребовать ручной активации.
           </p>
         </div>
 

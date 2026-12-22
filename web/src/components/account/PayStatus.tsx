@@ -104,7 +104,7 @@ export function PayStatus() {
           <XCircle className="h-7 w-7" aria-hidden />
           <h1 className="m-0 text-2xl font-semibold">Оплата не прошла</h1>
         </div>
-        <p className="mt-3 text-mute">Деньги не списаны. Можно попробовать другую карту или валюту.</p>
+        <p className="mt-3 text-mute">Этот счёт не оплачен. Если деньги списались или вы купили доступ напрямую на lava.top, не платите повторно. Пришлите чек и email покупки на <a href="mailto:support@pereval.top">support@pereval.top</a>.</p>
         <Link href="/pro#buy" className="btn-primary mt-5">
           Попробовать снова
         </Link>

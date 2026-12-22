@@ -242,7 +242,7 @@ vi.mock("@/lib/crypto", async (importOriginal) => {
 });
 
 import { computeUserIpLimits, filterAllowedBoundIps, userAccessStates } from "@/lib/policy";
-import { cancelUserSubscription, checkout, getPlans, handleCancelled, handleFirstPayment, handleRenewalSuccess, reconcileSubscriptions, repairProTopup } from "@/lib/billing";
+import { cancelUserSubscription, checkout, getPlans, invoiceStatusByRef, reconcileDirectPro, handleCancelled, handleFirstPayment, handleRenewalSuccess, reconcileSubscriptions, repairProTopup } from "@/lib/billing";
 import * as lava from "@/lib/lava";
 
 describe("policy & IP quota for extra_ip", () => {
@@ -381,6 +381,75 @@ describe("billing extra_ip and ONE_TIME topup", () => {
     const extras = state.subscriptions.filter((s) => s.plan === "extra_ip");
     expect(extras).toHaveLength(2);
     expect(state.adminMails.filter((m) => m.subject.includes("extra_ip"))).toHaveLength(2);
+  });
+
+  const direct = {
+    eventType: "payment.success", contractId: "direct-1", buyer: { email: "user@example.com" },
+    product: { id: "mock-product-topup" }, amount: 299, currency: "RUB",
+    status: "completed", timestamp: "2026-12-21T22:12:03Z",
+  };
+
+  it("прямая покупка даёт месяц без автопродления, повтор события не меняет срок", async () => {
+    await handleFirstPayment(direct);
+    await handleFirstPayment(direct);
+    expect(state.subscriptions).toHaveLength(1);
+    expect(state.subscriptions[0]).toMatchObject({
+      plan: "pro", status: "cancelled", parentContractId: null, periodicity: "ONE_TIME",
+      periodEnd: new Date("2027-01-21T22:12:03Z"),
+    });
+    expect(state.invoices[0]).toMatchObject({ status: "completed", subscriptionId: state.subscriptions[0]!.id });
+    expect(state.userMails).toHaveLength(1);
+    await handleFirstPayment({ ...direct, contractId: "direct-2" });
+    expect(state.subscriptions[0]?.periodEnd).toEqual(new Date("2027-02-21T22:12:03Z"));
+  });
+
+  it("прямая покупка не дублирует выданный вручную месяц", async () => {
+    await handleFirstPayment(direct);
+    state.subscriptions[0]!.provider = "manual";
+    await expect(handleFirstPayment({ ...direct, contractId: "delayed" })).rejects.toThrow("ручной доступ");
+    expect(state.invoices).toHaveLength(1);
+  });
+
+  it("проверяет цену и продукт перед выдачей разового Pro", async () => {
+    await expect(handleFirstPayment({ ...direct, amount: 1 })).rejects.toThrow("сверки");
+    await expect(handleFirstPayment({ ...direct, currency: "USD" })).rejects.toThrow("сверки");
+    await handleFirstPayment({ ...direct, product: { id: "mock-product-extra-ip-topup" } });
+    expect(state.subscriptions).toHaveLength(0);
+    expect(state.invoices).toHaveLength(0);
+  });
+
+  it("сверяет прямую продажу по ID без вебхука и применяет только один раз", async () => {
+    const { contractId: id, buyer: { email } } = direct;
+    const invoice = vi.spyOn(lava, "getInvoice").mockResolvedValue({
+      id, buyer: { email }, status: "COMPLETED", type: "ONE_TIME", datetime: direct.timestamp,
+      product: { name: "Продление Перевал Pro на 1 месяц", offer: "1 месяц" },
+      receipt: { amount: 299, currency: "RUB" },
+    });
+    try {
+      await expect(reconcileDirectPro(id, "other@example.com", "cli", true)).rejects.toThrow("email");
+      expect(await reconcileDirectPro(id, email, "cli")).toMatchObject({ applied: false });
+      expect(state.invoices).toHaveLength(0);
+      expect(state.subscriptions).toHaveLength(0);
+      await reconcileDirectPro(id, email, "cli", true);
+      await expect(reconcileDirectPro(id, email, "cli", true)).rejects.toThrow("уже зарегистрирован");
+      await handleFirstPayment(direct);
+      expect(state.subscriptions).toHaveLength(1);
+      expect(state.userMails).toHaveLength(1);
+    } finally {
+      invoice.mockRestore();
+    }
+  });
+
+  it.each(["FAILED", "COMPLETED"])("сверяет статус %s из API Lava без вебхука", async (status) => {
+    const order = await checkout({ email: direct.buyer.email, currency: "RUB" });
+    state.invoices[0]!.createdAt = new Date(0);
+    const details = vi.spyOn(lava, "getInvoice").mockResolvedValueOnce({ id: order.invoiceId, status });
+    try {
+      expect(await invoiceStatusByRef(order.ref)).toMatchObject({ status: status.toLowerCase(), paid: status === "COMPLETED" });
+      expect(state.subscriptions).toHaveLength(status === "COMPLETED" ? 1 : 0);
+    } finally {
+      details.mockRestore();
+    }
   });
 
   it("ONE_TIME topup сдвигает periodEnd Pro-подписки, идемпотентен и уведомляет админа", async () => {

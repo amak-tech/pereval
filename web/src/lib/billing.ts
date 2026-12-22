@@ -398,6 +398,62 @@ export async function repairProTopup(userId: string, admin: string, apply = fals
   return result;
 }
 
+// При покупке на витрине Lava нет локального счёта и ref. В событии есть
+// только product.id, поэтому принимаем лишь продукт с одним известным оффером.
+async function isDirectProPayment(d: lava.WebhookFlat): Promise<boolean> {
+  const e = env();
+  const id = d.product?.id;
+  if (!id || !e.LAVA_OFFER_ID_PRO_TOPUP || id === e.LAVA_PRODUCT_ID_PRO || id === e.LAVA_PRODUCT_ID_EXTRA_IP) return false;
+  const offers = (await lava.getProducts()).items.find((p) => p.id === id)?.offers ?? [];
+  const offer = offers.find((o) => o.id === e.LAVA_OFFER_ID_PRO_TOPUP);
+  if (!offer) return false;
+  const matchesPrice = offer.prices.some((p) =>
+    p.periodicity === "ONE_TIME" && p.currency === d.currency && p.amount === d.amount);
+  if (offers.length !== 1 || d.eventType !== "payment.success" || d.parentContractId ||
+      d.status?.toLowerCase() !== "completed" || !d.amount || d.amount <= 0 || !matchesPrice) {
+    throw new Error("Прямая покупка Pro требует сверки тарифа и суммы в Lava");
+  }
+  return true;
+}
+
+/** Прямые продажи могут отсутствовать в списке счетов API. ID берём из my-sales?record= в письме продавцу. */
+export async function reconcileDirectPro(id: string, email: string, admin: string, apply = false) {
+  const [known] = await db().select().from(schema.invoices).where(eq(schema.invoices.id, id)).limit(1);
+  if (known) throw new Error("Счёт уже зарегистрирован. Проверьте его в админке");
+  const sale = await lava.getInvoice(id);
+  const buyer = sale.buyer?.email.trim().toLowerCase();
+  if (sale.id !== id || !buyer || buyer !== email.trim().toLowerCase() || sale.type !== "ONE_TIME" ||
+      sale.status.toLowerCase() !== "completed" || sale.parentInvoice || sale.subscriptionStatus ||
+      !sale.receipt || !sale.datetime || !Number.isFinite(Date.parse(sale.datetime))) {
+    throw new Error("Lava не подтвердила разовый платёж для этого email");
+  }
+  // В GET /invoices/{id} нет product.id. Не допускаем неоднозначные названия.
+  const { items, nextPage } = await lava.getProducts();
+  const matches = items.filter((p) => p.title === sale.product?.name);
+  const product = matches[0];
+  const offer = product?.offers?.[0];
+  const { amount, currency } = sale.receipt;
+  if (nextPage || matches.length !== 1 || !product?.title || product.type !== "DIGITAL_PRODUCT" ||
+      product.offers?.length !== 1 || !offer?.name || offer.name !== sale.product?.offer ||
+      offer.id !== env().LAVA_OFFER_ID_PRO_TOPUP || amount <= 0 ||
+      !offer.prices.some((p) => p.periodicity === "ONE_TIME" && p.currency === currency && p.amount === amount)) {
+    throw new Error("Не подтверждены продукт, тариф или сумма разового Pro");
+  }
+  const summary = { id, buyer, amount, currency, paidAt: sale.datetime, product: product.title };
+  if (apply) {
+    await handleFirstPayment({
+      eventType: "payment.success", contractId: id, status: sale.status, timestamp: sale.datetime,
+      buyer: { email: buyer }, product: { id: product.id, title: product.title }, amount, currency,
+    });
+    const [saved] = await db().select().from(schema.invoices).where(eq(schema.invoices.id, id)).limit(1);
+    if (saved?.status !== "completed" || !saved.subscriptionId || saved.kind !== "topup") throw new Error("Проверьте зачисление в админке");
+    await db().insert(schema.auditLog).values({
+      action: "admin.reconcile_direct_pro", details: { admin, targetUserId: saved.userId, invoice: id, subscriptionId: saved.subscriptionId },
+    });
+  }
+  return { ...summary, applied: apply };
+}
+
 /** Первая оплата (pro, extra_ip или разовое продление topup). */
 export async function handleFirstPayment(d: lava.WebhookFlat): Promise<void> {
   const e = env();
@@ -411,23 +467,21 @@ export async function handleFirstPayment(d: lava.WebhookFlat): Promise<void> {
       return;
     }
   }
-  const email = (invoice?.email ?? d.buyer.email).toLowerCase();
-  const user = invoice?.userId
-    ? (await db().select().from(schema.users).where(eq(schema.users.id, invoice.userId)).limit(1))[0] ?? (await ensureUserByEmail(email))
-    : await ensureUserByEmail(email);
-
-  const isTopup = invoice?.kind === "topup";
+  const directPro = !invoice && await isDirectProPayment(d);
+  const isTopup = directPro || invoice?.kind === "topup";
   const isExtraIpTopup = invoice?.kind === "extra_ip_topup";
   const isExtraIp =
     invoice?.kind === "extra_ip" || (!invoice && Boolean(e.LAVA_PRODUCT_ID_EXTRA_IP && d.product?.id === e.LAVA_PRODUCT_ID_EXTRA_IP));
 
-  if (!invoice && !isTopup && !isExtraIpTopup && !isExtraIp) {
-    // инвойс создан не нами (например, прямой чекаут в lava.top) — проверяем, что это наш продукт
-    if (e.LAVA_PRODUCT_ID_PRO && d.product?.id && d.product.id !== e.LAVA_PRODUCT_ID_PRO) {
-      await adminPayment(d, true, "Оплата другого продукта (пропущено)", null, null, `product.id=${d.product.id}`);
-      return;
-    }
+  if (!invoice && !directPro && !isExtraIp && (!e.LAVA_PRODUCT_ID_PRO || d.product?.id !== e.LAVA_PRODUCT_ID_PRO)) {
+    await adminPayment(d, true, "Оплата другого продукта (пропущено)", null, null, `product.id=${d.product?.id ?? "?"}`);
+    return;
   }
+
+  const email = (invoice?.email ?? d.buyer.email).toLowerCase();
+  const user = invoice?.userId
+    ? (await db().select().from(schema.users).where(eq(schema.users.id, invoice.userId)).limit(1))[0] ?? (await ensureUserByEmail(email))
+    : await ensureUserByEmail(email);
 
   if (isTopup) {
     const result = await db().transaction(async (tx) => {
@@ -435,7 +489,21 @@ export async function handleFirstPayment(d: lava.WebhookFlat): Promise<void> {
       if (await alreadyProcessed(tx, d.contractId)) return;
       // После повторной покупки счёт может ещё ссылаться на старый контракт.
       const target = subs.find((s) => ["active", "past_due", "cancelled"].includes(s.status))
-        ?? subs.find((s) => s.id === invoice.subscriptionId && s.status === "expired" && s.periodEnd && s.periodEnd <= new Date());
+        ?? subs.find((s) => s.id === invoice?.subscriptionId && s.status === "expired" && s.periodEnd && s.periodEnd <= new Date());
+      if (directPro && target?.provider === "manual") {
+        throw new Error("Уже выдан ручной доступ Pro. Сверьте прямую оплату перед продлением");
+      }
+      if (directPro && !target) {
+        // cancelled с будущим periodEnd — доступ без регулярных списаний.
+        const newPeriodEnd = firstPeriodEnd(paidAt, "MONTHLY");
+        const [created] = await tx.insert(schema.subscriptions).values({
+          userId: user.id, plan: "pro", parentContractId: null, offerId: e.LAVA_OFFER_ID_PRO_TOPUP,
+          currency: d.currency, periodicity: "ONE_TIME", status: "cancelled",
+          startedAt: paidAt, periodEnd: newPeriodEnd, lastEventAt: paidAt,
+        }).returning();
+        await upsertInvoice(d, user.id, created!.id, "topup", "completed", tx);
+        return { before: null, newStatus: "cancelled" as const, newPeriodEnd, id: created!.id };
+      }
       if (!target) {
         await upsertInvoice(d, user.id, null, "topup", "completed", tx);
         return null;
@@ -458,11 +526,13 @@ export async function handleFirstPayment(d: lava.WebhookFlat): Promise<void> {
       return;
     }
     const { before, newStatus, newPeriodEnd } = result;
+    if (before === null) await ensureAccessToken(user.id);
     await bumpPolicyVersion("topup.success");
     await bumpAclVersion("topup.success");
-    const tpl = renewedMail(accessUntil(newStatus, newPeriodEnd, e.GRACE_DAYS));
+    const until = accessUntil(newStatus, newPeriodEnd, e.GRACE_DAYS);
+    const tpl = before === null ? onboardingMail(await createLoginLink(user.email, 72 * 3600), until) : renewedMail(until);
     await enqueueMail({ to: user.email, subject: tpl.subject, text: tpl.text, html: tpl.html });
-    await adminPayment(d, true, "Разовое продление Pro (ONE_TIME)", before, newStatus, `Продлена подписка ${result.id} до ${newPeriodEnd.toISOString()}`);
+    await adminPayment(d, true, before === null ? "Разовая покупка Pro" : "Разовое продление Pro (ONE_TIME)", before, newStatus, `Подписка ${result.id} до ${newPeriodEnd.toISOString()}`);
     return;
   }
 
@@ -818,7 +888,8 @@ export async function invoiceStatusByRef(ref: string): Promise<{ status: string;
       onDemandChecks.set(inv.id, Date.now());
       try {
         const details = await lava.getInvoice(inv.id);
-        if (paidStatuses.has(details.status) || details.subscriptionStatus === "ACTIVE") {
+        const remoteStatus = details.status.toLowerCase().replaceAll("_", "-");
+        if (paidStatuses.has(remoteStatus) || details.subscriptionStatus === "ACTIVE") {
           // вебхук ещё не дошёл — обрабатываем как payment.success (идемпотентно)
           await handleFirstPayment({
             eventType: "payment.success",
@@ -834,11 +905,13 @@ export async function invoiceStatusByRef(ref: string): Promise<{ status: string;
               title: details.product?.name,
             },
           });
-          status = "completed";
-        } else if (details.status === "failed" || details.status === "cancelled") {
-          await db().update(schema.invoices).set({ status: details.status, updatedAt: new Date() }).where(eq(schema.invoices.id, inv.id));
-          status = details.status;
+        } else if (remoteStatus === "failed" || remoteStatus === "cancelled") {
+          await db().update(schema.invoices).set({ status: remoteStatus, updatedAt: new Date() })
+            .where(and(eq(schema.invoices.id, inv.id), eq(schema.invoices.status, inv.status)));
         }
+        // Пока ждали Lava, вебхук мог уже записать итоговый статус.
+        const [saved] = await db().select({ status: schema.invoices.status }).from(schema.invoices).where(eq(schema.invoices.id, inv.id)).limit(1);
+        status = saved?.status ?? status;
       } catch (err) {
         console.warn(`[billing] on-demand проверка ${inv.id}: ${(err as Error)?.message ?? err}`);
       }
