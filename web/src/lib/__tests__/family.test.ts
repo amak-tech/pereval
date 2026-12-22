@@ -3,7 +3,7 @@ import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
 import { finishOrders } from "@/jobs/dedicated";
 import { dnsMode } from "../subscription";
-import { cancelSubscription } from "../lava";
+import { cancelSubscription, createInvoice, LavaError } from "../lava";
 import { db, sql, schema as s } from "../db/client";
 import { family } from "../dedicated-access";
 import { familyCheckout, familyPayment, renewableProIds } from "../family-billing";
@@ -11,7 +11,10 @@ import { Cloudflare } from "../cloudflare";
 import { NetGrid, forecast, hostname } from "../netgrid";
 import { env } from "../env";
 vi.mock("../db/client", async (original) => ({ ...(await original<typeof import("../db/client")>()), db: vi.fn(), sql: vi.fn() }));
-vi.mock("../lava", async original => ({ ...(await original<typeof import("../lava")>()), cancelSubscription: vi.fn() }));
+vi.mock("../lava", async original => {
+  const lava = await original<typeof import("../lava")>();
+  return { ...lava, cancelSubscription: vi.fn(), createInvoice: vi.fn(lava.createInvoice) };
+});
 vi.mock("../mail", () => ({ enqueueAdminMail: vi.fn(), enqueueMail: vi.fn() }));
 vi.mock("../policy", () => ({ bumpPolicyVersion: vi.fn() }));
 vi.mock("../acl", () => ({ bumpAclVersion: vi.fn() }));
@@ -93,7 +96,7 @@ it.skipIf(!process.env.DEDICATED_TEST_DATABASE_URL).each([
       enabled = family.enabled,
       locations = family.locations;
     try {
-      Object.assign(env(), { LAVA_MOCK: "1", DEDICATED_SALES: "1", DEDICATED_SALES_LIMIT: 5, DEDICATED_BETA_EMAILS: "" });
+      Object.assign(env(), { LAVA_MOCK: "1", DEDICATED_SALES: "1", DEDICATED_SALES_LIMIT: 1, DEDICATED_BETA_EMAILS: "" });
       family.enabled = true;
       family.locations = [{ id: "de", name: "DE" }];
       await client.begin(async (conn) => {
@@ -118,13 +121,19 @@ it.skipIf(!process.env.DEDICATED_TEST_DATABASE_URL).each([
             userId: user.id, plan: "extra_ip", status: "active", periodEnd, parentContractId: "old-extra",
           }).returning())[0] : undefined;
           const input = { location: "de", currency: "USD" as const, cancelPro: consent };
+          await expect(familyCheckout(user, { ...input, location: "invalid" })).rejects.toMatchObject({ code: "location_unavailable" });
+          vi.mocked(createInvoice).mockRejectedValueOnce(new LavaError(503, "no available server"));
+          await expect(familyCheckout(user, input)).rejects.toMatchObject({ status: 503, code: "lava_unavailable" });
           const order = await familyCheckout(user, input);
+          const other = { id: crypto.randomUUID(), email: "other@example.org" };
+          await expect(familyCheckout(other, input)).rejects.toMatchObject({ status: 409, code: "dedicated_full" });
           expect((await familyCheckout(user, input)).ref).toBe(order.ref);
           const [inv] = await tx.select().from(s.invoices);
           const event = { eventType: "payment.success", buyer: user, contractId: inv!.id, amount: 14, currency: "USD" };
           await expect(familyPayment({ ...event, amount: 1 })).rejects.toThrow();
           await familyPayment(event);
           await familyPayment(event);
+          await expect(familyCheckout(other, input)).rejects.toMatchObject({ code: "dedicated_full" });
           expect(await tx.select().from(s.dedicatedOperations)).toHaveLength(1);
           expect((await tx.select().from(s.dedicatedOrders))[0]?.cancelAfterReady.sort()).toEqual(shouldCancel ? [pro!.id, ...(extra ? [extra.id] : [])].sort() : []);
           const renew = { ...event, contractId: "renew" };

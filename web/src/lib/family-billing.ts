@@ -19,15 +19,25 @@ export async function renewableProIds(userId: string, store: Pick<ReturnType<typ
   return rows.map(row => String(row.id));
 }
 
+function paymentUnavailable() {
+  return new HttpError(503, "Оплата через Lava временно недоступна. Попробуйте позже.", "lava_unavailable");
+}
+
+function handleLavaError(error: unknown): never {
+  console.error("[dedicated] lava.top:", error instanceof lava.LavaError ? error.status : "invalid response or network error");
+  throw paymentUnavailable();
+}
+
 export async function familyCheckout(
   user: { id: string; email: string },
   input: { location: string; currency: keyof typeof prices; cancelPro: boolean },
 ) {
   const e = env(),
     mock = isMock() && e.NODE_ENV !== "production";
-  const unavailable = () => new HttpError(409, "Покупка в этой стране сейчас недоступна.");
-  if (!familySalesOpen(user.email) || !family.locations.some((l) => l.id === input.location))
-    throw unavailable();
+  const unavailable = () => new HttpError(503, "Подключение Dedicated временно недоступно. Попробуйте позже.");
+  const locationUnavailable = () => new HttpError(409, "В этой стране сейчас нет свободных серверов. Выберите другую страну.", "location_unavailable");
+  if (!familySalesOpen(user.email)) throw unavailable();
+  if (!family.locations.some((l) => l.id === input.location)) throw locationUnavailable();
   const offerId = e.LAVA_OFFER_ID_DEDICATED || "mock-family";
   let capacity = Infinity;
   if (!mock) {
@@ -38,7 +48,6 @@ export async function familyCheckout(
       !state ||
       Date.now() - state.at > 1800000 ||
       state.level === "critical" ||
-      !state.available.includes(dataCenters[input.location]!) ||
       [e.DEDICATED_AUTOMATION, e.NETGRID_CONTRACT_VERIFIED, e.DEDICATED_ACCEPT_ACME_TERMS, e.DEDICATED_ACME_PRODUCTION].some(
         (v) => v !== "1",
       ) ||
@@ -56,14 +65,15 @@ export async function familyCheckout(
       ].every(Boolean)
     )
       throw unavailable();
+    if (!state.available.includes(dataCenters[input.location]!)) throw locationUnavailable();
     capacity = Math.floor((state.balance - state.due7) / starterCost);
-    const product = (await lava.getProducts()).items.find((p) => p.id === e.LAVA_PRODUCT_ID_DEDICATED);
+    const product = (await lava.getProducts().catch(handleLavaError)).items.find((p) => p.id === e.LAVA_PRODUCT_ID_DEDICATED);
     if (
       !product?.offers
         ?.find((o) => o.id === offerId)
         ?.prices.some((p) => p.currency === input.currency && p.amount === prices[input.currency] && p.periodicity === "MONTHLY")
     )
-      throw unavailable();
+      throw paymentUnavailable();
   }
   return db().transaction(async (tx) => {
     await tx.execute(sql`select pg_advisory_xact_lock(7614532)`);
@@ -89,11 +99,10 @@ export async function familyCheckout(
         throw new HttpError(409, "Уже создан счёт с другими параметрами. Повторите через 30 минут.");
       return { paymentUrl: recent.payment_url, ref: recent.ref };
     }
-    if (
-      Number(check?.waiting) + Number(check?.reserved) >= capacity ||
-      Number(check?.sources) !== 2 ||
-      Number(check?.used) + Number(check?.reserved) >= e.DEDICATED_SALES_LIMIT
-    )
+    const reserved = Number(check?.reserved);
+    if (Number(check?.used) + reserved >= e.DEDICATED_SALES_LIMIT)
+      throw new HttpError(409, "Все места Dedicated заняты. Подключение временно закрыто во всех странах.", "dedicated_full");
+    if (Number(check?.waiting) + reserved >= capacity || Number(check?.sources) !== 2)
       throw unavailable();
     const cancel = input.cancelPro ? await renewableProIds(user.id, tx) : [];
     const ref = crypto.randomUUID(),
@@ -106,13 +115,13 @@ export async function familyCheckout(
       buyerLanguage: "RU",
       paymentMethod: lava.paymentMethodFor(input.currency),
       returnUrls: { success: url + "&result=success", cancel: url + "&result=cancel", failure: url + "&result=failure" },
-    });
+    }).catch(handleLavaError);
     if (
       !invoice.paymentUrl ||
       (invoice.amountTotal &&
         (invoice.amountTotal.amount !== prices[input.currency] || invoice.amountTotal.currency !== input.currency))
     )
-      throw unavailable();
+      throw paymentUnavailable();
     await tx.insert(s.invoices).values({
       id: invoice.id,
       email: user.email,
