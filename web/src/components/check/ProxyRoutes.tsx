@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { catalog } from "@/lib/catalog";
 import { BEACON_TIER_NAMES } from "@/lib/diagnostics";
 import { nodeLabel, type ProxyRoute } from "@/lib/proxy-routes";
 
@@ -8,21 +9,21 @@ export function RouteNode({ route, pending }: { route: ProxyRoute; pending: bool
     <div className="grid gap-1 text-[13px]">
       {route.mirror && (
         <span className="text-mute">
-          Вход по прогнозу DNS · <strong className="font-mono break-all text-ink">{route.mirror.name} · {route.mirror.ip}</strong>
+          Вход по прогнозу DNS · <strong className="font-mono wrap-anywhere text-ink">{route.mirror.name} · {route.mirror.ip}</strong>
         </span>
       )}
       {observed && (
         <span className="text-ok">
-          Подтверждён выход · <strong className="font-mono break-all">{nodeLabel(tier, observed)}</strong>
+          Подтверждён выход · <strong className="font-mono wrap-anywhere">{nodeLabel(tier, observed)}</strong>
         </span>
       )}
       {(!observed || (expected !== undefined && expected !== observed)) && (
         <span className="text-mute">
           {!observed && !pending && <span className="text-warn">Маршрут не подтверждён · </span>}
           {expected ? (
-            <>Ожидается · <strong className="font-mono break-all text-ink">{nodeLabel(tier, expected)}</strong></>
+            <>Ожидается · <strong className="font-mono wrap-anywhere text-ink">{nodeLabel(tier, expected)}</strong></>
           ) : expected === null ? (
-            route.backup ? "Нет доступного зеркала, DNS вернёт SERVFAIL" : "Нет свободного узла, DNS вернёт прямой адрес"
+            route.backup ? "Нет доступного зеркала, DNS вернёт SERVFAIL" : "Нет свободного узла, DNS вернёт SERVFAIL"
           ) : pending ? "Проверяем маршрут…" : "Не удалось определить узел"}
         </span>
       )}
@@ -30,7 +31,11 @@ export function RouteNode({ route, pending }: { route: ProxyRoute; pending: bool
   );
 }
 
-export function ProxyRoutes({ routes, ip, pending, signedIn }: {
+export function ProxyRoutes({ routes, ip, pending, signedIn, switches, switching, notice, onSwitch }: {
+  switches?: Record<string, number>;
+  switching: string | null;
+  notice: { pool: string; text: string; error?: boolean } | null;
+  onSwitch?: (pool: string, reset: boolean) => void;
   routes: ProxyRoute[];
   ip?: string | null;
   pending: boolean;
@@ -40,7 +45,7 @@ export function ProxyRoutes({ routes, ip, pending, signedIn }: {
   return (
     <div className="card p-4 sm:p-5">
       <h3 className="m-0 text-[15px] font-semibold">
-        Прокси-узлы {ip && <>для <span className="font-mono break-all">{ip}</span></>}
+        Прокси-узлы {ip && <>для <span className="font-mono wrap-anywhere">{ip}</span></>}
       </h3>
       <p className="m-0 mt-1 text-xs text-mute">
         Проверочный HTTPS-запрос подтверждает выходной узел.
@@ -59,7 +64,11 @@ export function ProxyRoutes({ routes, ip, pending, signedIn }: {
                 <div className="mt-0.5 text-xs text-mute">{route.categories.join(", ")}</div>
               )}
             </div>
-            <RouteNode route={route} pending={pending} />
+            <RouteNode route={route} pending={pending || (notice?.pool === route.pool && !notice.error)} />
+            {route.tier === "free" && onSwitch && (
+              <FreeControls pool={route.pool} until={switches?.[route.pool]} switching={switching}
+                notice={notice?.pool === route.pool ? notice : null} onSwitch={onSwitch} />
+            )}
           </li>
         ))}
       </ul>
@@ -69,6 +78,43 @@ export function ProxyRoutes({ routes, ip, pending, signedIn }: {
           <Link className="text-accent underline" href="/account/login">Войдите</Link>, чтобы увидеть ожидаемые узлы Pro.
         </p>
       )}
+    </div>
+  );
+}
+
+function FreeControls({ pool, until, switching, notice, onSwitch }: {
+  pool: string;
+  until?: number;
+  switching: string | null;
+  notice: { text: string; error?: boolean } | null;
+  onSwitch: (pool: string, reset: boolean) => void;
+}) {
+  const canSwitch = catalog.free.workers.filter(w => w.pools.includes(pool)).length > 1;
+  if (!canSwitch && !until) return null;
+  return (
+    <div className="grid gap-2 border-t border-line pt-2 text-xs sm:col-span-2">
+      <p className="m-0 text-mute">
+        {until
+          ? `Без новой активности выбор действует до ${new Date(until * 1000).toLocaleString("ru-RU", { dateStyle: "short", timeStyle: "short" })}. `
+          : "Подберём доступный сервер. "}
+        Выбор общий для всех устройств с этим внешним IP. Срок продлевается на 7 дней, когда Free DNS
+        выдаёт адрес выбранного сервера для сервиса из этого пула.
+      </p>
+      <div className="flex flex-wrap items-center gap-3">
+        {canSwitch && (
+          <button type="button" className="btn-secondary !px-3 !py-2 !text-xs disabled:opacity-60"
+            disabled={!!switching} onClick={() => onSwitch(pool, false)}>
+            {switching === pool ? "Обновляем маршрут…" : "Подобрать другой сервер"}
+          </button>
+        )}
+        {until && (
+          <button type="button" className="text-accent underline disabled:opacity-60"
+            disabled={!!switching} onClick={() => onSwitch(pool, true)}>
+            Вернуть автоматический выбор
+          </button>
+        )}
+      </div>
+      {notice && <p role="status" className={`m-0 ${notice.error ? "text-warn" : "text-ok"}`}>{notice.text}</p>}
     </div>
   );
 }

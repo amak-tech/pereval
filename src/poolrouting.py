@@ -454,6 +454,8 @@ def pick_for_client(
     worker_regions: dict = None,
     preview: bool = False,
     enforce_max_clients: bool = True,
+    preferred_ip: str = None,
+    skip_sticky: bool = False,
 ):
     """Выбирает IP ноды пула для пользователя с учётом региона, sticky-сессии, весов и квоты max_clients.
 
@@ -480,15 +482,22 @@ def pick_for_client(
     for pname, ips in tiers:
         hrw_key = "%s\x00%s" % (pname, ck)
         ordered = rendezvous_order(hrw_key, ips, weights=weights)
+        # Временный выбор Free действует только внутри исходного пула.
+        if pname == pool_name and preferred_ip in ordered:
+            ordered.remove(preferred_ip)
+            ordered.insert(0, preferred_ip)
         if quota_tracker is None:
             return ordered[0] if ordered else None
 
         active = quota_tracker.has_active if preview else quota_tracker.refresh_if_active
         admit = quota_tracker.can_admit if preview else quota_tracker.admit_or_refresh
         # Сначала сохраняем привязку, если у клиента уже есть активная сессия в этом тире
-        for ip in ordered:
-            if active(ip, ck, now=now):
-                return ip
+        # При смене/сбросе маршрута прежний слот остаётся учтённым до конца
+        # окна, но не должен отменять выбор клиента или возврат к HRW.
+        if not skip_sticky:
+            for ip in ordered:
+                if active(ip, ck, now=now):
+                    return ip
 
         # Для нового клиента ищем первую ноду со свободным слотом
         for ip in ordered:

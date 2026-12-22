@@ -332,6 +332,10 @@ describe("GET /api/check/context", () => {
     expect(fetchPreview).toHaveBeenCalledWith(`https://${catalog.free.domain}/check-routes`,
       expect.objectContaining({ headers: { "X-Check-IP": body.detectedIp }, redirect: "error" }));
 
+    expect(body.free.switches).toBeUndefined();
+    const until = Date.now() / 1000 + 3600;
+    fetchPreview.mockResolvedValue(Response.json({ _switch: { default: until, unrelated: until } }));
+    expect((await (await GET(req)).json()).free.switches).toEqual({ default: until });
     fetchPreview.mockRejectedValue(new Error("timeout"));
     const failed = await (await GET(req)).json();
     expect(failed.free.routes).toEqual({});

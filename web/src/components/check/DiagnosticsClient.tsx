@@ -19,6 +19,7 @@ import {
   UserCheck,
 } from "lucide-react";
 import { CopyButton } from "@/components/CopyButton";
+import { switchFreeRoute } from "@/lib/free-switch-client";
 import { ProxyRoutes, RouteNode } from "@/components/check/ProxyRoutes";
 import { proxyRoutes, type PoolProbes } from "@/lib/proxy-routes";
 import { AdvancedCommands } from "@/components/check/AdvancedCommands";
@@ -130,6 +131,9 @@ export function DiagnosticsClient() {
   const [context, setContext] = useState<CheckContextResponse | null>(null);
   const [beacon, setBeacon] = useState<BeaconResult | null>(null);
   const [poolProbes, setPoolProbes] = useState<PoolProbes | null>(null);
+  const [recheckAt, setRecheckAt] = useState<number | null>(null);
+  const [switching, setSwitching] = useState<string | null>(null);
+  const [notice, setNotice] = useState<{ pool: string; error?: boolean; text: string } | null>(null);
   const [beaconRunning, setBeaconRunning] = useState(false);
 
   const [nodeProbes, setNodeProbes] = useState<LiveNodeProbe[]>(() => {
@@ -161,6 +165,8 @@ export function DiagnosticsClient() {
 
   const runDiagnostics = useCallback(async () => {
     const myRun = ++runIdRef.current;
+    setRecheckAt(null);
+    setNotice(null);
     setLastRunAt(null);
     setBeaconRunning(true);
     setBeacon(null);
@@ -284,6 +290,40 @@ export function DiagnosticsClient() {
     [nodeProbes],
   );
 
+  useEffect(() => {
+    if (!recheckAt || switching) return;
+    const timer = window.setTimeout(() => void runDiagnostics(), Math.max(0, recheckAt - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [recheckAt, runDiagnostics, switching]);
+
+  async function changeRoute(pool: string, reset: boolean) {
+    setNotice(null);
+    setSwitching(pool);
+    try {
+      const { route, until, ttl } = await switchFreeRoute(pool, reset);
+      setContext(prev => {
+        if (!prev) return prev;
+        const switches = { ...prev.free.switches };
+        if (until) switches[pool] = until;
+        else delete switches[pool];
+        return { ...prev, free: { ...prev.free, switches, routes: { ...prev.free.routes, [pool]: route } } };
+      });
+      // Предыдущая HTTPS-проба относится к старому маршруту.
+      setPoolProbes(prev => {
+        const next = { ...prev };
+        delete next[pool];
+        return next;
+      });
+      setRecheckAt(Date.now() + (ttl + 2) * 1000);
+      setNotice({ pool, text: (reset ? "Вернули автоматический выбор." : "Сервер изменён.") +
+        ` Повторим диагностику через ${ttl + 2} с. После проверки откройте сервис заново.` });
+    } catch (err) {
+      setNotice({ pool, error: true, text: err instanceof Error ? err.message : "Не удалось сменить сервер." });
+    } finally {
+      setSwitching(null);
+    }
+  }
+
   const dedicatedActive = beacon?.state === "ok" && beacon.tier === "dedicated";
   const proAccount = dedicatedActive || (beacon?.state === "ok" && beacon.tier === "none" && context?.dedicated)
     ? null
@@ -321,7 +361,7 @@ export function DiagnosticsClient() {
   }, [beacon, poolProbes, running, completedNodes, completedProbes, proAccount, context?.dedicated, ipv6, domainCheck]);
 
   const supportReport = useMemo(() => {
-    if (!verdict || !beacon) return "";
+    if (!verdict || !beacon || recheckAt) return "";
     return buildSupportReport({
       timestampIso: lastRunAt || new Date().toISOString(),
       userAgent: typeof navigator !== "undefined" ? navigator.userAgent : undefined,
@@ -333,7 +373,7 @@ export function DiagnosticsClient() {
       domainCheck,
       account: proAccount,
     });
-  }, [verdict, beacon, network, poolProbes, context, lastRunAt, completedNodes, completedProbes, ipv6, domainCheck, proAccount]);
+  }, [recheckAt, verdict, beacon, network, poolProbes, context, lastRunAt, completedNodes, completedProbes, ipv6, domainCheck, proAccount]);
 
   const toneClasses =
     verdict?.tone === "ok"
@@ -364,7 +404,7 @@ export function DiagnosticsClient() {
           <button
             type="button"
             onClick={runDiagnostics}
-            disabled={running}
+            disabled={running || !!switching}
             className="btn-primary !py-2.5 disabled:opacity-60"
           >
             {running ? (
@@ -377,7 +417,15 @@ export function DiagnosticsClient() {
         </div>
 
         {/* Карточка главного вердикта */}
-        {running || !verdict ? (
+        {recheckAt ? (
+          <div className="card p-5" role="status">
+            <p className="m-0 font-semibold">Маршрут Free изменён</p>
+            <p className="m-0 mt-1 text-sm text-mute">
+              Результаты ниже относятся к предыдущей проверке. Оставьте страницу открытой, и мы проверим
+              соединение снова после обновления кеша DNS.
+            </p>
+          </div>
+        ) : running || !verdict ? (
           <div className="card flex items-center gap-3.5 py-6">
             <LoaderCircle className="h-6 w-6 shrink-0 text-accent motion-safe:animate-spin" aria-hidden />
             <div>
@@ -535,7 +583,10 @@ export function DiagnosticsClient() {
         </div>
 
         {beacon && (
-          <ProxyRoutes routes={routes} ip={context?.detectedIp} pending={!poolProbes} signedIn={!!context?.account} />
+          <ProxyRoutes routes={routes} ip={context?.detectedIp} pending={!poolProbes} signedIn={!!context?.account}
+            switches={context?.free.switches} switching={switching} notice={notice}
+            onSwitch={!running && beacon.state === "ok" && beacon.tier === "free" && context?.free.switches && context.detectedIp?.includes(".")
+              ? changeRoute : undefined} />
         )}
 
         {/* Состояние Pro-аккаунта (если авторизован) */}

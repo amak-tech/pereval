@@ -53,6 +53,7 @@ export type CheckContextResponse = {
     dotHost: string;
     workerIps: string[];
     routes: PoolRoutes;
+    switches?: Record<string, number>;
   };
   pro: {
     domain: string;

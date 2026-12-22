@@ -1,5 +1,6 @@
 import { catalog } from "@/lib/catalog";
 import { sql } from "@/lib/db/client";
+import { isSwitchHost, switchReceipt } from "@/lib/free-switch";
 import { handle, json } from "@/lib/http";
 import { clientIp, isPublicIPv4 } from "@/lib/ip";
 
@@ -10,7 +11,9 @@ export async function GET(req: Request) {
     // Never echo the visitor's IP when the request came directly.
     for (const tier of ["free", "pro"] as const) {
       if ((tier === "free" && ip === catalog.free.dns_ip) || catalog[tier]?.workers.some(w => w.ip === ip)) {
-        return json({ pereval: true, tier, mode: "proxy", nodeIp: ip });
+        const host = req.headers.get("x-probe-host") ?? "";
+        const receipt = tier === "free" && isSwitchHost(host) ? switchReceipt(host, ip) : undefined;
+        return json({ pereval: true, tier, mode: "proxy", nodeIp: ip, receipt });
       }
     }
     // The Dedicated SNI relay opens the upstream TCP connection from its own IPv4.

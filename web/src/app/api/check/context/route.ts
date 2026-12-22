@@ -12,19 +12,30 @@ import { dnsMode } from "@/lib/subscription";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-async function previewRoutes(domain: string, headers: Record<string, string>): Promise<PoolRoutes> {
+type Preview = { routes: PoolRoutes; switches?: Record<string, number> };
+
+async function previewRoutes(domain: string, headers: Record<string, string>): Promise<Preview> {
   try {
     const response = await fetch(`https://${domain}/check-routes`, {
       headers, cache: "no-store", redirect: "error", signal: AbortSignal.timeout(1500),
     });
-    if (!response.ok) return {};
+    if (!response.ok) return { routes: {} };
     const data = await response.json();
+    // Старые версии Free Primary не поддерживают переключение.
+    const switches: Record<string, number> | undefined = data._switch ? {} : undefined;
+    if (switches) {
+      for (const pool of Object.keys(catalog.free.pools)) {
+        const until = data._switch[pool];
+        if (Number.isFinite(until) && until > Date.now() / 1000) switches[pool] = until;
+      }
+    }
     // null означает, что DNS не нашёл свободного узла. Отсутствие ключа — сбой проверки.
-    return Object.fromEntries(Object.keys(catalog.meta.proxy_checks ?? {})
+    const routes = Object.fromEntries(Object.keys(catalog.meta.proxy_checks ?? {})
       .filter(pool => data[pool] === null || isPublicIPv4(data[pool]))
       .map(pool => [pool, data[pool]]));
+    return { routes, switches };
   } catch {
-    return {};
+    return { routes: {} };
   }
 }
 
@@ -88,14 +99,14 @@ async function loadAccountContext(userId: string, detectedIp: string | null): Pr
   const proDomain = catalog.pro?.domain ?? e.PRO_DOMAIN;
 
   const headers = { "X-Check-User": userId, "X-Check-Region": policy?.preferredRegion ?? "" };
-  const [routes, backupRoutes] = await Promise.all([
-    mode === "proxy" && catalog.pro ? previewRoutes(proDomain, headers) : {},
+  const [main, backup] = await Promise.all([
+    mode === "proxy" && catalog.pro ? previewRoutes(proDomain, headers) : { routes: {} },
     mode === "proxy" && catalog.pro?.backup ? previewRoutes(catalog.pro.backup.domain, headers) : undefined,
   ]);
   return {
     authenticated: true,
-    routes,
-    backupRoutes,
+    routes: main.routes,
+    backupRoutes: backup?.routes,
     mode,
     subscriptionStatus: sub?.status ?? null,
     ipBound,
@@ -139,7 +150,7 @@ export async function GET(req: Request) {
     const checkUrl = `https://${checkDomain}/ping`;
     const ipv6CheckUrl = e.IPV6_CHECK_URL.trim() || null;
 
-    const freeRoutes = detectedIp ? previewRoutes(catalog.free.domain, { "X-Check-IP": detectedIp }) : {};
+    const freePreview = detectedIp ? previewRoutes(catalog.free.domain, { "X-Check-IP": detectedIp }) : { routes: {} };
     let account: CheckAccountContext | null = null;
     let dedicated: CheckDedicatedContext | null = null;
     try {
@@ -175,7 +186,7 @@ export async function GET(req: Request) {
         dohUrl: catalog.free.doh_url,
         dotHost: catalog.free.dot_host,
         workerIps: freeWorkers,
-        routes: await freeRoutes,
+        ...await freePreview,
       },
       pro: catalog.pro
         ? {

@@ -27,6 +27,7 @@ map $ssl_server_name $public_probe {
     check-dedicated-watch-proxy.${SITE_DOMAIN} 1;
     check-dedicated-proxy.${SITE_DOMAIN} 1;
     check-pro-proxy.${SITE_DOMAIN} 1;
+    "~*^check-s[a-f0-9]{24}-proxy\.\Q${SITE_DOMAIN}\E$" 1;
 }
 
 # www -> apex
@@ -62,6 +63,7 @@ server {
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $remote_addr;
         proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Probe-Host $ssl_server_name;
         proxy_pass http://app/api/check/ping;
     }
 
@@ -107,6 +109,12 @@ server {
         access_log off;
         client_max_body_size 8k;
         limit_req zone=forms burst=5 nodelay;
+        proxy_pass http://app;
+    }
+
+    location = /api/check/switch {
+        client_max_body_size 1k;
+        limit_req zone=check burst=5 nodelay;
         proxy_pass http://app;
     }
 

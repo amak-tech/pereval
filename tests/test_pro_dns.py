@@ -9,7 +9,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
@@ -991,6 +991,152 @@ class FreeTierAndQuotaTests(unittest.TestCase):
         # При этом u1 и u2 продолжают обслуживаться своими нодами
         self.assertEqual(srv.decide(q_claude, u1, now=104.0), (pro_dns.D_SYNTH_A, ip1))
         self.assertEqual(srv.decide(q_claude, u2, now=104.0), (pro_dns.D_SYNTH_A, ip2))
+
+    def test_free_switch_live_http_and_dns(self):
+        async def run():
+            port = tu.free_port()
+            path = Path(self.tmp) / "routes.json"
+            args = ["--tier", "free", "--free-routes", str(path),
+                    "--doh-listen", "127.0.0.1:%d" % port]
+            pm = dict(POLICY_MAP, tier="free", check_domain="check.test",
+                      proxy_checks={"ai": "check-ai-proxy.test"})
+            srv = make_server(self.tmp, args, policy_map=pm)
+            ip = "198.51.100.12"
+            ident = srv.identify_ip(ip)
+            url = "http://127.0.0.1:%d" % port
+
+            async def post(action, status=200, **extra):
+                data = dict({"ip": ip, "pool": "ai", "action": action}, **extra)
+                res = await dnscommon.http_request(url + "/check-switch", method="POST",
+                                                   body=json.dumps(data).encode())
+                self.assertEqual(res.status, status, res.body)
+                return json.loads(res.body)
+
+            async def resolve(host, client=ident, qt=1):
+                return tu.a_answers(await srv.resolve(tu.make_query(host, qt), client, "udp"))
+
+            await srv.start()
+            try:
+                original = (await resolve("claude.ai"))[0]
+                await post("prepare", 409, pool="default")
+                await post("prepare", 400, pool="unknown")
+                hosts = (await post("prepare"))["hosts"]
+                self.assertEqual(len(hosts), 2)
+                host = hosts[0]
+                self.assertEqual(await resolve(host, srv.identify_ip("198.51.100.13")), [])
+                self.assertEqual(await resolve(host, qt=28), [])
+                await post("apply", 409, host=host, worker=srv.switches.probes[host]["ip"])
+                worker = (await resolve(host))[0]
+                self.assertNotEqual(worker, original)
+                self.assertEqual(srv.quota_tracker.active_count(worker), 0)
+                await post("apply", 409, host=host, worker=original)
+                await post("apply", 409, host=host, worker=worker, ip="198.51.100.13")
+                await post("apply", 409, host=host, worker=worker, pool="media")
+                result = await post("apply", host=host, worker=worker)
+                self.assertEqual(result["route"], worker)
+                self.assertAlmostEqual(result["until"], time.time() + 7 * 86400, delta=5)
+                await post("prepare", 429)
+                for name in ("check-ai-proxy.test", "chatgpt.com", "claude.ai"):
+                    self.assertEqual(await resolve(name), [worker])
+                self.assertEqual(srv.pick_worker(ident.key, "default"), W1)
+                preview = await dnscommon.http_request(url + "/check-routes", headers={"X-Check-IP": ip})
+                renewed = json.loads(preview.body)["_switch"]["ai"]
+                self.assertGreaterEqual(renewed, result["until"])
+                self.assertEqual(json.loads(preview.body)["ai"], worker)
+                await srv.switches.flush()
+                self.assertNotIn(ip, path.read_text())
+                restored = make_server(self.tmp, args, policy_map=pm)
+                self.assertEqual(restored.switches.status(ident.key, ["ai"]), {"ai": renewed})
+                self.assertEqual(restored.pick_worker(ident.key, "ai"), worker)
+                restored.health.update(worker, worker, False, 0, "down", time.time(), fail_threshold=1)
+                restored.recompute_routing()
+                self.assertEqual(restored.pick_worker(ident.key, "ai"), original)
+                self.assertEqual((await post("reset"))["route"], original)
+                self.assertEqual(await resolve("claude.ai"), [original])
+            finally:
+                await srv.shutdown()
+            self.assertEqual(json.loads(path.read_text()), [])
+        asyncio.run(run())
+
+    def test_free_switch_sliding_week(self):
+        pm = dict(POLICY_MAP, tier="free", check_domain="check.test",
+                  proxy_checks={"ai": "check-ai-proxy.test"})
+        path = Path(self.tmp) / "sliding.json"
+        args = ["--tier", "free", "--free-routes", str(path)]
+        srv = make_server(self.tmp, args, policy_map=pm)
+        ip = "198.51.100.12"
+        client = srv.identify_free(ip)
+        sw = srv.switches
+        day = 86400
+        start = time.time()
+
+        def answer(server, name, qt=1, ident=client):
+            q = dnscommon.parse_question(tu.make_query(name, qt))
+            return server.decide(q, ident)[1]
+
+        with patch.object(pro_dns, "now_ts", return_value=start) as clock:
+            original = answer(srv, "claude.ai")
+            request = {"ip": ip, "pool": "ai", "action": "prepare"}
+            host = sw.request(srv, request)[1]["hosts"][0]
+            worker = answer(srv, host)
+            result = sw.request(srv, dict(request, action="apply", host=host, worker=worker))[1]
+            self.assertEqual(result["until"], start + 7 * day)
+            asyncio.run(sw.flush())
+
+            clock.return_value = start + 6 * day
+            self.assertEqual(answer(srv, "check-ai-proxy.test"), worker)
+            self.assertEqual(srv.pick_worker(client.key, "ai", preview=True), worker)
+            answer(srv, "claude.ai", qt=28)
+            answer(srv, "netflix.com")
+            answer(srv, "claude.ai", ident=srv.identify_free("198.51.100.13"))
+            self.assertEqual(sw.status(client.key, ["ai"]), {"ai": start + 7 * day})
+
+            self.assertEqual(answer(srv, "chatgpt.com"), worker)
+            self.assertEqual(sw.status(client.key, ["ai"]), {"ai": start + 13 * day})
+            asyncio.run(sw.flush())
+            clock.return_value = start + 8 * day
+            restored = make_server(self.tmp, args, policy_map=pm)
+            self.assertEqual(restored.switches.status(client.key, ["ai"]), {"ai": start + 13 * day})
+            self.assertEqual(answer(restored, "claude.ai"), worker)
+            self.assertEqual(restored.switches.status(client.key, ["ai"]), {"ai": start + 15 * day})
+
+            clock.return_value = start + 12 * day
+            srv.health.update(worker, worker, False, 0, "down", clock.return_value, fail_threshold=1)
+            srv.recompute_routing()
+            self.assertEqual(answer(srv, "claude.ai"), original)
+            self.assertEqual(sw.status(client.key, ["ai"]), {"ai": start + 13 * day})
+
+            clock.return_value = start + 15 * day
+            self.assertEqual(answer(restored, "claude.ai"), original)
+            self.assertFalse(restored.switches.status(client.key, ["ai"]))
+            asyncio.run(restored.switches.flush())
+            self.assertEqual(json.loads(path.read_text()), [])
+
+    def test_free_switch_quota_and_expiry(self):
+        pm = dict(POLICY_MAP, tier="free", check_domain="check.test", max_clients=1)
+        srv = make_server(self.tmp, ["--tier", "free"], policy_map=pm)
+        sw = srv.switches
+        ip = "198.51.100.19"
+        key = srv.identify_free(ip).key
+        original = srv.pick_worker(key, "ai")
+        data = {"action": "prepare", "pool": "ai", "ip": ip}
+        hosts = sw.request(srv, data)[1]["hosts"]
+        worker = sw.resolve_probe(hosts[0], key)
+        apply = dict(data, action="apply", host=hosts[0], worker=worker)
+        srv.quota_tracker.touch(worker, "another")
+        self.assertEqual(sw.request(srv, apply)[0], 409)
+        sw.probes[hosts[1]]["until"] = time.time() - 1
+        self.assertIsNone(sw.resolve_probe(hosts[1], key))
+        newer = sw.request(srv, data)[1]["hosts"]
+        self.assertEqual(len(newer), 1)
+        worker = sw.resolve_probe(newer[0], key)
+        self.assertEqual(sw.request(srv, dict(apply, host=newer[0], worker=worker))[0], 200)
+        self.assertEqual(srv.pick_worker(key, "ai"), worker)
+        sw.routes[sw.slot(key, "ai")] = (worker, time.time() - 1)
+        sw.prune()
+        self.assertEqual(srv.pick_worker(key, "ai"), original)
+        self.assertFalse(sw.status(key, ["ai"]))
+        self.assertIsNone(make_server(self.tmp).switches)
 
     def test_free_tier_do53_dot_doh_and_cache(self):
         async def run():
