@@ -18,9 +18,15 @@ export const CONTROL_PROBES: { id: string; name: string; host: string; url: stri
 
 export type PoolRoutes = Record<string, string | null>;
 
+/** Free хранит время истечения в секундах, Pro — IP закреплённого выхода. */
+export type RouteSelections = Record<string, number | string>;
+
 export type CheckAccountContext = {
   routes?: PoolRoutes;
   backupRoutes?: PoolRoutes;
+  switches?: RouteSelections;
+  backupSwitches?: RouteSelections;
+  preferredRegion?: string | null;
   authenticated: true;
   mode: "proxy" | "plain" | "deny";
   subscriptionStatus: string | null;
@@ -53,7 +59,7 @@ export type CheckContextResponse = {
     dotHost: string;
     workerIps: string[];
     routes: PoolRoutes;
-    switches?: Record<string, number>;
+    switches?: RouteSelections;
   };
   pro: {
     domain: string;

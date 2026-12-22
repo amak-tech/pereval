@@ -482,7 +482,7 @@ def pick_for_client(
     for pname, ips in tiers:
         hrw_key = "%s\x00%s" % (pname, ck)
         ordered = rendezvous_order(hrw_key, ips, weights=weights)
-        # Временный выбор Free действует только внутри исходного пула.
+        # Ручной выбор сервера действует только внутри исходного пула.
         if pname == pool_name and preferred_ip in ordered:
             ordered.remove(preferred_ip)
             ordered.insert(0, preferred_ip)

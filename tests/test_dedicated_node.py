@@ -109,6 +109,7 @@ class DedicatedNode(unittest.TestCase):
         server = pro_dns.build_server(pro_dns.parse_args(["--tier", "dedicated", "--policy-map",
             str(self.file), "--listen-ip", self.data["ip"]]))
         self.assertIsNone(server.cp)
+        self.assertIsNone(server.switches)
         user = server.identify_ip("192.0.2.2")
         def query(name, kind=1):
             return dnscommon.parse_question(tu.make_query(name, kind))

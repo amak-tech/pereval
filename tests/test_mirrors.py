@@ -238,6 +238,8 @@ class MirrorTests(unittest.TestCase):
                         conf = conf.replace(f"listen {port};", f"listen 127.0.0.2:{port};")
                 else:
                     conf = conf.replace("listen 80 ", "listen 127.0.0.1:80 ").replace("listen 443 ", "listen 127.0.0.1:443 ")
+                    # Локальный HTTPS-ответ вместо CP для одноразовых проб Pro.
+                    conf = conf.replace(generate.site_domain(doc) + ":443;", "127.0.0.1:14443;")
                     conf = conf.replace("http {", """http {
     server {
         listen 127.0.0.1:14443 ssl;
@@ -259,6 +261,8 @@ nginx -c /test/mirror.conf
 sleep 0.3
 curl -fsS --max-time 4 http://127.0.0.2/healthz | grep ok
 curl -ksSf --max-time 4 --resolve service.test:443:127.0.0.2 https://service.test/ | grep 'inner TLS'
+host=check-sabcdef0123456789abcdef01-proxy.SITE_DOMAIN
+curl -ksSf --max-time 4 --resolve "$host:443:127.0.0.2" "https://$host/ping" | grep 'inner TLS'
 curl -fsS --max-time 4 http://127.0.0.2:9339/ | grep game
 test "$(curl -s --max-time 3 -o /dev/null -w '%{http_code}' http://127.0.0.2/)" = 403
 ! curl -ksSf --max-time 3 --resolve unknown.test:443:127.0.0.2 https://unknown.test/
@@ -269,4 +273,4 @@ probe() {
 }
 probe -cert /test/mirror/node.pem -key /test/mirror/node.key
 if probe; then exit 1; fi
-"""], check=True)
+""".replace("SITE_DOMAIN", generate.site_domain(doc))], check=True)

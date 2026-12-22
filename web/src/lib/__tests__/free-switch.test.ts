@@ -3,7 +3,7 @@ import { POST } from "@/app/api/check/switch/route";
 import { GET as ping } from "@/app/api/check/ping/route";
 import { catalog } from "@/lib/catalog";
 import { env } from "@/lib/env";
-import { switchFreeRoute } from "@/lib/free-switch-client";
+import { switchRoute } from "@/lib/proxy-switch-client";
 
 const worker = catalog.free.workers[0]!;
 const pool = worker.pools[0]!;
@@ -63,9 +63,9 @@ describe("Free proxy switching", () => {
       .mockResolvedValueOnce(Response.json({ tier: "free", mode: "proxy", receipt: "signed" }))
       .mockResolvedValueOnce(Response.json({ route: worker.ip, ttl: 60, until: 123 }));
     vi.stubGlobal("fetch", fetcher);
-    expect((await switchFreeRoute(pool, false)).route).toBe(worker.ip);
+    expect((await switchRoute("free", pool, false)).route).toBe(worker.ip);
     expect(fetcher.mock.calls[1]![0]).toBe("https://" + host + "/ping");
-    expect(JSON.parse(fetcher.mock.calls[3]![1].body)).toEqual({ pool, action: "apply", host: other, receipt: "signed" });
+    expect(JSON.parse(fetcher.mock.calls[3]![1].body)).toEqual({ target: "free", pool, action: "apply", host: other, receipt: "signed" });
   });
 
   it("leaves the route untouched on failure and resets without probing", async () => {
@@ -74,9 +74,9 @@ describe("Free proxy switching", () => {
       .mockRejectedValueOnce(new Error("timeout"))
       .mockResolvedValueOnce(Response.json({ route: worker.ip, ttl: 60, until: null }));
     vi.stubGlobal("fetch", fetcher);
-    await expect(switchFreeRoute(pool, false)).rejects.toThrow(/не ответили/);
+    await expect(switchRoute("free", pool, false)).rejects.toThrow(/не ответили/);
     expect(fetcher).toHaveBeenCalledTimes(2);
-    expect((await switchFreeRoute(pool, true)).until).toBeNull();
-    expect(JSON.parse(fetcher.mock.calls[2]![1].body)).toEqual({ pool, action: "reset" });
+    expect((await switchRoute("free", pool, true)).until).toBeNull();
+    expect(JSON.parse(fetcher.mock.calls[2]![1].body)).toEqual({ target: "free", pool, action: "reset" });
   });
 });

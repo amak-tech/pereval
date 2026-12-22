@@ -9,6 +9,6 @@ export function isSwitchHost(host: string): boolean {
 
 // Only /ping knows which relay opened the upstream connection. Bind the receipt
 // to that relay and the short-lived DNS challenge, never to a browser-supplied IP.
-export function switchReceipt(host: string, ip: string): string {
-  return createHmac("sha256", env().AUTH_SECRET).update(`free-switch:v1:${host}:${ip}`).digest("hex");
+export function switchReceipt(tier: "free" | "pro", host: string, ip: string): string {
+  return createHmac("sha256", env().AUTH_SECRET).update(`${tier}-switch:v1:${host}:${ip}`).digest("hex");
 }

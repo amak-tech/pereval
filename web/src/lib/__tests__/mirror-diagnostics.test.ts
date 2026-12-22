@@ -47,12 +47,15 @@ it("previews both resolvers independently without using the subscriber token", a
   const { GET } = await import("@/app/api/check/context/route");
   const fetcher = vi.fn(async (url: string) => {
     if (url === "https://" + catalog.pro!.domain + "/check-routes") throw new Error("timeout");
-    return Response.json({ [pool]: mirror.ip });
+    return Response.json({ [pool]: mirror.ip, _switch: { [pool]: mirror.exit.ip } });
   });
   vi.stubGlobal("fetch", fetcher);
   try {
     const response = await GET(new Request("https://example.org/api/check/context"));
-    expect((await response.json()).account).toMatchObject({ routes: {}, backupRoutes: { [pool]: mirror.ip } });
+    const account = (await response.json()).account;
+    expect(account).toMatchObject({ routes: {}, backupRoutes: { [pool]: mirror.ip },
+      backupSwitches: { [pool]: mirror.exit.ip }, preferredRegion: "eu" });
+    expect(account.switches).toBeUndefined();
     expect(fetcher).toHaveBeenCalledWith("https://ru.pro.example.org/check-routes",
       expect.objectContaining({ headers: { "X-Check-User": "subscriber", "X-Check-Region": "eu" } }));
     expect(JSON.stringify(fetcher.mock.calls)).not.toContain("private");

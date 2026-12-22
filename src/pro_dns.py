@@ -706,13 +706,15 @@ def _parse_json_body(resp):
 # =============================================================================
 
 
-class FreeSwitches:
-    """Одноразовые пробы и временные маршруты. Изменяются только в цикле DNS."""
-    TTL = 7 * 86400
+class RouteSwitches:
+    """Одноразовые пробы и маршруты. У Pro срок None, у Free — скользящая неделя."""
+    FREE_TTL = 7 * 86400
     PROBE_TTL = 60
     MAX_ROUTES = 20000
 
-    def __init__(self, path, quota_ttl):
+    def __init__(self, path, quota_ttl, *, permanent):
+        self.permanent = permanent
+        self._write_lock = None
         self.path = Path(path) if path else None
         self.quota_ttl = quota_ttl
         self.routes = {}
@@ -725,25 +727,36 @@ class FreeSwitches:
             try:
                 now = now_ts()
                 for digest, pool, ip, until in json.loads(self.path.read_text()):
-                    if (isinstance(until, (float, int)) and now < until <= now + self.TTL
+                    # При обновлении переносим только ещё действующие временные привязки.
+                    active = isinstance(until, (float, int)) and now < until <= now + self.FREE_TTL
+                    if ((active or (self.permanent and until is None))
                             and isinstance(digest, str) and isinstance(pool, str)
                             and isinstance(ip, str) and len(self.routes) < self.MAX_ROUTES):
-                        self.routes[digest, pool] = (ip, until)
+                        self.routes[digest, pool] = (ip, None if self.permanent else until)
                 self.dirty = True
             except (OSError, ValueError, TypeError):
-                log("warning: cannot load Free routes")
+                log("warning: cannot load cached routes")
 
     @staticmethod
-    def slot(key, pool):
-        return hashlib.sha256(key.encode()).hexdigest(), pool
+    def digest(key):
+        return hashlib.sha256(key.encode()).hexdigest()
 
-    def preference(self, key, pool):
+    @classmethod
+    def slot(cls, key, pool):
+        return cls.digest(key), pool
+
+    def preference(self, key, pool, shared_pools=()):
         if not self.routes:
             return None, False
-        route = self.routes.get(self.slot(key, pool))
+        slot = self.slot(key, pool)
+        route = self.routes.get(slot)
+        # Воркер может обслуживать несколько пулов. Квота у них общая,
+        # но активный слот ручного маршрута не должен менять выбор соседнего пула.
         if not route:
-            return None, False
+            return None, any((slot[0], other) in self.routes for other in shared_pools)
         ip, until = route
+        if until is None:
+            return ip, True
         now = now_ts()
         return (ip if now < until else None), now < until + self.quota_ttl
 
@@ -751,8 +764,8 @@ class FreeSwitches:
         slot = self.slot(key, pool)
         ip, until = self.routes.get(slot, (None, 0))
         now = now_ts()
-        if ip == worker and now < until < now + self.TTL:
-            self.routes[slot] = (ip, now + self.TTL)
+        if ip == worker and until is not None and now < until < now + self.FREE_TTL:
+            self.routes[slot] = (ip, now + self.FREE_TTL)
             self.renewed = True
 
     def status(self, key, pools):
@@ -760,8 +773,9 @@ class FreeSwitches:
         result = {}
         for pool in pools:
             ip, until = self.routes.get(self.slot(key, pool), (None, 0))
-            if ip and until > now:
-                result[pool] = until
+            if ip and (until is None or until > now):
+                # В Pro показываем сохранённый выход даже при временном failover.
+                result[pool] = ip if until is None else until
         return result
 
     def prune(self):
@@ -770,14 +784,25 @@ class FreeSwitches:
             self.probes.popitem(last=False)
         self.changes = {k: hits for k, hits in self.changes.items() if hits[-1] > now - 3600}
         for slot, (ip, until) in list(self.routes.items()):
-            if until <= now:
+            if until is not None and until <= now:
                 if ip:
                     self.dirty = True
                     self.routes[slot] = (None, until)
                 if until + self.quota_ttl <= now:
                     del self.routes[slot]
 
+    @property
+    def write_lock(self):
+        # В Python 3.9 Lock привязывается к циклу при создании.
+        if self._write_lock is None:
+            self._write_lock = asyncio.Lock()
+        return self._write_lock
+
     async def flush(self, periodic=False):
+        async with self.write_lock:
+            await self._flush(periodic)
+
+    async def _flush(self, periodic=False):
         self.prune()
         # Продления объединяем в один снимок в минуту. Смена, сброс и
         # истечение срока записываются уже в ближайшем цикле healthcheck.
@@ -791,7 +816,33 @@ class FreeSwitches:
                 self.last_save = time.monotonic()
             except OSError:
                 self.dirty = True
-                log("warning: cannot save Free routes")
+                log("warning: cannot save cached routes")
+                return False
+        return True
+
+    async def handle_request(self, srv, data):
+        if not self.permanent or not self.path or data.get("action") not in ("apply", "reset"):
+            return self.request(srv, data)
+        # Подтверждаем постоянный выбор и сброс только после атомарной записи.
+        async with self.write_lock:
+            key, pool = data.get("user_id"), data.get("pool")
+            if not isinstance(key, str) or not isinstance(pool, str):
+                return 400, {"error": "invalid"}
+            slot = self.slot(key, pool)
+            previous = self.routes.get(slot)
+            hits = self.changes.get(slot[0])
+            status, result = self.request(srv, data)
+            if status == 200 and not await self._flush():
+                if previous is None:
+                    self.routes.pop(slot, None)
+                else:
+                    self.routes[slot] = previous
+                if hits is None:
+                    self.changes.pop(slot[0], None)
+                else:
+                    self.changes[slot[0]] = hits
+                return 503, {"error": "storage"}
+            return status, result
 
     def resolve_probe(self, host, key):
         probe = self.probes.get(host)
@@ -801,13 +852,23 @@ class FreeSwitches:
         return None
 
     def request(self, srv, data):
-        ip = dnscommon.normalize_ip(data.get("ip"))
         pool, action = data.get("pool"), data.get("action")
-        if not ip or ":" in ip or not isinstance(pool, str) or pool not in srv.policy_map.pools:
+        if not isinstance(pool, str) or pool not in srv.policy_map.pools:
             return 400, {"error": "invalid"}
-        key = srv.identify_free(ip).key
+        region = None
+        if srv.tier == "free":
+            ip = dnscommon.normalize_ip(data.get("ip"))
+            if not ip or ":" in ip:
+                return 400, {"error": "invalid"}
+            key = srv.identify_free(ip).key
+        else:
+            # CP передаёт ID пользователя из сессии, сам DNS проверяет свою политику.
+            key = data.get("user_id")
+            if not isinstance(key, str) or key not in srv.proxy_users:
+                return 403, {"error": "inactive"}
+            region = srv.proxy_users[key]
         slot = self.slot(key, pool)
-        current = srv.pick_worker(key, pool, preview=True)
+        current = srv.pick_worker(key, pool, region, preview=True)
         now = now_ts()
         if action == "reset":
             if slot in self.routes:
@@ -820,18 +881,20 @@ class FreeSwitches:
 
             def available(worker):
                 limit = srv.node_limits.get((pool, worker)) if srv.policy_map.enforce_max_clients else None
-                return (worker != current and worker in srv.all_worker_ips
-                        and worker in srv.healthy_by_pool.get(pool, ())
+                # В резервном DNS current — адрес зеркала, квоты и /ping — адрес выхода.
+                return (worker in srv.healthy_by_pool.get(pool, ())
+                        and worker in srv.all_worker_ips and srv.entry_ip(worker) != current
+                        and (not region or srv.worker_regions.get(worker) == region)
                         and srv.quota_tracker.can_admit(worker, key, limit))
 
             if action == "prepare":
                 candidates = [w for w in srv.healthy_by_pool.get(pool, ()) if available(w)]
                 if not candidates or not srv.check_domain.startswith("check."):
-                    return 409, {"error": "unavailable"}
+                    return 409, {"error": "region" if region else "unavailable"}
                 hosts = []
                 for worker in secrets.SystemRandom().sample(candidates, min(len(candidates), 10)):
                     host = "check-s%s-proxy.%s" % (secrets.token_hex(12), srv.check_domain.removeprefix("check."))
-                    self.probes[host] = dict(key=key, pool=pool, ip=worker, current=current,
+                    self.probes[host] = dict(key=key, pool=pool, ip=worker, current=current, region=region,
                                              until=now + self.PROBE_TTL, seen=False)
                     if len(self.probes) > 10000:
                         self.probes.popitem(last=False)
@@ -841,17 +904,22 @@ class FreeSwitches:
             host = data.get("host")
             probe = self.probes.get(host) if isinstance(host, str) else None
             if (action != "apply" or not probe or not probe["seen"] or probe["until"] <= now
-                    or probe["key"] != key or probe["pool"] != pool or probe["current"] != current
+                    or probe["key"] != key or probe["pool"] != pool or probe["region"] != region
+                    or probe["current"] != current
                     or probe["ip"] != data.get("worker") or not available(probe["ip"])):
                 return 409, {"error": "stale"}
             if slot not in self.routes and len(self.routes) >= self.MAX_ROUTES:
                 return 503, {"error": "busy"}
             del self.probes[host]
             self.changes[slot[0]] = hits + [now]
-            self.routes[slot] = (probe["ip"], now + self.TTL)
+            self.routes[slot] = (probe["ip"], None if self.permanent else now + self.FREE_TTL)
             self.dirty = True
-        return 200, {"route": srv.pick_worker(key, pool, preview=True),
-                     "until": self.status(key, [pool]).get(pool), "ttl": srv.args.answer_ttl}
+        selected = self.status(key, [pool]).get(pool)
+        result = {"route": srv.pick_worker(key, pool, region, preview=True),
+                  "until": None if self.permanent else selected, "ttl": srv.args.answer_ttl}
+        if self.permanent:
+            result["pinned"] = selected
+        return 200, result
 
 
 class ProDnsServer:
@@ -887,8 +955,10 @@ class ProDnsServer:
             cache=self.cache,
         )
         self.quota_tracker = poolrouting.ClientQuotaTracker(ttl_sec=getattr(args, "quota_ttl", 300.0))
-        self.switches = (FreeSwitches(getattr(args, "free_routes", None), self.quota_tracker.ttl_sec)
-                         if self.tier == "free" else None)
+        self.switches = (RouteSwitches(getattr(args, "route_cache", None), self.quota_tracker.ttl_sec,
+                                       permanent=self.tier == "pro")
+                         if self.tier in ("free", "pro") else None)
+        self.proxy_users = {}
         self.default_max_clients = int(
             getattr(args, "max_clients", None)
             or policy_map.max_clients
@@ -919,6 +989,7 @@ class ProDnsServer:
         self.all_worker_ips = []
         self.fail_open = False
         self.recompute_routing()
+        self.sync_switch_policy()
 
         self.cp = None
         if not args.no_cp:
@@ -955,7 +1026,12 @@ class ProDnsServer:
         self.weights = {}
         self.worker_regions = {}
         self.node_limits = {}
+        self.shared_pools = {}
         for w in workers:
+            pools = set(w.get("pools") or [])
+            if len(pools) > 1:
+                for pool in pools:
+                    self.shared_pools.setdefault(pool, set()).update(pools - {pool})
             ip = str(w.get("ip"))
             if ip not in self.all_worker_ips:
                 self.all_worker_ips.append(ip)
@@ -1002,10 +1078,21 @@ class ProDnsServer:
         else:
             self.last_resort_ips = [w["ip"] for w in healthy]
 
+    def sync_switch_policy(self):
+        if self.tier != "pro":
+            return
+        # И токены (включая ротацию), и привязанные IP используют один ключ HRW.
+        self.proxy_users = {
+            user["user_id"]: user.get("preferred_region")
+            for records in (self.policy.tokens, self.policy.ips) for user in records.values()
+            if user.get("user_id") and user.get("mode") == "proxy"
+        }
+
     def apply_policy(self, policy: Policy, persist: bool = True):
         prev_version = self.policy.version
         self.policy = policy
         self.recompute_routing()
+        self.sync_switch_policy()
         self.counters["policy_updates"] += 1
         if persist and self.args.policy_cache:
             try:
@@ -1038,6 +1125,7 @@ class ProDnsServer:
             if self.cache is not None:
                 self.cache.clear()
             self.recompute_routing()
+            self.sync_switch_policy()
             self._schedule_nginx_sync()
             log("policy map reloaded: %d domains, %d passthrough, %d workers" % (
                 len(self.policy_map.domains), len(self.policy_map.passthrough), len(self.policy_map.workers)))
@@ -1120,7 +1208,12 @@ class ProDnsServer:
         return self.policy_map.mirrors[ip] if self.policy_map.mirrors else ip
 
     def pick_worker(self, key, pool, region=None, now=None, preview=False, renew=False):
-        preferred, skip = self.switches.preference(key, pool) if self.switches else (None, False)
+        preferred, skip = None, False
+        if self.switches:
+            preferred, skip = self.switches.preference(key, pool, self.shared_pools.get(pool, ()))
+            # Несовместимая с регионом привязка сохраняется до сброса пользователем.
+            if preferred and region and self.worker_regions.get(preferred) != region:
+                preferred = None
         ip = poolrouting.pick_for_client(
             key, pool, self.policy_map.pools, self.healthy_by_pool,
             preferred_ip=preferred, skip_sticky=skip,
@@ -1173,9 +1266,9 @@ class ProDnsServer:
                 and qname_norm.partition(".")[2] == self.check_domain.removeprefix("check.")
                 and re.fullmatch(r"check-s[a-f0-9]{24}-proxy", qname_norm.split(".", 1)[0])):
             if q.qtype == dnscommon.QTYPE_A:
-                ip = self.switches.resolve_probe(qname_norm, ident.key)
-                if ip:
-                    return D_SYNTH_A, ip, None
+                ip = self.switches.resolve_probe(qname_norm, self._sticky_client_key(ident))
+                if ip and ip in self.all_worker_ips and self.route_healthy(ip):
+                    return D_SYNTH_A, self.entry_ip(ip), None
             return D_NODATA, qname_norm, None
         pool = self.policy_map.proxy_checks.get(qname_norm)
         if pool and self.tier != "dedicated":
@@ -1204,9 +1297,9 @@ class ProDnsServer:
                 return D_NODATA, dom, info
             sticky_key = self._sticky_client_key(ident, info["service"])
             preferred_region = ident.user.get("preferred_region") if self.tier == "pro" else None
-            # Продлевает выбор только выдача адреса выбранного узла для сервиса.
+            # Продлевает выбор Free только выдача адреса выбранного узла для сервиса.
             ip = self.pick_worker(sticky_key, info["pool"], preferred_region, now,
-                                  renew=q.qtype == dnscommon.QTYPE_A)
+                                  renew=self.tier == "free" and q.qtype == dnscommon.QTYPE_A)
             if ip is None:
                 if self.policy_map.mirrors:
                     return D_SERVFAIL, "no_mirror", info
@@ -2173,7 +2266,7 @@ class ProDohServer(dnscommon.DohHttpServer):
                 data = json.loads(req.body)
             except ValueError:
                 data = None
-            status, result = (self.server.switches.request(self.server, data)
+            status, result = (await self.server.switches.handle_request(self.server, data)
                               if isinstance(data, dict) else (400, {"error": "invalid"}))
             await self.send_json(writer, status, result, keep_alive=req.keep_alive)
             return req.keep_alive
@@ -2188,7 +2281,7 @@ class ProDohServer(dnscommon.DohHttpServer):
                 region = req.headers.get("x-check-region")
             routes = {p: srv.pick_worker(key, p, region, preview=True)
                       for p in srv.policy_map.pools} if key else {}
-            if key and srv.switches:
+            if key and srv.switches and (srv.tier == "free" or key in srv.proxy_users):
                 routes["_switch"] = srv.switches.status(key, srv.policy_map.pools)
             await self.send_json(writer, 200, routes, keep_alive=req.keep_alive)
             return req.keep_alive
@@ -2266,7 +2359,7 @@ def parse_args(argv=None):
     g.add_argument("--upstream-timeout", type=float, default=2.5, help="таймаут ответа upstream в секундах (по умолчанию 2.5)")
     g.add_argument("--udp-pool", type=int, default=16, help="размер пула UDP-сокетов к upstream (по умолчанию 16)")
     g.add_argument("--cache-size", type=int, default=50000, help="размер in-memory TTL-кеша DNS-ответов (по умолчанию 50000)")
-    g.add_argument("--free-routes", default="", help="Приватный снимок временных маршрутов Free")
+    g.add_argument("--route-cache", "--free-routes", default="", help="Приватный снимок выбранных маршрутов")
     g.add_argument("--answer-ttl", type=int, default=60, help="TTL синтезированных A-записей (по умолчанию 60)")
     g.add_argument("--acl-sync-timeout", type=float, default=ACL_SYNC_TIMEOUT,
                    help="макс. ожидание (с) подтверждения нового Pro IP в CP до выдачи A-записи (0 — выкл)")

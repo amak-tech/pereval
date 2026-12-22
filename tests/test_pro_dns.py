@@ -561,7 +561,8 @@ class LiveServerTests(unittest.TestCase):
                 extra += ["--cert", cls.cert, "--key", cls.key]
             else:
                 extra += ["--cert", "/nonexistent/c.pem", "--key", "/nonexistent/k.pem"]
-            srv = make_server(cls.tmp, extra, upstream_port=up.port)
+            srv = make_server(cls.tmp, extra, upstream_port=up.port,
+                              policy_map=dict(POLICY_MAP, check_domain="check.test"))
             # пробы воркеров не должны ходить в сеть: подменяем
             async def ok_probe(*_a, **_k):
                 return True, 1.0, None
@@ -814,6 +815,38 @@ class LiveServerTests(unittest.TestCase):
         self.assertNotIn(b"u-proxy", body)
         self.assertEqual(json.loads(body)["ai"], self.srv.pick_worker("u-proxy", "ai", preview=True))
         self.assertEqual(json.loads(self._http("GET", "/check-routes")[2]), {})
+
+    def test_pro_switch_http_and_doh(self):
+        def switch(action, **extra):
+            body = json.dumps(dict(action=action, pool="ai", user_id="u-proxy", **extra)).encode()
+            status, _, data = self._http("POST", "/check-switch", {"Content-Type": "application/json"}, body)
+            self.assertEqual(status, 200, data)
+            return json.loads(data)
+
+        def doh(name):
+            status, _, data = self._http("POST", "/dns-query", {
+                "X-Pereval-Token": TOK_PROXY, "X-Real-IP": "198.51.100.200",
+                "Content-Type": dnscommon.DNS_MEDIA_TYPE,
+            }, tu.make_query(name, 1))
+            self.assertEqual(status, 200)
+            return tu.a_answers(data)[0]
+
+        original = doh("claude.ai")
+        host = switch("prepare")["hosts"][0]
+        worker = doh(host)
+        self.assertNotEqual(worker, original)
+        applied = switch("apply", host=host, worker=worker)
+        self.assertEqual(applied["route"], worker)
+        self.assertEqual(applied["pinned"], worker)
+        self.assertIsNone(applied["until"])
+        self.assertEqual(doh("chatgpt.com"), worker)
+        preview = json.loads(self._http("GET", "/check-routes", {"X-Check-User": "u-proxy"})[2])
+        self.assertEqual(preview["ai"], worker)
+        self.assertEqual(preview["_switch"]["ai"], worker)
+        reset = switch("reset")
+        self.assertEqual(reset["route"], original)
+        self.assertIsNone(reset["pinned"])
+        self.assertEqual(doh("claude.ai"), original)
 
     def test_doh_requires_token(self):
         q = tu.make_query("claude.ai", 1, qid=51)
@@ -1136,7 +1169,6 @@ class FreeTierAndQuotaTests(unittest.TestCase):
         sw.prune()
         self.assertEqual(srv.pick_worker(key, "ai"), original)
         self.assertFalse(sw.status(key, ["ai"]))
-        self.assertIsNone(make_server(self.tmp).switches)
 
     def test_free_tier_do53_dot_doh_and_cache(self):
         async def run():
@@ -1434,6 +1466,175 @@ class FreeTierAndQuotaTests(unittest.TestCase):
 
 async def _call(fn, *a):
     return fn(*a)
+
+
+class ProSwitchTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tu.tmpdir()
+        self.user = "u-proxy"
+        self.client_ip = "198.51.100.12"
+        self.policy = dict(POLICY, ips={**POLICY["ips"], self.client_ip: POLICY["tokens"][TOK_PROXY]})
+        self.pm = dict(POLICY_MAP, check_domain="check.test", proxy_checks={"ai": "check-ai-proxy.test"},
+                       workers=[dict(w, region="us" if w["ip"] == W3 else "eu") for w in POLICY_MAP["workers"]])
+        self.request = {"action": "prepare", "user_id": self.user, "pool": "ai"}
+
+    @staticmethod
+    def answer(srv, host, ident):
+        return srv.decide(dnscommon.parse_question(tu.make_query(host, 1)), ident)
+
+    def test_account_challenge_and_policy(self):
+        path = Path(self.tmp) / "pro-routes.json"
+        args = ["--route-cache", str(path)]
+        srv = make_server(self.tmp, args, policy=self.policy, policy_map=self.pm)
+        sw = srv.switches
+        # Общий IP не даёт другому аккаунту ни пробу, ни назначение.
+        token = srv.identify_token(TOK_PROXY, "198.51.100.7")
+        other = srv.identify_ip("198.51.100.7")
+        other_route = self.answer(srv, "claude.ai", other)
+        original = self.answer(srv, "claude.ai", token)[1]
+        for uid in ("u-plain", "u-deny", "missing", ""):
+            self.assertEqual(sw.request(srv, dict(self.request, user_id=uid))[0], 403)
+        self.assertEqual(sw.request(srv, {"action": "prepare", "ip": self.client_ip, "pool": "ai"})[0], 403)
+        hosts = sw.request(srv, self.request)[1]["hosts"]
+        self.assertEqual(len(hosts), 2)
+        host = hosts[0]
+        self.assertEqual(self.answer(srv, host, other)[0], pro_dns.D_NODATA)
+        self.assertEqual(self.answer(srv, host, srv.identify_token(TOK_PLAIN, None))[0], pro_dns.D_FORWARD)
+        target = sw.probes[host]["ip"]
+        apply = dict(self.request, action="apply", worker=target, host=host)
+        self.assertEqual(sw.request(srv, apply)[0], 409)
+        self.assertEqual(self.answer(srv, host, token), (pro_dns.D_SYNTH_A, target))
+        self.assertEqual(sw.request(srv, dict(apply, user_id="u-ip"))[0], 409)
+        self.assertNotEqual(target, original)
+        self.assertEqual(sw.request(srv, apply)[1]["route"], target)
+        self.assertEqual(sw.request(srv, self.request)[0], 429)
+        self.assertEqual(self.answer(srv, "claude.ai", other), other_route)
+        self.assertEqual(self.answer(srv, "chatgpt.com", srv.identify_ip(self.client_ip))[1], target)
+        self.assertEqual(self.answer(srv, "check-ai-proxy.test", token)[1], target)
+        asyncio.run(sw.flush())
+        self.assertNotIn(self.user, path.read_text())
+        self.assertNotIn(TOK_PROXY, path.read_text())
+        # Ротация токена не меняет ключ маршрута.
+        rotated = dict(self.policy, tokens={TOK_UNKNOWN: self.policy["tokens"][TOK_PROXY]})
+        restored = make_server(self.tmp, args, policy=rotated, policy_map=self.pm)
+        ident = restored.identify_token(TOK_UNKNOWN, "198.51.100.55")
+        self.assertEqual(self.answer(restored, "claude.ai", ident)[1], target)
+        restored.apply_policy(pro_dns.Policy.from_dict({"tokens": {TOK_UNKNOWN: {
+            "mode": "plain", "user_id": self.user}}}))
+        self.assertEqual(restored.switches.status(self.user, ["ai"]), {"ai": target})
+        self.assertEqual(restored.switches.request(restored, self.request)[0], 403)
+        self.assertEqual(self.answer(restored, "claude.ai", restored.identify_token(TOK_UNKNOWN, self.client_ip))[0],
+                         pro_dns.D_FORWARD)
+        restored.apply_policy(pro_dns.Policy.from_dict(rotated))
+        self.assertEqual(self.answer(restored, "claude.ai", restored.identify_token(TOK_UNKNOWN, self.client_ip))[1],
+                         target)
+        self.assertEqual(sw.request(srv, dict(self.request, action="reset"))[1]["route"], original)
+
+    def test_pin_survives_inactivity_and_restart_until_explicit_reset(self):
+        path = Path(self.tmp) / "pro-routes.json"
+        args = ["--route-cache", str(path)]
+        srv = make_server(self.tmp, args, policy=self.policy, policy_map=self.pm)
+        sw = srv.switches
+        original = srv.pick_worker(self.user, "ai")
+        host = sw.request(srv, self.request)[1]["hosts"][0]
+        target = sw.resolve_probe(host, self.user)
+        apply = dict(self.request, action="apply", host=host, worker=target)
+        self.assertEqual(asyncio.run(sw.handle_request(srv, apply))[1]["pinned"], target)
+        self.assertEqual(json.loads(path.read_text()), [[sw.digest(self.user), "ai", target, None]])
+        with patch.object(pro_dns, "now_ts", return_value=time.time() + 5 * 365 * 86400):
+            sw.prune()
+            self.assertEqual(sw.status(self.user, ["ai"]), {"ai": target})
+            restored = make_server(self.tmp, args, policy=self.policy, policy_map=self.pm)
+            ident = restored.identify_token(TOK_PROXY, self.client_ip)
+            self.assertEqual(self.answer(restored, "claude.ai", ident)[1], target)
+            self.assertFalse(restored.switches.renewed)
+            reset = dict(self.request, action="reset")
+            with patch.object(pro_dns, "atomic_write_json", side_effect=OSError("disk full")):
+                self.assertEqual(asyncio.run(restored.switches.handle_request(restored, reset))[0], 503)
+            self.assertEqual(restored.pick_worker(self.user, "ai"), target)
+            self.assertEqual(asyncio.run(restored.switches.handle_request(restored, reset))[1]["route"], original)
+            self.assertEqual(json.loads(path.read_text()), [])
+            again = make_server(self.tmp, args, policy=self.policy, policy_map=self.pm)
+            self.assertFalse(again.switches.status(self.user, ["ai"]))
+            self.assertEqual(again.pick_worker(self.user, "ai"), original)
+
+    def test_migrate_only_live_pins_and_keep_free_temporary(self):
+        path = Path(self.tmp) / "legacy-routes.json"
+        digest = pro_dns.RouteSwitches.digest(self.user)
+        path.write_text(json.dumps([[digest, "ai", W1, time.time() + 300],
+                                    [digest, "default", W2, time.time() - 1]]))
+        sw = pro_dns.RouteSwitches(path, 300, permanent=True)
+        self.assertEqual(sw.status(self.user, ["ai", "default"]), {"ai": W1})
+        asyncio.run(sw.flush())
+        self.assertEqual(json.loads(path.read_text()), [[digest, "ai", W1, None]])
+        self.assertFalse(pro_dns.RouteSwitches(path, 300, permanent=False).routes)
+
+    def test_region_filters_and_suspends_incompatible_choice(self):
+        def policy(region):
+            return {"tokens": {TOK_PROXY: {"user_id": self.user, "preferred_region": region}}}
+
+        srv = make_server(self.tmp, policy=policy("eu"), policy_map=self.pm)
+        sw = srv.switches
+        hosts = sw.request(srv, self.request)[1]["hosts"]
+        self.assertEqual(len(hosts), 1)
+        host = hosts[0]
+        target = self.answer(srv, host, srv.identify_token(TOK_PROXY, self.client_ip))[1]
+        self.assertIn(target, (W1, W2))
+        apply = dict(self.request, action="apply", host=host, worker=target)
+        self.assertEqual(sw.request(srv, apply)[1]["route"], target)
+        srv.apply_policy(pro_dns.Policy.from_dict(policy("us")))
+        self.assertEqual(sw.status(self.user, ["ai"]), {"ai": target})
+        self.assertEqual(srv.pick_worker(self.user, "ai", "us"), W3)
+        srv.apply_policy(pro_dns.Policy.from_dict(policy("eu")))
+        self.assertEqual(srv.pick_worker(self.user, "ai", "eu"), target)
+        us = make_server(self.tmp, policy=policy("us"), policy_map=self.pm)
+        self.assertEqual(us.switches.request(us, self.request), (409, {"error": "region"}))
+
+    def test_switch_does_not_pin_other_pool_on_shared_workers(self):
+        workers = [dict(ip=ip, pools=["default", "media"]) for ip in (W1, W2)]
+        srv = make_server(self.tmp, policy_map=dict(self.pm, workers=workers))
+        sw = srv.switches
+        # Проверяем ключ, у которого оба пула изначально выбирают один узел.
+        original = srv.pick_worker(self.user, "default", preview=True)
+        self.assertEqual(srv.pick_worker(self.user, "media", preview=True), original)
+        request = dict(self.request, pool="default")
+        host, = sw.request(srv, request)[1]["hosts"]
+        worker = sw.resolve_probe(host, self.user)
+        self.assertNotEqual(worker, original)
+        self.assertEqual(sw.request(srv, dict(request, action="apply", host=host, worker=worker))[0], 200)
+        self.assertEqual(srv.pick_worker(self.user, "default"), worker)
+        self.assertTrue(srv.quota_tracker.has_active(worker, self.user))
+        self.assertEqual(srv.pick_worker(self.user, "media"), original)
+        self.assertEqual(srv.pick_worker(self.user, "default"), worker)
+
+    def test_mirror_probes_use_entry_but_verify_exit(self):
+        mirrors = {W1: "192.0.2.1", W2: "192.0.2.2", W3: "192.0.2.3"}
+        srv = make_server(self.tmp, policy_map=dict(self.pm, mirrors=mirrors))
+        sw = srv.switches
+        self.assertEqual(sw.request(srv, self.request)[0], 409)
+        for ip in mirrors:
+            srv.health.update(ip, ip, True, 1, None, time.time())
+            srv.health.states[ip]["verified"] = True
+        srv.recompute_routing()
+        ident = srv.identify_token(TOK_PROXY, self.client_ip)
+        original = self.answer(srv, "claude.ai", ident)[1]
+        hosts = sw.request(srv, self.request)[1]["hosts"]
+        self.assertEqual(len(hosts), 2)
+        for host in hosts:
+            worker = sw.probes[host]["ip"]
+            self.assertNotEqual(mirrors[worker], original)
+            self.assertEqual(self.answer(srv, host, ident)[1], mirrors[worker])
+        apply = dict(self.request, action="apply", host=host, worker=worker)
+        self.assertEqual(sw.request(srv, dict(apply, worker=mirrors[worker]))[0], 409)
+        self.assertEqual(sw.request(srv, apply)[1]["route"], mirrors[worker])
+        self.assertEqual(self.answer(srv, "claude.ai", ident)[1], mirrors[worker])
+        srv.health.update(worker, worker, False, 0, "down", time.time(), fail_threshold=1)
+        srv.recompute_routing()
+        self.assertEqual(self.answer(srv, "claude.ai", ident)[1], original)
+        self.assertEqual(sw.status(self.user, ["ai"]), {"ai": worker})
+        srv.health.update(worker, worker, True, 1, None, time.time(), rise_threshold=1)
+        srv.recompute_routing()
+        self.assertEqual(self.answer(srv, "claude.ai", ident)[1], mirrors[worker])
 
 
 class ProRegionRoutingTests(unittest.TestCase):

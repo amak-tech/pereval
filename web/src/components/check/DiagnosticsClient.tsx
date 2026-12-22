@@ -2,7 +2,7 @@
 
 import { NetworkSources } from "@/components/NetworkSources";
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   ArrowRight,
@@ -19,7 +19,8 @@ import {
   UserCheck,
 } from "lucide-react";
 import { CopyButton } from "@/components/CopyButton";
-import { switchFreeRoute } from "@/lib/free-switch-client";
+import { BEACON_TIMEOUT_MS, loadCheckContext, runBeaconProbe, runPoolProbes } from "@/lib/check-probes";
+import { useProxySwitch } from "./useProxySwitch";
 import { ProxyRoutes, RouteNode } from "@/components/check/ProxyRoutes";
 import { proxyRoutes, type PoolProbes } from "@/lib/proxy-routes";
 import { AdvancedCommands } from "@/components/check/AdvancedCommands";
@@ -34,7 +35,6 @@ import {
   buildSupportReport,
   computeVerdict,
   CONTROL_PROBES,
-  decodeBeacon,
   lookupDomainInCatalog,
   type BeaconResult,
   type CheckContextResponse,
@@ -43,7 +43,6 @@ import {
   type ServiceProbeResult,
 } from "@/lib/diagnostics";
 
-const BEACON_TIMEOUT_MS = 6000;
 const PROBE_TIMEOUT_MS = 7000;
 const IPV6_TIMEOUT_MS = 3000;
 
@@ -67,34 +66,6 @@ type LiveNodeProbe = {
   state: ProbeState;
   ms: number | null;
 };
-
-async function runBeaconProbe(checkUrl: string): Promise<BeaconResult> {
-  const started = performance.now();
-  try {
-    const bust = `${checkUrl}${checkUrl.includes("?") ? "&" : "?"}t=${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
-    const res = await fetch(bust, {
-      mode: "cors",
-      cache: "no-store",
-      credentials: "omit",
-      signal: AbortSignal.timeout(BEACON_TIMEOUT_MS),
-    });
-    const ms = Math.round(performance.now() - started);
-    if (!res.ok) {
-      return { state: "error", error: `HTTP ${res.status}`, ms };
-    }
-    const data = (await res.json()) as {
-      pereval?: unknown;
-      tier?: unknown;
-      mode?: unknown;
-    };
-    return decodeBeacon(data, ms);
-  } catch (err) {
-    const ms = Math.round(performance.now() - started);
-    const name = err instanceof Error ? err.name : "error";
-    const msg = name === "TimeoutError" || name === "AbortError" ? "таймаут" : "сетевая ошибка";
-    return { state: "error", error: msg, ms };
-  }
-}
 
 async function runNoCorsProbe(url: string, timeoutMs: number): Promise<{ ok: boolean; ms: number }> {
   const started = performance.now();
@@ -131,9 +102,6 @@ export function DiagnosticsClient() {
   const [context, setContext] = useState<CheckContextResponse | null>(null);
   const [beacon, setBeacon] = useState<BeaconResult | null>(null);
   const [poolProbes, setPoolProbes] = useState<PoolProbes | null>(null);
-  const [recheckAt, setRecheckAt] = useState<number | null>(null);
-  const [switching, setSwitching] = useState<string | null>(null);
-  const [notice, setNotice] = useState<{ pool: string; error?: boolean; text: string } | null>(null);
   const [beaconRunning, setBeaconRunning] = useState(false);
 
   const [nodeProbes, setNodeProbes] = useState<LiveNodeProbe[]>(() => {
@@ -165,8 +133,6 @@ export function DiagnosticsClient() {
 
   const runDiagnostics = useCallback(async () => {
     const myRun = ++runIdRef.current;
-    setRecheckAt(null);
-    setNotice(null);
     setLastRunAt(null);
     setBeaconRunning(true);
     setBeacon(null);
@@ -180,19 +146,7 @@ export function DiagnosticsClient() {
     const defaultCheckDomain = catalog.meta.check_domain || "check.pereval.top";
     const defaultCheckUrl = `https://${defaultCheckDomain}/ping`;
 
-    // 1. Загружаем контекст с Control Plane
-    let ctx: CheckContextResponse | null = null;
-    try {
-      const res = await fetch("/api/check/context", {
-        cache: "no-store",
-        signal: AbortSignal.timeout(BEACON_TIMEOUT_MS),
-      });
-      if (res.ok) {
-        ctx = (await res.json()) as CheckContextResponse;
-      }
-    } catch {
-      ctx = null;
-    }
+    const ctx = await loadCheckContext();
     if (runIdRef.current !== myRun) return;
     setContext(ctx);
     if (ctx?.network) setNetwork(prev => ({ ...prev, ...ctx.network }));
@@ -208,10 +162,8 @@ export function DiagnosticsClient() {
       setBeaconRunning(false);
     });
 
-    const poolPromise = Promise.all(Object.entries(catalog.meta.proxy_checks ?? {}).map(
-      async ([pool, host]) => [pool, await runBeaconProbe(`https://${host}/ping`)] as const,
-    )).then(entries => {
-      if (runIdRef.current === myRun) setPoolProbes(Object.fromEntries(entries));
+    const poolPromise = runPoolProbes().then(probes => {
+      if (runIdRef.current === myRun) setPoolProbes(probes);
     });
 
     const nodeTargets: { id: NodeHealthResult["id"]; host: string }[] = [{ id: "free", host: freeHost }];
@@ -254,12 +206,9 @@ export function DiagnosticsClient() {
     }
   }, []);
 
-  useEffect(() => {
-    const id = window.setTimeout(() => {
-      void runDiagnostics();
-    }, 0);
-    return () => window.clearTimeout(id);
-  }, [runDiagnostics]);
+  const { recheckAt, switching, notice, switchTarget, switches, changeRoute, refresh } = useProxySwitch({
+    context, beacon, setContext, setPoolProbes, runChecks: runDiagnostics,
+  });
 
   const completedProbes: ServiceProbeResult[] = useMemo(
     () =>
@@ -289,40 +238,6 @@ export function DiagnosticsClient() {
         })),
     [nodeProbes],
   );
-
-  useEffect(() => {
-    if (!recheckAt || switching) return;
-    const timer = window.setTimeout(() => void runDiagnostics(), Math.max(0, recheckAt - Date.now()));
-    return () => window.clearTimeout(timer);
-  }, [recheckAt, runDiagnostics, switching]);
-
-  async function changeRoute(pool: string, reset: boolean) {
-    setNotice(null);
-    setSwitching(pool);
-    try {
-      const { route, until, ttl } = await switchFreeRoute(pool, reset);
-      setContext(prev => {
-        if (!prev) return prev;
-        const switches = { ...prev.free.switches };
-        if (until) switches[pool] = until;
-        else delete switches[pool];
-        return { ...prev, free: { ...prev.free, switches, routes: { ...prev.free.routes, [pool]: route } } };
-      });
-      // Предыдущая HTTPS-проба относится к старому маршруту.
-      setPoolProbes(prev => {
-        const next = { ...prev };
-        delete next[pool];
-        return next;
-      });
-      setRecheckAt(Date.now() + (ttl + 2) * 1000);
-      setNotice({ pool, text: (reset ? "Вернули автоматический выбор." : "Сервер изменён.") +
-        ` Повторим диагностику через ${ttl + 2} с. После проверки откройте сервис заново.` });
-    } catch (err) {
-      setNotice({ pool, error: true, text: err instanceof Error ? err.message : "Не удалось сменить сервер." });
-    } finally {
-      setSwitching(null);
-    }
-  }
 
   const dedicatedActive = beacon?.state === "ok" && beacon.tier === "dedicated";
   const proAccount = dedicatedActive || (beacon?.state === "ok" && beacon.tier === "none" && context?.dedicated)
@@ -403,7 +318,7 @@ export function DiagnosticsClient() {
           </div>
           <button
             type="button"
-            onClick={runDiagnostics}
+            onClick={refresh}
             disabled={running || !!switching}
             className="btn-primary !py-2.5 disabled:opacity-60"
           >
@@ -419,7 +334,7 @@ export function DiagnosticsClient() {
         {/* Карточка главного вердикта */}
         {recheckAt ? (
           <div className="card p-5" role="status">
-            <p className="m-0 font-semibold">Маршрут Free изменён</p>
+            <p className="m-0 font-semibold">Маршрут {switchTarget === "free" ? "Free" : "Pro"} изменён</p>
             <p className="m-0 mt-1 text-sm text-mute">
               Результаты ниже относятся к предыдущей проверке. Оставьте страницу открытой, и мы проверим
               соединение снова после обновления кеша DNS.
@@ -584,9 +499,9 @@ export function DiagnosticsClient() {
 
         {beacon && (
           <ProxyRoutes routes={routes} ip={context?.detectedIp} pending={!poolProbes} signedIn={!!context?.account}
-            switches={context?.free.switches} switching={switching} notice={notice}
-            onSwitch={!running && beacon.state === "ok" && beacon.tier === "free" && context?.free.switches && context.detectedIp?.includes(".")
-              ? changeRoute : undefined} />
+            switchTarget={switchTarget} switches={switches} switching={switching} notice={notice}
+            region={context?.account?.preferredRegion}
+            onSwitch={!running && switchTarget && switches ? changeRoute : undefined} />
         )}
 
         {/* Состояние Pro-аккаунта (если авторизован) */}

@@ -3,16 +3,16 @@ import { and, desc, eq, gt, sql as dsql } from "drizzle-orm";
 import { auth } from "@/lib/auth";
 import { catalog } from "@/lib/catalog";
 import { db, schema } from "@/lib/db/client";
-import { type CheckAccountContext, type CheckContextResponse, type CheckDedicatedContext, type PoolRoutes } from "@/lib/diagnostics";
+import { type CheckAccountContext, type CheckContextResponse, type CheckDedicatedContext, type PoolRoutes, type RouteSelections } from "@/lib/diagnostics";
 import { env } from "@/lib/env";
 import { handle, json } from "@/lib/http";
 import { clientIp, isPublicIPv4 } from "@/lib/ip";
-import { dnsMode } from "@/lib/subscription";
+import { checkProAccess } from "@/lib/check-pro-access";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-type Preview = { routes: PoolRoutes; switches?: Record<string, number> };
+type Preview = { routes: PoolRoutes; switches?: RouteSelections };
 
 async function previewRoutes(domain: string, headers: Record<string, string>): Promise<Preview> {
   try {
@@ -21,12 +21,16 @@ async function previewRoutes(domain: string, headers: Record<string, string>): P
     });
     if (!response.ok) return { routes: {} };
     const data = await response.json();
-    // Старые версии Free Primary не поддерживают переключение.
-    const switches: Record<string, number> | undefined = data._switch ? {} : undefined;
+    // Отсутствие _switch означает, что DNS ещё не поддерживает переключение.
+    const switches: RouteSelections | undefined = data._switch ? {} : undefined;
     if (switches) {
-      for (const pool of Object.keys(catalog.free.pools)) {
-        const until = data._switch[pool];
-        if (Number.isFinite(until) && until > Date.now() / 1000) switches[pool] = until;
+      for (const pool of Object.keys(catalog.meta.proxy_checks ?? {})) {
+        const selected = data._switch[pool];
+        if (headers["X-Check-User"]) {
+          if (typeof selected === "string" && isPublicIPv4(selected)) switches[pool] = selected;
+        } else if (Number.isFinite(selected) && selected > Date.now() / 1000) {
+          switches[pool] = selected;
+        }
       }
     }
     // null означает, что DNS не нашёл свободного узла. Отсутствие ключа — сбой проверки.
@@ -43,14 +47,7 @@ async function loadAccountContext(userId: string, detectedIp: string | null): Pr
   const e = env();
   const now = new Date();
 
-  const subs = await db()
-    .select()
-    .from(schema.subscriptions)
-    .where(and(eq(schema.subscriptions.userId, userId), eq(schema.subscriptions.plan, "pro")))
-    .orderBy(desc(schema.subscriptions.updatedAt));
-  const rank: Record<string, number> = { active: 5, past_due: 4, cancelled: 3, pending: 2, expired: 1 };
-  const sub = subs.sort((a, b) => (rank[b.status] ?? 0) - (rank[a.status] ?? 0))[0] ?? null;
-  const mode = dnsMode(sub?.status ?? null, sub?.periodEnd ?? null, e.GRACE_DAYS, now);
+  const { mode, subscriptionStatus } = await checkProAccess(userId, now);
 
   const tokens = await db()
     .select()
@@ -100,7 +97,7 @@ async function loadAccountContext(userId: string, detectedIp: string | null): Pr
 
   const headers = { "X-Check-User": userId, "X-Check-Region": policy?.preferredRegion ?? "" };
   const [main, backup] = await Promise.all([
-    mode === "proxy" && catalog.pro ? previewRoutes(proDomain, headers) : { routes: {} },
+    mode === "proxy" && catalog.pro ? previewRoutes(proDomain, headers) : { routes: {}, switches: undefined },
     mode === "proxy" && catalog.pro?.backup ? previewRoutes(catalog.pro.backup.domain, headers) : undefined,
   ]);
   return {
@@ -108,7 +105,10 @@ async function loadAccountContext(userId: string, detectedIp: string | null): Pr
     routes: main.routes,
     backupRoutes: backup?.routes,
     mode,
-    subscriptionStatus: sub?.status ?? null,
+    subscriptionStatus,
+    switches: main.switches,
+    backupSwitches: backup?.switches,
+    preferredRegion: policy?.preferredRegion ?? null,
     ipBound,
     ipInDynamicAcl,
     dynamicAclExpiresAt,

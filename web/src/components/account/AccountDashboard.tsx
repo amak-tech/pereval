@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { AccountProxyRoutes } from "./AccountProxyRoutes";
 import { DeviceSetup } from "./DeviceSetup";
 import { AlertTriangle, Globe, Pencil, RefreshCw } from "lucide-react";
 import { CopyField } from "@/components/CopyButton";
@@ -34,6 +35,7 @@ const STATUS_LABEL: Record<string, { text: string; tone: "ok" | "warn" | "mute" 
 export function AccountDashboard() {
   const [data, setData] = useState<Summary | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [switchingProxy, setSwitchingProxy] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [renewPhase, setRenewPhase] = useState<PaymentPhase | null>(null);
@@ -297,7 +299,9 @@ export function AccountDashboard() {
       <BoundIpsCard data={data} busy={busy} run={run} onBuyExtraIp={(currency) => renew(currency, "extra_ip")} renewBusy={renewPhase !== null} />
 
       {/* Регион проксирования */}
-      {data.regions.length > 0 ? <RegionCard data={data} busy={busy} run={run} /> : null}
+      {data.regions.length > 0 || proxyOn ? (
+        <RegionCard data={data} busy={busy} run={run} switchingProxy={switchingProxy} onSwitching={setSwitchingProxy} />
+      ) : null}
 
       {/* Категории */}
       <section className="card" aria-labelledby="cat-h">
@@ -312,7 +316,7 @@ export function AccountDashboard() {
                 type="checkbox"
                 className="mt-1 h-4 w-4 accent-[var(--accent)]"
                 checked={c.enabled}
-                disabled={busy === "cat"}
+                disabled={busy === "cat" || switchingProxy}
                 onChange={(e) => {
                   const disabled = data.categories.filter((x) => (x.id === c.id ? !e.target.checked : !x.enabled)).map((x) => x.id);
                   void run("cat", () => api("/api/account/categories", { method: "PUT", body: JSON.stringify({ disabled }) }));
@@ -382,7 +386,13 @@ function poolShortLabel(pool: string): string {
   }
 }
 
-function RegionCard({ data, busy, run }: { data: Summary; busy: string | null; run: (k: string, fn: () => Promise<void>) => Promise<void> }) {
+function RegionCard({ data, busy, run, switchingProxy, onSwitching }: {
+  data: Summary;
+  busy: string | null;
+  run: (k: string, fn: () => Promise<void>) => Promise<void>;
+  switchingProxy: boolean;
+  onSwitching: (switching: boolean) => void;
+}) {
   const saving = busy === "region";
   const select = (region: string | null) => {
     if (saving || data.preferredRegion === region) return;
@@ -412,7 +422,7 @@ function RegionCard({ data, busy, run }: { data: Summary; busy: string | null; r
             name="preferred-region"
             className="mt-1 h-4 w-4 accent-[var(--accent)]"
             checked={data.preferredRegion === null}
-            disabled={saving}
+            disabled={saving || switchingProxy}
             onChange={() => select(null)}
           />
           <span className="min-w-0">
@@ -435,7 +445,7 @@ function RegionCard({ data, busy, run }: { data: Summary; busy: string | null; r
                 name="preferred-region"
                 className="mt-1 h-4 w-4 accent-[var(--accent)]"
                 checked={checked}
-                disabled={saving}
+                disabled={saving || switchingProxy}
                 onChange={() => select(r.code)}
               />
               <span className="min-w-0">
@@ -450,6 +460,13 @@ function RegionCard({ data, busy, run }: { data: Summary; busy: string | null; r
           );
         })}
       </div>
+      {data.subscription.mode === "proxy" && (
+        <AccountProxyRoutes
+          key={JSON.stringify([data.preferredRegion, data.categories.filter(c => c.enabled).map(c => c.id)])}
+          busy={saving || busy === "cat"}
+          onSwitching={onSwitching}
+        />
+      )}
     </section>
   );
 }
