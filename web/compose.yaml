@@ -45,6 +45,8 @@ services:
     command: ["jobs"]
     env_file:
       - .env
+      - path: .env.lava-mail
+        required: false
       - path: .env.node-ssh
         required: false
     environment:

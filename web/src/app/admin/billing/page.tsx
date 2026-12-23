@@ -31,6 +31,7 @@ export default async function AdminBillingPage({ searchParams }: { searchParams:
         title="lava.top"
         actions={
           <>
+            <Link href="/admin/billing/lava-mail">Платежи из почты</Link>
             <ActionButton action={{ action: "billing.refresh_plans" }}>Обновить цены</ActionButton>
             <ActionButton action={{ action: "billing.reconcile" }} confirm="Запустить сверку подписок с lava.top сейчас? Истёкшие будут отключены, письма — отправлены.">
               Сверить подписки

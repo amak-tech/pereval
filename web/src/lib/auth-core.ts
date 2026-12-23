@@ -31,11 +31,11 @@ export async function ensureUserByEmail(email: string) {
  * Одноразовая ссылка входа, совместимая с Auth.js (Nodemailer-провайдер):
  * в verification_tokens хранится sha256(token + AUTH_SECRET), как делает @auth/core.
  */
-export async function createLoginLink(email: string, ttlSeconds: number, callbackPath = "/account"): Promise<string> {
+export async function createLoginLink(email: string, ttlSeconds: number, callbackPath = "/account", store: Pick<ReturnType<typeof db>, "insert"> = db()): Promise<string> {
   const e = env();
   const token = crypto.randomUUID().replace(/-/g, "") + crypto.randomUUID().replace(/-/g, "");
   const lower = email.toLowerCase();
-  await db().insert(schema.verificationTokens).values({
+  await store.insert(schema.verificationTokens).values({
     identifier: lower,
     token: hashAuthToken(token, e.AUTH_SECRET),
     expires: new Date(Date.now() + ttlSeconds * 1000),

@@ -158,6 +158,8 @@ jobs:
           SYNC_MAIL_FROM_NAME: ${{ secrets.MAIL_FROM_NAME }}
           SYNC_ADMIN_EMAIL: ${{ secrets.ADMIN_EMAIL }}
           SYNC_ADMIN_EMAILS: ${{ secrets.ADMIN_EMAILS }}
+          MAIL_LAVA_PASSWORD: ${{ secrets.MAIL_LAVA_PASSWORD }}
+          LAVA_MAIL_MODE: ${{ vars.LAVA_MAIL_MODE || 'off' }}
           SYNC_LAVA_API_KEY: ${{ secrets.LAVA_API_KEY }}
           SYNC_CF_DNS_TOKEN: ${{ secrets.CF_DNS_TOKEN }}
           SYNC_CF_ZONE_ID: ${{ secrets.CF_ZONE_ID }}
@@ -210,6 +212,15 @@ jobs:
           # синхронизация секретов в .env: KEY=VALUE построчно через stdin, на сервере upsert (значения в файл, не в командную строку)
           env | grep '^SYNC_' | sed 's/^SYNC_//' | awk -F= 'length($0) > length($1) + 1' \
             | $SSH 'cd /opt/pereval && while IFS= read -r line; do k="${line%%=*}"; if grep -q "^$k=" .env; then awk -v l="$line" -v k="$k" "index(\$0, k\"=\")==1 {print l; next} {print}" .env > .env.tmp && cat .env.tmp > .env && rm -f .env.tmp; else printf "%s\n" "$line" >> .env; fi; done; chmod 600 .env; echo "секреты синхронизированы: $(grep -cE "^(SMTP_PASSWORD|LAVA_API_KEY)=.+" .env)/2 ключевых заполнены"'
+          # IMAP доступен только jobs. Пароль сгенерирован в hex, не интерполируется Compose.
+          [[ "$LAVA_MAIL_MODE" == off || "$LAVA_MAIL_MODE" == apply ]] || exit 1
+          if [[ "$LAVA_MAIL_MODE" == apply ]]; then
+            [[ "$MAIL_LAVA_PASSWORD" =~ ^[a-f0-9]{64}$ ]] || exit 1
+          else
+            MAIL_LAVA_PASSWORD=''
+          fi
+          printf 'LAVA_MAIL_MODE=%s\nMAIL_LAVA_PASSWORD=%s\n' "$LAVA_MAIL_MODE" "$MAIL_LAVA_PASSWORD" \
+            | $SSH 'cd /opt/pereval && umask 077 && f=$(mktemp .env.lava-mail.XXXXXX) && cat > "$f" && mv "$f" .env.lava-mail'
           # Only jobs needs the node login keys. Do not put them in the app env, image or SSH arguments.
           {
             for role in SUTTON PRO; do

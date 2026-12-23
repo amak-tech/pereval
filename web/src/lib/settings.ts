@@ -16,8 +16,8 @@ export async function setSetting(key: string, value: unknown): Promise<void> {
 }
 
 /** Атомарный инкремент целочисленной настройки; возвращает новое значение. */
-export async function incrementSetting(key: string): Promise<number> {
-  const [row] = await db()
+export async function incrementSetting(key: string, store: Pick<ReturnType<typeof db>, "insert"> = db()): Promise<number> {
+  const [row] = await store
     .insert(schema.settings)
     .values({ key, value: 1, updatedAt: new Date() })
     .onConflictDoUpdate({

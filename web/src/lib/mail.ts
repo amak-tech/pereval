@@ -16,18 +16,18 @@ export type MailMessage = {
   replyTo?: string;
 };
 
-export async function enqueueMail(msg: MailMessage): Promise<string> {
-  const [row] = await db()
+export async function enqueueMail(msg: MailMessage, store: Pick<ReturnType<typeof db>, "insert"> = db()): Promise<string> {
+  const [row] = await store
     .insert(schema.mailOutbox)
     .values({ to: msg.to, subject: msg.subject, text: msg.text, html: msg.html ?? null, replyTo: msg.replyTo ?? null })
     .returning({ id: schema.mailOutbox.id });
   return row?.id ?? "";
 }
 
-export async function enqueueAdminMail(subject: string, text: string, html?: string, replyTo?: string): Promise<void> {
+export async function enqueueAdminMail(subject: string, text: string, html?: string, replyTo?: string, store?: Pick<ReturnType<typeof db>, "insert">): Promise<void> {
   const admin = env().ADMIN_EMAIL;
   if (!admin) return;
-  await enqueueMail({ to: admin, subject, text, html, replyTo });
+  await enqueueMail({ to: admin, subject, text, html, replyTo }, store);
 }
 
 /** Задержки между попытками: 1м, 5м, 30м, затем каждые 2 ч; максимум 10 попыток. */

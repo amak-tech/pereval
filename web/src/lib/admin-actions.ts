@@ -33,6 +33,7 @@ export const adminActionSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("user.login_link"), userId: id }),
   z.object({ action: z.literal("user.rotate_token"), userId: id }),
   z.object({ action: z.literal("user.remove_ip"), userId: id, ipId: id }),
+  z.object({ action: z.literal("lava_mail.retry"), id }),
   z.object({ action: z.literal("webhook.replay"), id }),
   z.object({ action: z.literal("billing.reconcile") }),
   z.object({ action: z.literal("billing.refresh_plans") }),
@@ -129,6 +130,9 @@ export async function runAdminAction(who: admin.Admin, input: AdminAction): Prom
     case "user.remove_ip":
       await admin.adminRemoveBoundIp(who, input.userId, input.ipId);
       return { message: "Привязка IP удалена." };
+    case "lava_mail.retry":
+      await admin.retryLavaMail(who, input.id);
+      return { message: "Повторная сверка поставлена в очередь." };
     case "webhook.replay": {
       const r = await admin.replayWebhookEvent(who, input.id);
       return { message: `Событие ${r.type} обработано заново.` };

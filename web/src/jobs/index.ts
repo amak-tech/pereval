@@ -1,3 +1,4 @@
+import { runLavaMail } from "./lava-mail";
 import { refreshDomains } from "@/jobs/domain-feeds";
 import { runProvisioner, monitorNetGrid, reconcileFamily, lifecycle, finishOrders } from "./dedicated";
 import { checkIssuedDedicated } from "./dedicated-ru-check";
@@ -41,6 +42,7 @@ export async function withTimeout<T>(promise: Promise<T>, ms: number, jobName: s
 }
 
 export const jobs: Job[] = [
+  { name: "lava-mail", everyMs: 60_000, timeoutMs: 120_000, run: runLavaMail, last: 0, running: false },
   { name: "outbox", everyMs: 15_000, timeoutMs: 30_000, run: () => sendPendingMail(20), last: 0, running: false },
   { name: "acl-expire", everyMs: 30_000, timeoutMs: 25_000, run: () => expireDynamicAcl(), last: 0, running: false },
   { name: "dedicated-billing", everyMs: 900000, timeoutMs: 750000, run: reconcileFamily, last: 0, running: false },

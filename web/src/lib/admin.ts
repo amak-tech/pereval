@@ -627,3 +627,16 @@ export async function listLeads(page = 1) {
   const userBy = new Map(users.map((u) => [u.email, u.id]));
   return { rows: rows.map((r) => ({ ...r, userId: userBy.get(r.email) ?? null })), total: c?.n ?? 0 };
 }
+
+export async function retryLavaMail(admin: Admin, id: string) {
+  const t = schema.lavaMailEvents;
+  await db().transaction(async tx => {
+    const [row] = await tx.update(t).set({
+      status: "pending", attempts: 0, nextAttemptAt: new Date(), processedAt: null, error: null,
+    }).where(and(eq(t.id, id), isNotNull(t.invoiceId), inArray(t.status, ["retry", "review"]))).returning({ id: t.id });
+    if (!row) throw new HttpError(409, "Событие уже обработано или отсутствует ID продажи");
+    await tx.insert(schema.auditLog).values({
+      action: "admin.lava_mail.retry", userId: admin.id, details: { admin: admin.email, event: id },
+    });
+  });
+}

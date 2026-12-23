@@ -448,3 +448,20 @@ export const blockwatchHistory = pgTable("blockwatch_history", {
   index("blockwatch_history_time_idx").on(t.checkedAt),
   index("blockwatch_history_point_idx").on(t.asn, t.city, t.checkedAt),
 ]);
+
+// Входящие уведомления Lava. Идентификатор письма не заменяет invoices.id при зачислении.
+export type LavaMailStatus = "pending" | "processing" | "retry" | "completed" | "duplicate" | "review";
+export const lavaMailEvents = pgTable("lava_mail_events", {
+  id: text("id").primaryKey().$defaultFn(() => crypto.randomUUID()),
+  messageId: text("message_id").notNull().unique(),
+  invoiceId: text("invoice_id"),
+  email: text("email"),
+  amount: text("amount"),
+  currency: text("currency"),
+  status: text("status").$type<LavaMailStatus>().notNull().default("pending"),
+  attempts: integer("attempts").notNull().default(0),
+  nextAttemptAt: ts("next_attempt_at").notNull().defaultNow(),
+  error: text("error"),
+  receivedAt: ts("received_at").notNull().defaultNow(),
+  processedAt: ts("processed_at"),
+}, t => [index("lava_mail_due_idx").on(t.status, t.nextAttemptAt)]);
