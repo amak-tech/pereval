@@ -21,6 +21,7 @@ docker compose up -d --force-recreate --wait --wait-timeout 180
 docker compose exec -T mailserver doveadm user admin@pereval.top
 docker compose exec -T mailserver doveadm user support@pereval.top
 docker compose exec -T mailserver doveadm user no-reply@pereval.top
+docker compose exec -T mailserver doveadm user lava@pereval.top
 test "$(docker compose exec -T mailserver postmap -q abuse@pereval.top texthash:/etc/postfix/virtual)" = support@pereval.top
 docker compose exec -T mailserver opendkim -n
 

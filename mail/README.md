@@ -13,8 +13,8 @@ Certbot выпускает отдельный сертификат Let's Encrypt
 Workflow `Mail (pereval.top)` запускается при изменениях в этой папке в
 `main` и вручную. Он использует существующие `CP_HOST`, `CP_SSH_USER` и
 `CP_SSH_KEY`. В GitHub Actions Secrets задаются однострочные пароли
-`MAIL_ADMIN_PASSWORD`, `MAIL_SUPPORT_PASSWORD` и `MAIL_NO_REPLY_PASSWORD`.
-После ротации секретов запустите workflow вручную. Деплой обновляет три ящика и алиас
+`MAIL_ADMIN_PASSWORD`, `MAIL_SUPPORT_PASSWORD`, `MAIL_NO_REPLY_PASSWORD` и `MAIL_LAVA_PASSWORD`.
+После ротации секретов запустите workflow вручную. Деплой обновляет четыре ящика (включая отдельный lava@pereval.top для входящих уведомлений) и алиас
 `abuse@pereval.top → support@pereval.top`, затем проверяет их в контейнере.
 
 Почта и состояние хранятся в именованных томах `pereval-mail_mail-data` и

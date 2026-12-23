@@ -33,11 +33,13 @@ jobs:
           MAIL_ADMIN_PASSWORD: ${{ secrets.MAIL_ADMIN_PASSWORD }}
           MAIL_SUPPORT_PASSWORD: ${{ secrets.MAIL_SUPPORT_PASSWORD }}
           MAIL_NO_REPLY_PASSWORD: ${{ secrets.MAIL_NO_REPLY_PASSWORD }}
+          MAIL_LAVA_PASSWORD: ${{ secrets.MAIL_LAVA_PASSWORD }}
         run: |
           set -euo pipefail
           : "${MAIL_ADMIN_PASSWORD:?Set GitHub secret MAIL_ADMIN_PASSWORD}"
           : "${MAIL_SUPPORT_PASSWORD:?Set GitHub secret MAIL_SUPPORT_PASSWORD}"
           : "${MAIL_NO_REPLY_PASSWORD:?Set GitHub secret MAIL_NO_REPLY_PASSWORD}"
+          : "${MAIL_LAVA_PASSWORD:?Set GitHub secret MAIL_LAVA_PASSWORD}"
           : "${MAIL_DKIM_PRIVATE_KEY:?Set GitHub secret MAIL_DKIM_PRIVATE_KEY}"
           : "${MAIL_RELAY_USERNAME:?Set GitHub secret MAIL_RELAY_USERNAME}"
           : "${MAIL_RELAY_PASSWORD:?Set GitHub secret MAIL_RELAY_PASSWORD}"
@@ -54,6 +56,7 @@ jobs:
             "admin@pereval.top": env.MAIL_ADMIN_PASSWORD,
             "support@pereval.top": env.MAIL_SUPPORT_PASSWORD,
             "no-reply@pereval.top": env.MAIL_NO_REPLY_PASSWORD,
+            "lava@pereval.top": env.MAIL_LAVA_PASSWORD,
             "dkim": env.MAIL_DKIM_PRIVATE_KEY,
             "relay_username": env.MAIL_RELAY_USERNAME,
             "relay_password": env.MAIL_RELAY_PASSWORD
