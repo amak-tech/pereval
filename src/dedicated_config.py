@@ -16,7 +16,7 @@ from urllib.parse import urlsplit
 from pro_node_agent import AgentControlPlane, DOMAIN_RE, run_probe_loop
 
 API = "/api/internal/v1/node/config"
-SOFTWARE = "dedicated-7"
+SOFTWARE = "dedicated-8"
 WATCH_SOCKET = Path("/run/pereval-dedicated-watch.sock")
 ROOT = Path("/var/lib/pereval-dedicated")
 ACK = Path("/run/pereval-dedicated/dns.json")
@@ -53,7 +53,7 @@ def validate_snapshot(data, instance, ip):
 
 DOH = """
     server {
-        listen 127.0.0.1:18443 ssl proxy_protocol;
+        listen 127.0.0.1:18443 ssl http2 proxy_protocol;
         set_real_ip_from 127.0.0.1;
         real_ip_header proxy_protocol;
         server_name {{host}};

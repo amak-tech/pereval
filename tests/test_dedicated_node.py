@@ -87,6 +87,14 @@ class DedicatedNode(unittest.TestCase):
                         await writer.wait_closed()
         asyncio.run(run())
 
+    def test_doh_negotiates_http2_only_on_the_tls_endpoint(self):
+        data = dict(self.data, domain="demo.example.org", cert_sha="c"*64)
+        config = sync.render(data, self.template, self.root)
+        self.assertIn("demo.example.org 127.0.0.1:18443;", config)
+        self.assertIn("listen 127.0.0.1:18443 ssl http2 proxy_protocol;", config)
+        self.assertIn("listen 192.0.2.1:443;", config)
+        self.assertNotIn("18443", sync.render(self.data, self.template))
+
     def test_initial_tls_activation_starts_dns_once(self):
         ack = self.root / "ack.json"
         def command(*args):

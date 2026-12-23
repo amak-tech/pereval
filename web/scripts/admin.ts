@@ -71,9 +71,12 @@ async function main(argv: string[]): Promise<number> {
       return 0;
     }
     case "dedicated": {
-      if (rest[0] === "status" || rest[0] === "upgrade-7") {
+      if (rest[0] === "status" || rest[0] === "upgrade-8" || rest[0] === "upgrade-8-one") {
+        const single = rest[0] === "upgrade-8-one";
+        if (single ? rest.length !== 2 || !/^[a-f0-9]{64}$/.test(rest[1]!) : rest.length !== 1)
+          throw Error("dedicated status | upgrade-8 | upgrade-8-one <sha256(slug:IPv4)>");
         const { maintainDedicated } = await import("@/jobs/dedicated-upgrade");
-        await maintainDedicated(rest[0] === "upgrade-7");
+        await maintainDedicated(rest[0] !== "status", single ? rest[1] : undefined);
         return 0;
       }
       if(rest[0]==="datacenters"){console.table(await new NetGrid().datacenters());return 0;}

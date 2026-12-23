@@ -9,13 +9,14 @@ on:
         type: choice
         options:
           - status
-          - upgrade-7
+          - upgrade-8-one
+          - upgrade-8
           - check
           - blockwatch
           - blockwatch-access
           - blockwatch-history
       target_hash:
-        description: "Для check — SHA-256 от user_id:IPv4 без перевода строки. Не указывайте сами данные клиента."
+        description: "SHA-256 без перевода строки. Для check — user_id:IPv4, для upgrade-8-one — slug:IPv4. Только хеш."
         type: string
         required: false
 
@@ -65,8 +66,8 @@ jobs:
           TARGET_HASH: ${{ inputs.target_hash }}
         run: |
           case "$OPERATION" in
-            status|upgrade-7|blockwatch|blockwatch-access|blockwatch-history) ;;
-            check) [[ "$TARGET_HASH" =~ ^[0-9a-f]{64}$ ]] || exit 1 ;;
+            status|upgrade-8|blockwatch|blockwatch-access|blockwatch-history) [[ -z "$TARGET_HASH" ]] || exit 1 ;;
+            check|upgrade-8-one) [[ "$TARGET_HASH" =~ ^[0-9a-f]{64}$ ]] || exit 1 ;;
             *) exit 1 ;;
           esac
           KEY="$(mktemp)"
@@ -75,6 +76,8 @@ jobs:
           remote=(ssh -i "$KEY" -o StrictHostKeyChecking=accept-new -o BatchMode=yes "$CP_SSH_USER@$CP_HOST")
           if [[ "$OPERATION" == blockwatch* ]]; then
             "${remote[@]}" "cd /opt/pereval && docker compose exec -T jobs node --input-type=module - $OPERATION 2>/dev/null" < web/check.mjs
+          elif [[ "$OPERATION" == upgrade-8-one ]]; then
+            "${remote[@]}" "cd /opt/pereval && docker compose exec -T jobs node dist/admin.mjs dedicated upgrade-8-one $TARGET_HASH"
           elif [[ "$OPERATION" == check ]]; then
             "${remote[@]}" "cd /opt/pereval && docker compose exec -T jobs node --input-type=module - $TARGET_HASH" < web/check.mjs
           else

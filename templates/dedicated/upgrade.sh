@@ -1,5 +1,5 @@
 #!/bin/sh
-# In-place v5/v6 -> v7. Keep the instance, credentials, DNS and TLS material.
+# In-place v5/v6/v7 -> v8. Keep the instance, credentials, DNS and TLS material.
 set -eu
 test "$(id -u)" = 0
 grep -Fxq "DEDICATED_INSTANCE=$1" /etc/pereval/dedicated.env
@@ -13,8 +13,8 @@ check_services() {
     done
 }
 check_services
-grep -Eq '^SOFTWARE = "dedicated-(5|6|7)"$' "$app/dedicated_config.py"
-grep -Fxq 'SOFTWARE = "dedicated-7"' dedicated_config.py
+grep -Eq '^SOFTWARE = "dedicated-(5|6|7|8)"$' "$app/dedicated_config.py"
+grep -Fxq 'SOFTWARE = "dedicated-8"' dedicated_config.py
 # Test both the current route and the temporary diagnostic route before switching.
 export CP_ORIGIN="$(sed -n 's/^CP_ORIGIN=//p' /etc/pereval/node.env)"
 python3 -B - "$state" "$1" "$2" <<'PY'
@@ -34,8 +34,8 @@ for enabled in (False, True):
     subprocess.run(["nginx", "-t", "-c", str(config)], check=True)
 PY
 files="pro_node_agent.py dedicated_config.py dedicated-nginx.conf"
-backup="$app/before-dedicated-7"
-if ! grep -Fxq 'SOFTWARE = "dedicated-7"' "$app/dedicated_config.py"; then
+backup="$app/before-dedicated-8"
+if ! grep -Fxq 'SOFTWARE = "dedicated-8"' "$app/dedicated_config.py"; then
     install -d -m 0700 "$backup"
     for file in $files; do cp -p "$app/$file" "$backup/$file"; done
 fi

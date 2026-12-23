@@ -89,6 +89,7 @@ it.skipIf(!process.env.DEDICATED_TEST_DATABASE_URL)("ограничивает к
       await client`update dedicated_servers set status='suspended' where id=${worker}`;
       expect(await ack(open.id, "open")).toBe(409);
       await client`update dedicated_servers set status='ready' where id=${worker}`;
+      await software("dedicated-8");
       expect(await ack(open.id, "open")).toBe(200);
       expect(await poll(open.id)).toEqual({ id: open.id, until: 0 });
       expect(await ack(open.id, "closed")).toBe(200);

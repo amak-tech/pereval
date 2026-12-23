@@ -149,7 +149,7 @@ async function loadInstance(job: Operation, dc: number) {
     return created!;
   });
 }
-async function checkEndpoint(host: string, ip: string, chain: string, checkDns = true) {
+export async function checkEndpoint(host: string, ip: string, chain: string, checkDns = true) {
   const expected = new X509Certificate(chain).fingerprint256;
   const names = [host, "aaaaaaaaaaaaaaaaaaaa." + host];
   if (checkDns) {
@@ -163,12 +163,18 @@ async function checkEndpoint(host: string, ip: string, chain: string, checkDns =
       (servername, index) =>
         new Promise<void>((resolve, reject) => {
           const client = connect(
-            { host: ip, port: index ? 853 : 443, servername, rejectUnauthorized: env().DEDICATED_ACME_PRODUCTION === "1" },
+            {
+              host: ip, port: index ? 853 : 443, servername,
+              ALPNProtocols: index ? undefined : ["h2"],
+              rejectUnauthorized: env().DEDICATED_ACME_PRODUCTION === "1",
+            },
             () => {
               const correct = client.getPeerCertificate().fingerprint256 === expected;
+              const protocol = client.alpnProtocol;
               client.destroy();
-              if (correct) resolve();
-              else reject(Error("Сертификат ещё не применён"));
+              if (!correct) reject(Error("Сертификат ещё не применён"));
+              else if (!index && protocol !== "h2") reject(Error("DoH не согласовал HTTP/2"));
+              else resolve();
             },
           );
           client.setTimeout(10000, () => client.destroy(Error("TLS timeout")));

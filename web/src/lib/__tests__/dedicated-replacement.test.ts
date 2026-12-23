@@ -3,7 +3,7 @@ import { rootCertificates } from "node:tls";
 import postgres from "postgres";
 import { drizzle } from "drizzle-orm/postgres-js";
 import { expect, it, vi } from "vitest";
-import { lifecycle, runProvisioner } from "@/jobs/dedicated";
+import { checkEndpoint, lifecycle, runProvisioner } from "@/jobs/dedicated";
 import { db, schema, sql } from "../db/client";
 import { env } from "../env";
 import { family } from "../dedicated-access";
@@ -37,6 +37,24 @@ vi.mock("node:dns/promises", async (original) => ({
   resolve4: resolve,
 }));
 vi.mock("node:tls", async (original) => ({ ...(await original<typeof import("node:tls")>()), connect: tls }));
+
+it("rejects a matching Dedicated certificate without HTTP/2 on the DoH port", async () => {
+  const chain = rootCertificates[0]!;
+  tls.mockImplementation((_opts, connected) => {
+    queueMicrotask(connected);
+    return {
+      alpnProtocol: false,
+      once: vi.fn(), setTimeout: vi.fn(), destroy: vi.fn(), getPeerCertificate: () => new X509Certificate(chain),
+    };
+  });
+  try {
+    await expect(checkEndpoint("test.example.org", "192.0.2.1", chain, false)).rejects.toThrow("HTTP/2");
+    expect(tls).toHaveBeenCalledWith(expect.objectContaining({ port: 443, ALPNProtocols: ["h2"] }), expect.any(Function));
+    expect(tls).toHaveBeenCalledWith(expect.objectContaining({ port: 853, ALPNProtocols: undefined }), expect.any(Function));
+  } finally {
+    tls.mockReset();
+  }
+});
 
 it("requests Ubuntu reinstall only with a confirmed provider contract and a positive receipt", async () => {
   const before = { ...env() };
@@ -89,9 +107,12 @@ it
     vi.spyOn(provider, "balance").mockResolvedValue(3000);
     const reinstall = vi.spyOn(provider, "reinstall").mockResolvedValue();
     const chain = rootCertificates[0]!;
-    tls.mockImplementation((_opts, connected) => {
+    tls.mockImplementation((opts, connected) => {
       queueMicrotask(connected);
-      return { once: vi.fn(), setTimeout: vi.fn(), destroy: vi.fn(), getPeerCertificate: () => new X509Certificate(chain) };
+      return {
+        alpnProtocol: opts.ALPNProtocols?.[0],
+        once: vi.fn(), setTimeout: vi.fn(), destroy: vi.fn(), getPeerCertificate: () => new X509Certificate(chain),
+      };
     });
     try {
       Object.assign(env(), { DEDICATED_AUTOMATION: "1", LAVA_MOCK: "0", NETGRID_CONTRACT_VERIFIED: "1" });

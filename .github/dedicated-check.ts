@@ -6,7 +6,7 @@ import { queueDedicatedCheck } from "@/lib/family-admin";
 async function check() {
   const targets = await sql()`select i.id, i.server_id, now()::text as started
     from dedicated_instances i join dedicated_servers d on i.server_id=d.id
-    where i.status='ready' and i.software_version in ('dedicated-6','dedicated-7')
+    where i.status='ready' and i.software_version in ('dedicated-6','dedicated-7','dedicated-8')
       and encode(sha256(convert_to(d.user_id || ':' || host(i.ip),'UTF8')),'hex')=${process.argv[2]}`;
   if (targets.length !== 1) throw Error();
   const target = targets[0]!;

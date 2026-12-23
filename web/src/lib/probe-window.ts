@@ -3,6 +3,7 @@ import { sql } from "@/lib/db/client";
 import { notify, waitForVersionChange } from "@/lib/bus";
 import { getSetting } from "@/lib/settings";
 
+const supportsDedicatedWatch = (version: string | null) => version === "dedicated-7" || version === "dedicated-8";
 const channel = "pereval_probe";
 const key = (nodeId: string) => "blockwatch:probe:" + nodeId;
 const lifetime = 60_000;
@@ -30,7 +31,7 @@ export async function canOpenDedicatedProbe(nodeId: string, id: string, secretHa
   const w = await current(nodeId);
   if (!w?.dedicated || w.id !== id || !["opening", "open"].includes(w.phase)) return false;
   const row = await dedicatedBinding(nodeId, w.dedicated.ip, secretHash);
-  return row?.id === w.dedicated.instance && row.software_version === "dedicated-7";
+  return row?.id === w.dedicated.instance && supportsDedicatedWatch(row.software_version);
 }
 
 async function current(nodeId: string) {
@@ -81,7 +82,7 @@ export async function withProbeWindow<T>(nodeId: string, measure: (deadline: num
   if (dedicatedIp) {
     const row = await dedicatedBinding(nodeId, dedicatedIp);
     if (!row) return { error: "Нет готового Dedicated с действующей подпиской и подтверждённой конфигурацией" };
-    if (row.software_version !== "dedicated-7") return { error: "Для HTTPS в blockwatch требуется dedicated-7" };
+    if (!supportsDedicatedWatch(row.software_version)) return { error: "Для HTTPS в blockwatch требуется dedicated-7 или dedicated-8" };
     dedicated = { ip: dedicatedIp, instance: row.id };
   }
   const id = randomUUID();
