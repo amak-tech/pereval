@@ -16,6 +16,7 @@ import ipaddress
 import json
 import os
 import re
+import secrets
 import signal
 import struct
 import sys
@@ -414,6 +415,7 @@ class StatsCollector:
         node_output_path: Path = None,
         role: str = "auto",
         salt_seed: str = None,
+        salt_secret: bytes = b"",
         worker_timeout: float = 2.0,
         worker_stale_ttl: int = 60,
     ):
@@ -434,6 +436,11 @@ class StatsCollector:
         self.self_domains = {self.self_domain} if self.self_domain else set()
         self.role = (role or "auto").strip().lower()
         self.custom_salt_seed = salt_seed
+        # Server-only secret folded into the daily salt as a BLAKE2b key, so the
+        # published pseudonyms stay irreversible even though node-stats.json is
+        # world-readable and salt_seed/salt_day are public. Truncated to 64 bytes
+        # (BLAKE2b key limit). Must be identical cluster-wide for cross-worker dedup.
+        self.salt_secret = (salt_secret or b"")[:64]
         self.worker_timeout = max(0.2, float(worker_timeout))
         self.worker_stale_ttl = max(0, int(worker_stale_ttl))
         self.worker_snapshot_cache = {}  # worker_key -> {"fetched_at": int, "data": dict}
@@ -520,8 +527,11 @@ class StatsCollector:
             self.salt_seed = f"{dom}:{primary_ip}" if primary_ip else dom
 
     def _compute_daily_salt(self, day: int) -> str:
+        # Keyed BLAKE2b: without the server-only key the daily salt (and hence
+        # every per-IP pseudonym) cannot be recomputed from the public inputs
+        # salt_seed + day, which defeats an offline IPv4 brute-force of the file.
         raw = f"pereval-stats-v1:{self.salt_seed}:{day}".encode("utf-8")
-        return hashlib.blake2b(raw, digest_size=16).hexdigest()
+        return hashlib.blake2b(raw, digest_size=16, key=self.salt_secret).hexdigest()
 
     def _rotate_salt_if_needed(self, now: int):
         day = now // 86400
@@ -598,7 +608,10 @@ class StatsCollector:
         payload = {
             "saved_at": now,
             "stream_counts": self.stream_counts,
-            "salt": self.salt,
+            # NB: never persist self.salt — the derived daily salt alone reverses every
+            # published ip_hash. It is recomputed from the secret on load via
+            # _rotate_salt_if_needed(), so it does not need to be stored. Only the public
+            # day index is kept.
             "salt_day": self.salt_day,
             "cursors": cursors,
             "minute_buckets": [b.to_dict() for b in self.minute_buckets.values()],
@@ -609,6 +622,11 @@ class StatsCollector:
             self.state_path.parent.mkdir(parents=True, exist_ok=True)
             tmp = self.state_path.with_suffix(".tmp")
             tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+            # state.json holds the ip_hash pseudonyms; keep it unreadable to other users.
+            try:
+                os.chmod(tmp, 0o600)
+            except OSError:
+                pass
             tmp.replace(self.state_path)
         except Exception as exc:
             print(f"[pereval-stats] warning: could not save state {self.state_path}: {exc}", file=sys.stderr)
@@ -1259,6 +1277,79 @@ def resolve_default_service_map() -> Path:
     return script_dir / "service-map.json"
 
 
+def load_or_create_salt_secret(path: Path) -> bytes:
+    """Read the cluster-wide IP-hash secret, creating it on first run.
+
+    The secret is the BLAKE2b key behind the daily salt; it keeps per-IP
+    pseudonyms in the world-readable node-stats.json irreversible even though
+    the salt seed (domain + node IP) and salt_day are public. It is NEVER written
+    to any published snapshot — only to this file, mode 0600, outside the web root.
+
+    In a multi-node cluster the SAME file must be present on every node (the
+    control plane generates it once and ships it with the other map files). If a
+    node generates its own, security still holds but the same client hashes
+    differently per worker and cross-worker dedup over-counts users.
+    """
+    if path is None:
+        return b""
+    try:
+        data = path.read_bytes().strip()
+        if data:
+            return data
+    except FileNotFoundError:
+        pass
+    except Exception as exc:
+        print(f"[pereval-stats] warning: could not read salt secret {path}: {exc}", file=sys.stderr)
+        return b""
+
+    # File is absent or empty/whitespace-only. Generate a secret and PERSIST it, so the
+    # value is stable across restarts (an unpersisted ephemeral secret would reshuffle
+    # every pseudonym on each restart and break cross-restart dedup).
+    secret = secrets.token_hex(32).encode("ascii")  # 32 bytes of entropy, 64 hex chars
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+    except Exception as exc:
+        print(f"[pereval-stats] warning: could not create dir for salt secret {path}: {exc}; "
+              f"using an in-memory secret for this run", file=sys.stderr)
+        return secret
+
+    # Fast path: exclusive create when the file truly does not exist — never clobbers a
+    # peer collector that won the race and already wrote a valid secret.
+    try:
+        fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "wb") as fp:
+            fp.write(secret)
+        print(f"[pereval-stats] generated new IP-hash salt secret at {path} "
+              f"(distribute this file to every cluster node)", file=sys.stderr)
+        return secret
+    except FileExistsError:
+        pass
+    except Exception as exc:
+        print(f"[pereval-stats] warning: could not persist salt secret {path}: {exc}; "
+              f"using an in-memory secret for this run", file=sys.stderr)
+        return secret
+
+    # The file exists but was empty/whitespace (read above returned nothing): a peer may
+    # have filled it since, so re-read; otherwise atomically replace the empty file with a
+    # persisted secret via a 0600 temp + rename.
+    try:
+        existing = path.read_bytes().strip()
+        if existing:
+            return existing
+        tmp = path.with_name(f"{path.name}.tmp.{os.getpid()}")
+        fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "wb") as fp:
+            fp.write(secret)
+        os.replace(str(tmp), str(path))
+        print(f"[pereval-stats] replaced empty IP-hash salt secret at {path} "
+              f"(distribute this file to every cluster node)", file=sys.stderr)
+        return secret
+    except Exception as exc:
+        print(f"[pereval-stats] warning: could not persist salt secret {path}: {exc}; "
+              f"using an in-memory secret for this run", file=sys.stderr)
+        return secret
+
+
 def resolve_default_cluster_config() -> Path:
     prod = Path("/etc/nginx/geoblock/cluster-nodes.json")
     if prod.is_file():
@@ -1298,6 +1389,10 @@ def main(argv=None) -> int:
                    help="роль узла: primary (опрашивает воркеров), worker (только локальный сбор) или auto")
     p.add_argument("--salt-seed", default=None,
                    help="переопределить seed для суточной ротации соли хеширования IP")
+    p.add_argument("--salt-secret-file", default="/var/lib/pereval-stats/salt.secret",
+                   help="файл с секретным ключом (BLAKE2b key) для необратимого хеширования IP; "
+                        "создаётся при первом запуске, mode 0600, вне web-root. В кластере один и тот "
+                        "же файл должен быть на всех узлах. Пустая строка отключает секрет (старое поведение)")
     p.add_argument("--worker-timeout", type=float, default=2.0,
                    help="таймаут HTTP-опроса /node-stats.json у воркеров в секундах (по умолчанию 2)")
     p.add_argument("--worker-stale-ttl", type=int, default=60,
@@ -1314,6 +1409,8 @@ def main(argv=None) -> int:
     cluster_config_path = Path(args.cluster_config) if args.cluster_config else resolve_default_cluster_config()
     node_output_path = Path(args.node_output) if args.node_output else None
     output_path = Path(args.output) if args.output else None
+    salt_secret = (load_or_create_salt_secret(Path(args.salt_secret_file))
+                   if args.salt_secret_file else b"")
 
     collector = StatsCollector(
         service_map_path=service_map_path,
@@ -1328,6 +1425,7 @@ def main(argv=None) -> int:
         node_output_path=node_output_path,
         role=args.role,
         salt_seed=args.salt_seed,
+        salt_secret=salt_secret,
         worker_timeout=args.worker_timeout,
         worker_stale_ttl=args.worker_stale_ttl,
     )

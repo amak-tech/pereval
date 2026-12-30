@@ -1,4 +1,5 @@
 import gzip
+import hashlib
 import io
 import json
 import sys
@@ -225,6 +226,111 @@ class StatsCollectorRoleOutputTest(unittest.TestCase):
             b.add_event(i, f"unknown-{i}.example", "Другое", 10, 20)
         self.assertLessEqual(len(b.services), stats_collector.MAX_BUCKET_SERVICES + 1)
         self.assertIn("Другое", b.services)
+
+
+class SaltSecretTest(unittest.TestCase):
+    """The daily salt is a keyed BLAKE2b; the key never reaches a published file."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+        self.service_map = self.tmp / "service-map.json"
+        self.service_map.write_text(
+            json.dumps({"claude.ai": {"service": "Claude", "category": "AI", "pool": "ai"}}),
+            encoding="utf-8",
+        )
+        self.cluster_cfg = self.tmp / "cluster-nodes.json"
+        self.cluster_cfg.write_text(
+            json.dumps({"primary": "153.80.200.170", "domain": "free.pereval.top", "workers": []}),
+            encoding="utf-8",
+        )
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def _collector(self, secret):
+        return stats_collector.StatsCollector(
+            service_map_path=self.service_map,
+            sni_log_path=None,
+            http_log_path=None,
+            cluster_config_path=self.cluster_cfg,
+            salt_secret=secret,
+        )
+
+    def test_secret_changes_hash_and_is_stable(self):
+        a1 = self._collector(b"secret-A").hash_ip("8.8.8.8")
+        a2 = self._collector(b"secret-A").hash_ip("8.8.8.8")
+        b1 = self._collector(b"secret-B").hash_ip("8.8.8.8")
+        self.assertEqual(a1, a2, "same secret must give a stable hash (cross-worker dedup)")
+        self.assertNotEqual(a1, b1, "a different secret must give a different hash")
+
+    def test_no_secret_matches_legacy_unkeyed_hash(self):
+        """Back-compat: an empty secret reproduces the pre-fix unkeyed value."""
+        c = self._collector(b"")
+        day = c.salt_day
+        legacy_salt = hashlib.blake2b(
+            f"pereval-stats-v1:{c.salt_seed}:{day}".encode("utf-8"), digest_size=16
+        ).hexdigest()
+        legacy_hash = int.from_bytes(
+            hashlib.blake2b(f"{legacy_salt}:8.8.8.8".encode("utf-8"), digest_size=8).digest(), "big"
+        )
+        self.assertEqual(c.hash_ip("8.8.8.8"), legacy_hash)
+
+    def test_secret_and_salt_never_published(self):
+        secret = b"topsecret-key-value-1234567890"
+        c = self._collector(secret)
+        node_snap = json.dumps(c.build_node_snapshot(now=int(self.service_map.stat().st_mtime) + 1))
+        self.assertNotIn(secret.decode(), node_snap)
+        self.assertNotIn(c.salt, node_snap, "derived daily salt must not leak into node-stats.json")
+        self.assertIn("salt_day", json.loads(node_snap), "only the public day index is published")
+
+    def test_secret_truncated_to_blake2b_key_limit(self):
+        c = self._collector(b"x" * 200)
+        self.assertEqual(len(c.salt_secret), 64)
+        self.assertIsInstance(c.hash_ip("1.1.1.1"), int)
+
+    def test_load_or_create_salt_secret_persists_0600_and_is_idempotent(self):
+        path = self.tmp / "sub" / "salt.secret"
+        s1 = stats_collector.load_or_create_salt_secret(path)
+        self.assertTrue(path.is_file())
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(len(s1), 64)  # 32 bytes hex-encoded
+        s2 = stats_collector.load_or_create_salt_secret(path)
+        self.assertEqual(s1, s2, "an existing secret must be read back unchanged")
+
+    def test_empty_path_disables_secret(self):
+        self.assertEqual(stats_collector.load_or_create_salt_secret(None), b"")
+
+    def test_empty_secret_file_is_replaced_with_a_persisted_stable_secret(self):
+        """A pre-existing empty/whitespace secret file must not yield an unpersisted,
+        per-restart ephemeral secret — it must be filled once and read back stably."""
+        path = self.tmp / "salt.secret"
+        path.write_text("   \n")  # exists but empty after strip()
+        s1 = stats_collector.load_or_create_salt_secret(path)
+        self.assertTrue(s1, "must return a non-empty secret")
+        self.assertEqual(path.read_bytes().strip(), s1, "secret must be persisted to the file")
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        s2 = stats_collector.load_or_create_salt_secret(path)
+        self.assertEqual(s1, s2, "a second run must read back the SAME secret, not regenerate")
+
+    def test_save_state_never_persists_the_derived_daily_salt(self):
+        """save_state() must not write the derived daily salt — it alone reverses every
+        published ip_hash — and the state file must be 0600."""
+        state = self.tmp / "state.json"
+        c = stats_collector.StatsCollector(
+            service_map_path=self.service_map,
+            sni_log_path=None,
+            http_log_path=None,
+            cluster_config_path=self.cluster_cfg,
+            state_path=state,
+            salt_secret=b"server-only-secret",
+        )
+        c.save_state(now=int(self.service_map.stat().st_mtime) + 1)
+        raw = state.read_text()
+        self.assertNotIn(c.salt, raw, "derived daily salt must not reach state.json")
+        self.assertNotIn("\"salt\"", raw, "state.json must not carry a 'salt' field")
+        self.assertIn("salt_day", json.loads(raw), "only the public day index is kept")
+        self.assertEqual(state.stat().st_mode & 0o777, 0o600, "state.json must be 0600")
 
 
 if __name__ == "__main__":
